@@ -7,21 +7,64 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install Zsh
+      - name: Install Zsh and musl
         run: |
           sudo apt-get update
-          sudo apt-get install -y zsh
+          sudo apt-get install -y zsh musl-tools
+          rustup target add "$(uname -m)-unknown-linux-musl"
       - name: Test Rust
         run: cargo test --locked --release
       - name: Test interactive Zsh
         run: |
           cargo build --locked --release
           PROFILE=release python3 tests/shell.py
-      - name: Test installer
-        run: sh tests/install.sh
+      - name: Build and test standalone binary
+        run: |
+          target="$(uname -m)-unknown-linux-musl"
+          cargo build --locked --release --target "$target"
+          sh tests/install.sh "target/$target/release/lmsuggest"
+          mkdir dist
+          cd dist
+          asset="lmsuggest-linux-$(uname -m)"
+          cp "../target/$target/release/lmsuggest" "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: binary-${{ runner.arch }}
+          path: dist/
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: publish-main
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
+      - name: Publish main binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          [[ "$head" == "$GITHUB_SHA" ]] || exit 0
+          if gh release view main-build >/dev/null; then
+            gh release upload main-build dist/* --clobber
+          else
+            gh release create main-build dist/* --target "$GITHUB_SHA" --prerelease --title 'Latest main build' --notes 'Rolling Linux binaries from main. The source archives refer to the initial build.'
+          fi

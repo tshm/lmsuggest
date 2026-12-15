@@ -1,11 +1,37 @@
 #!/bin/sh
 set -eu
 
-default_archive=https://github.com/tshm/lmsuggest/archive/refs/heads/main.tar.gz
+release=${LMSUGGEST_RELEASE_URL:-https://github.com/tshm/lmsuggest/releases/download/main-build}
 
 usage() {
     echo 'Usage: sh install.sh [--with-llm] [https://host/source.tar.gz | file:///path/to/source.tar.gz]'
-    echo "Default: $default_archive"
+    echo "Default: Linux binary from $release"
+}
+
+download() {
+    curl -q -fsSL --proto '=https,file' --proto-redir '=https' --retry 3 --connect-timeout 15 \
+        -o "$tmp/$1" "$2"
+}
+
+install_binary() {
+    arch=$(uname -m)
+    case $arch in
+        x86_64|aarch64) ;;
+        *) echo "No Linux binary for $arch. Build from source with Cargo." >&2; exit 1 ;;
+    esac
+    asset="lmsuggest-linux-$arch"
+    echo "Downloading $asset..." >&2
+    download "$asset" "$release/$asset"
+    download "$asset.sha256" "$release/$asset.sha256"
+    actual=$(cd "$tmp" && sha256sum "$asset")
+    expected=$(cat "$tmp/$asset.sha256")
+    if [ "$actual" != "$expected" ]; then
+        echo 'lmsuggest checksum mismatch.' >&2
+        exit 1
+    fi
+    mkdir -p "$root/bin"
+    chmod 755 "$tmp/$asset"
+    mv -fT -- "$tmp/$asset" "$root/bin/lmsuggest"
 }
 
 install_llama_server() {
@@ -42,15 +68,16 @@ main() {
         shift
     fi
     [ "$#" -le 1 ] || { usage >&2; exit 2; }
-    archive=${1-$default_archive}
-    case $archive in
-        -h|--help) usage; exit 0 ;;
-        https://?*|file:///?*) ;;
-        *) usage >&2; exit 2 ;;
-    esac
+    if [ "$#" -eq 1 ]; then
+        case $1 in
+            -h|--help) usage; exit 0 ;;
+            https://?*|file:///?*) ;;
+            *) usage >&2; exit 2 ;;
+        esac
+    fi
 
     [ "$(uname -s)" = Linux ] || { echo 'lmsuggest requires Linux.' >&2; exit 1; }
-    for tool in curl tar gzip cargo cc zsh; do
+    for tool in curl sha256sum zsh; do
         command -v "$tool" >/dev/null || { echo "Required command not found: $tool" >&2; exit 1; }
     done
     zsh -fc 'v=(${(s:.:)ZSH_VERSION}); (( v[1] > 5 || (v[1] == 5 && v[2] >= 9) ))' || {
@@ -58,8 +85,8 @@ main() {
         exit 1
     }
 
+    root=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}
     if [ "$with_llm" -eq 1 ]; then
-        root=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}
         if [ "${LMSUGGEST_LLAMA_SERVER+x}" = x ]; then
             if ! server=$(command -v "$LMSUGGEST_LLAMA_SERVER") || [ ! -f "$server" ] || [ ! -x "$server" ]; then
                 echo 'LMSUGGEST_LLAMA_SERVER must name an executable llama-server.' >&2
@@ -70,19 +97,19 @@ main() {
             echo 'LMSUGGEST_MODEL must point to an existing GGUF file.' >&2
             exit 1
         fi
-        set -- --root "$root"
-    else
-        set --
     fi
 
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
-    echo 'Downloading lmsuggest source...' >&2
-    curl -q -fsSL --proto '=https,file' --proto-redir '=https' --retry 3 --connect-timeout 15 \
-        -o "$tmp/source.tar.gz" "$archive"
-    tar -xzf "$tmp/source.tar.gz" -C "$tmp" --strip-components=1
-    cargo install --locked --path "$tmp" --bin lmsuggest "$@"
+    if [ "$#" -eq 0 ]; then
+        install_binary
+    else
+        echo 'Downloading lmsuggest source...' >&2
+        download source.tar.gz "$1"
+        tar -xzf "$tmp/source.tar.gz" -C "$tmp" --strip-components=1
+        cargo install --locked --path "$tmp" --bin lmsuggest --root "$root"
+    fi
     if [ "$with_llm" -eq 1 ]; then
         server=$(command -v llama-server || :)
         if [ "${LMSUGGEST_LLAMA_SERVER+x}" != x ] &&

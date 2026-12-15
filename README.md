@@ -15,17 +15,17 @@ Suggestions appear in faint text after the cursor. Press `→` to accept a sugge
 
 ## Install
 
-This Linux proof of concept requires Zsh 5.9 or later, Rust 1.89 or later, and a C compiler.
+This Linux proof of concept requires Zsh 5.9 or later. Only source builds require Rust 1.89 or later and a C compiler.
 
 ### With curl
 
-You'll also need `curl`, `tar`, and `gzip`. Review the [install script](install.sh) before running it:
+You'll need `curl` and `sha256sum`. Downloading `llama-server` or building from a source archive also requires `tar` and `gzip`. Review the [install script](install.sh) before running it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 ```
 
-The script extracts the source from the `main` branch of `tshm/lmsuggest` into a temporary directory, then builds and installs it with Cargo. It doesn't edit `.zshrc`.
+The script downloads the Linux x86-64 or ARM64 binary published by CI for `main`, verifies its SHA-256 checksum, and installs it in `$HOME/.cargo/bin` by default. It doesn't edit `.zshrc`. Running `./install.sh` from a checkout installs the same binary.
 
 To also set up the optional local LLM, run:
 
@@ -37,7 +37,7 @@ The installer reuses `LMSUGGEST_LLAMA_SERVER`, a `llama-server` on `PATH`, or on
 
 `--with-llm` downloads and verifies the default model unless `LMSUGGEST_MODEL` already points to a GGUF file. It stops any running lmsuggest daemon so the next terminal can start it with the model. If you use `LMSUGGEST_MODEL` or `LMSUGGEST_LLAMA_SERVER`, export them both for the installer and before initializing lmsuggest in Zsh.
 
-To use a different source archive, save `install.sh` and pass it a trusted `.tar.gz` URL (`https://` or `file:///`). Like a GitHub source archive, it must contain a single top-level directory with `Cargo.toml` directly inside it.
+To build from source instead, save `install.sh` and pass it a trusted `.tar.gz` URL (`https://` or `file:///`). Like a GitHub source archive, it must contain a single top-level directory with `Cargo.toml` directly inside it.
 
 ### From a local checkout
 

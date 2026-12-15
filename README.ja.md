@@ -15,17 +15,17 @@ Zshで入力中のコマンドの続きを、直前のコマンドとその出�
 
 ## インストール
 
-必要なものはLinux、Zsh 5.9以降、Rust 1.89以降、Cコンパイラです。**LLMなしで使い始められます。**
+Linux、Zsh 5.9以降が必要です。Rust 1.89以降とCコンパイラはソースからビルドする場合のみ必要です。**LLMなしで使い始められます。**
 
 ### curlでインストール
 
-`curl`、`tar`、`gzip` が必要です。[インストールスクリプト](install.sh)を確認してから実行してください。
+`curl` と `sha256sum` が必要です。`llama-server` のダウンロードやソースアーカイブからのビルドには `tar` と `gzip` も必要です。[インストールスクリプト](install.sh)を確認してから実行してください。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 ```
 
-`tshm/lmsuggest` の `main` ブランチのソースを一時ディレクトリに展開し、Cargoでビルドしてインストールします。`.zshrc` は変更しません。
+`main` のCIが公開したLinux用バイナリ（x86-64またはARM64）をダウンロードし、SHA-256を検証して、既定では `$HOME/.cargo/bin` にインストールします。手元のリポジトリで `./install.sh` を実行しても同じバイナリが入ります。`.zshrc` は変更しません。
 
 ローカルLLMも有効にするには、次のように実行します。
 
@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 
 `--with-llm` は既存のGGUFを `LMSUGGEST_MODEL` で指定していない場合に、既定モデルをダウンロードして検証します。稼働中のデーモンを停止するので、新しいターミナルで起動し直してください。`LMSUGGEST_MODEL` や `LMSUGGEST_LLAMA_SERVER` を使う場合は、インストーラーの実行前とZshの初期化前に `export` してください。
 
-別のソースを使う場合は、保存した `install.sh` に信頼できる `.tar.gz` のURL（`https://` または `file:///`）を指定できます。アーカイブはGitHubと同じく、最上位のディレクトリ直下に `Cargo.toml` がある形式にしてください。
+ソースからビルドする場合は、保存した `install.sh` に信頼できる `.tar.gz` のURL（`https://` または `file:///`）を指定できます。アーカイブはGitHubと同じく、最上位のディレクトリ直下に `Cargo.toml` がある形式にしてください。
 
 ### 手元のソースからインストール
 

@@ -13,8 +13,11 @@ for url in http://example.invalid/source.tar.gz file://remote/source.tar.gz; do
     [ "$status" -eq 2 ] || { cat "$tmp/error" >&2; exit 1; }
 done
 
-tar -czf "$tmp/source.tar.gz" --transform 's,^,lmsuggest/,' Cargo.toml Cargo.lock src
-sh -s -- "file://$tmp/source.tar.gz" < install.sh
+asset="lmsuggest-linux-$(uname -m)"
+cp "${1:-target/release/lmsuggest}" "$tmp/$asset"
+(cd "$tmp" && sha256sum "$asset" > "$asset.sha256")
+export LMSUGGEST_RELEASE_URL="file://$tmp"
+sh -s < install.sh
 "$CARGO_INSTALL_ROOT/bin/lmsuggest" init zsh > "$tmp/init.zsh"
 cmp src/init.zsh "$tmp/init.zsh"
 
@@ -34,6 +37,19 @@ if "$bin" check-llm > "$tmp/probe" 2>&1; then
     exit 1
 fi
 grep -q 'LLM inference failed' "$tmp/probe"
-sh install.sh --with-llm "file://$tmp/source.tar.gz"
+./install.sh --with-llm
 [ ! -S "$socket" ]
 [ ! -e "$CARGO_INSTALL_ROOT/bin/llama-server" ]
+
+echo corrupt > "$tmp/$asset"
+if ./install.sh 2>"$tmp/error"; then
+    echo 'Installed a corrupt binary' >&2
+    exit 1
+fi
+grep -q 'checksum mismatch' "$tmp/error"
+cmp "${1:-target/release/lmsuggest}" "$bin"
+
+tar -czf "$tmp/source.tar.gz" --transform 's,^,lmsuggest/,' Cargo.toml Cargo.lock src
+CARGO_INSTALL_ROOT="$tmp/source" sh install.sh "file://$tmp/source.tar.gz"
+"$tmp/source/bin/lmsuggest" init zsh > "$tmp/init.zsh"
+cmp src/init.zsh "$tmp/init.zsh"
