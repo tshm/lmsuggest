@@ -1,0 +1,182 @@
+"""Exercise real interactive Zsh in an isolated PTY. Run after cargo build."""
+import os
+import pty
+import select
+import shutil
+import signal
+import sqlite3
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parents[1] / 'target' / os.environ.get('PROFILE', 'debug') / 'lmsuggest'
+ZSH = shutil.which('zsh')
+
+
+class Shell:
+    def __init__(self, env, root):
+        self.pid, self.fd = pty.fork()
+        if not self.pid:
+            os.chdir(root)
+            os.execve(ZSH, ['zsh', '-i'], env)
+        self.screen = b''
+        self.wait_for(b'AS> ')
+
+    def wait_for(self, needle, timeout=4):
+        end = time.monotonic() + timeout
+        while needle not in self.screen:
+            ready, _, _ = select.select([self.fd], [], [], max(0, end-time.monotonic()))
+            if not ready:
+                raise AssertionError((needle, self.screen[-1200:]))
+            self.screen += os.read(self.fd, 16384)
+        return self.screen
+
+    def type(self, data):
+        self.screen = b''
+        os.write(self.fd, data)
+
+    def run(self, line):
+        self.type(line.encode() + b'\r')
+        return self.wait_for(b'AS> ')
+
+    def close(self):
+        self.type(b'\x15exit 0\r')
+        signal.alarm(5)
+        try:
+            _, status = os.waitpid(self.pid, 0)
+            assert status == 0, status
+        finally:
+            signal.alarm(0)
+            os.close(self.fd)
+
+
+def cli(env, action):
+    return subprocess.run([BIN, action], env=env, timeout=5, check=True, capture_output=True)
+
+
+def measure_suggestion(shell, repeat):
+    samples = []
+    for i in range(20 if repeat else 1):
+        if i:
+            shell.run('\x15')
+        shell.run('inventory list')
+        started = time.monotonic()
+        shell.type(b'inventory show ')
+        shell.wait_for(b'worker-8fb9')
+        samples.append((time.monotonic() - started) * 1000)
+    if not repeat:
+        print(f'PTY input to ghost text: {samples[0]:.2f} ms')
+        return
+    p95 = sorted(samples)[18]
+    print(f'PTY input to ghost text (20 samples): median {statistics.median(samples):.2f} ms, '
+          f'p95 {p95:.2f} ms, max {max(samples):.2f} ms')
+    assert p95 <= 30, f'ghost text p95 exceeded 30 ms: {p95:.2f} ms'
+
+
+def main(root):
+    state = root/'state'
+    env = dict(os.environ, HOME=str(root), ZDOTDIR=str(root), TERM='xterm-256color',
+               LMSUGGEST_HOME=str(state), LMSUGGEST_MODEL=str(root/'absent'),
+               PATH=f'{BIN.parent}:{os.environ["PATH"]}')
+    env.pop('LMSUGGEST_NO_PTY', None)
+    env.pop('LMSUGGEST_PTY', None)
+    (root/'history').write_text(': 1734567890:0;echo preexisting argument\n')
+    (root/'.zshrc').write_text('''eval "$(lmsuggest init zsh)"
+print init >> $HOME/initializations
+HISTFILE=$HOME/history
+HISTSIZE=200
+SAVEHIST=200
+setopt inc_append_history
+unsetopt prompt_sp
+PROMPT='AS> '
+[[ -z ${LMSUGGEST_TEST_HIGHLIGHT-} ]] || source "$LMSUGGEST_TEST_HIGHLIGHT"
+function inventory { print -r -- 'NAME'; print -r -- 'worker-8fb9'; }
+function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
+''')
+    dbfile = state/'history.sqlite3'
+    def rows():
+        with sqlite3.connect(dbfile) as db:
+            return list(db.execute('select line,status from history order by rowid'))
+    try:
+        shell = Shell(env, root)
+        assert (root/'initializations').read_text() == 'init\n'
+        shell.type(b'echo pre')
+        shell.wait_for(b'existing argument')
+        shell.type(b'\x1b[1;5C')
+        shell.wait_for(b'argument')
+        shell.type(b'\x1b[C\r')
+        shell.wait_for(b'AS> ')
+        measure_suggestion(shell, '--latency' in sys.argv)
+        shell.type(b'\x1b[C\r')
+        shell.wait_for(b'AS> ')
+        shell.run('ssh user@staging')
+        shell.type(b'ssh-copy-id ')
+        screen = shell.wait_for(b'user@staging')
+        assert b'remote-only' not in screen
+        shell.type(b'\x15\r')
+        shell.wait_for(b'AS> ')
+        shell.run(' echo leading-space-data')
+        shell.run('HISTORY_IGNORE=\"echo excluded*\"')
+        shell.run('echo excluded-history-line')
+        shell.run('print normal-tab-completion > tab-completion-test')
+        shell.type(b'cat tab-co\t\r')
+        shell.wait_for(b'normal-tab-completion')
+        shell.wait_for(b'AS> ')
+        shell.run('lmsuggest-pause')
+        shell.run('echo paused-only-phrase')
+        shell.run('lmsuggest-resume')
+        shell.run('false')
+        shell.close()
+        assert 'paused-only-phrase' in (root/'history').read_text()
+        captured = rows()
+        assert ('false', 1) in captured and ('ssh user@staging', 255) in captured, captured
+        assert ('inventory show worker-8fb9', 0) in captured, captured
+        assert ('echo preexisting argument', 0) in captured, captured
+        assert ('echo excluded-history-line', 0) not in captured, captured
+        cli(env, 'stop')
+        plain = dict(env, LMSUGGEST_NO_PTY='1')
+        # An existing redraw hook must still run when lmsuggest joins it.
+        with (root/'.zshrc').open('a') as rc:
+            rc.write('''
+function track_redraw { [[ $BUFFER != 'echo paused-' ]] || print seen > $HOME/redrawn; }
+zle -N zle-line-pre-redraw track_redraw
+''')
+        shell = Shell(plain, root)
+        shell.type(b'echo paused-')
+        # Check the widget as well as the database below.
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'No suggestion')
+        assert (root/'redrawn').read_text() == 'seen\n'
+        shell.type(b'\x15echo after-restart\r')
+        shell.wait_for(b'AS> ')
+        shell.close()
+        captured = rows()
+        assert ('echo after-restart', 0) in captured, captured
+        assert all('paused-only' not in line and 'leading-space' not in line for line,_ in captured), captured
+        assert (root/'initializations').read_text().count('init') == 2
+        cli(env, 'clear')
+        cli(env, 'stop')
+        shell = Shell(plain, root)
+        shell.run('echo after-clear')
+        cli(env, 'stop')
+        assert b'works' in shell.run('echo works')
+        shell.close()
+        assert not any('preexisting' in line for line,_ in rows())
+        # A wrapper setup error must still yield an interactive, usable shell.
+        (root/'.zshrc').write_text('hash zsh=/nonexistent/lmsuggest-test-zsh\n'+(root/'.zshrc').read_text())
+        shell = Shell(env,root)
+        shell.run('true')
+        shell.close()
+        assert (root/'initializations').read_text().count('init') == 4
+        print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear and fallback: PASS')
+    finally:
+        if (state/'daemon.sock').exists():
+            cli(env, 'stop')
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as directory:
+        main(Path(directory))

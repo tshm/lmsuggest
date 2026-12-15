@@ -1,0 +1,195 @@
+mod daemon;
+mod model;
+mod predict;
+mod pty;
+mod store;
+
+use std::env;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::{
+    fs::{DirBuilderExt, MetadataExt},
+    net::UnixStream,
+    process::CommandExt,
+};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub command: String,
+    pub cwd: String,
+    pub status: i32,
+    pub output: String,
+    pub age: u64,
+    pub same_session: bool,
+}
+
+pub struct Context<'a> {
+    pub input: &'a str,
+    pub cwd: &'a str,
+    pub recent: &'a [Event],
+    pub aliases: &'a str,
+    pub commands: &'a str,
+}
+
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub line: String,
+    pub reason: String,
+    pub score: f64,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn home() -> PathBuf {
+    if let Some(dir) = env::var_os("LMSUGGEST_HOME") {
+        return dir.into();
+    }
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var_os("HOME").expect("HOME not set")).join(".local/state")
+        })
+        .join("lmsuggest")
+}
+
+fn socket() -> PathBuf {
+    home().join("daemon.sock")
+}
+
+fn private_dir() -> io::Result<()> {
+    let root = home();
+    if !root.is_absolute() {
+        return Err(io::Error::other("state path must be absolute"));
+    }
+    DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&root)?;
+    let meta = fs::symlink_metadata(root)?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::other(
+            "state directory must be private (chmod 700)",
+        ));
+    }
+    Ok(())
+}
+
+const SHELL_OPERATORS: [char; 9] = [';', '&', '|', '`', '$', '<', '>', '!', '\\'];
+
+fn sensitive(line: &str) -> bool {
+    static SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"(?i)(password|passwd|passphrase|private.key|secret|token|credential|authorization|bearer |api[-_]?key|://[^/ ]+:[^/ ]+@|\b(?:ghp_|sk-)[a-z0-9]{12}|^\s*(?:export|env|printenv|set|read|history|fc|lmsuggest[-\s])(?:\s|$)|^\w+=)"
+    ).unwrap()
+    });
+    line.is_empty()
+        || line.len() > 4096
+        || line.starts_with(char::is_whitespace)
+        || line.chars().any(char::is_control)
+        || SECRET.is_match(line)
+}
+
+// The PTY owns the output channel, not the ZLE input socket.
+fn capture(sid: &str, seq: &str, text: &str) {
+    if let Ok(mut stream) = UnixStream::connect(socket()) {
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(20)));
+        let _ = writeln!(
+            stream,
+            "capture\t{sid}\t{seq}\t{}",
+            serde_json::to_string(text).unwrap()
+        );
+    }
+}
+
+fn start() -> io::Result<()> {
+    private_dir()?;
+    if UnixStream::connect(socket()).is_ok() {
+        return Ok(());
+    }
+    let lock = File::create(home().join("startup.lock"))?;
+    lock.lock()?;
+    if UnixStream::connect(socket()).is_ok() {
+        return Ok(());
+    }
+    let mut child = Command::new(env::current_exe()?)
+        .arg("daemon")
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    for _ in 0..100 {
+        if UnixStream::connect(socket()).is_ok() {
+            return Ok(());
+        }
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(io::Error::other("daemon failed to start"))
+}
+
+fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("init") if args.get(1).map(String::as_str) == Some("zsh") => {
+            print!("{}", include_str!("init.zsh"))
+        }
+        Some("wrap") => {
+            return Ok(pty::run().unwrap_or_else(|err| {
+                eprintln!("lmsuggest: {err}");
+                125
+            }))
+        }
+        Some("start") => {
+            start()?;
+            println!("{}", socket().display());
+        }
+        Some("daemon") => {
+            private_dir()?;
+            daemon::serve()?;
+        }
+        Some("download") => {
+            private_dir()?;
+            model::download()?;
+        }
+        Some(cmd @ ("clear" | "stop")) => {
+            if cmd == "stop" && !socket().exists() {
+                return Ok(0);
+            }
+            if cmd == "clear" {
+                start()?;
+            }
+            let mut conn = UnixStream::connect(socket())?;
+            conn.set_read_timeout(Some(Duration::from_secs(3)))?;
+            writeln!(conn, "{cmd}")?;
+            let mut response = String::new();
+            BufReader::new(conn).read_line(&mut response)?;
+            if response != "ok\n" {
+                return Err("daemon request failed".into());
+            }
+        }
+        _ => {
+            println!("lmsuggest init zsh | start | stop | clear | download");
+        }
+    }
+    Ok(0)
+}
+
+fn main() {
+    std::process::exit(run().unwrap_or_else(|err| {
+        eprintln!("lmsuggest: {err}");
+        1
+    }));
+}

@@ -1,0 +1,175 @@
+use crate::{sensitive, Candidate};
+use rusqlite::{params, Connection, Result};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+pub struct Store(Connection);
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=FULL;
+             PRAGMA secure_delete=ON;
+             CREATE TABLE IF NOT EXISTS history(
+                 line TEXT NOT NULL, project TEXT, cwd TEXT, status INTEGER,
+                 stamp INTEGER, previous TEXT
+             );
+             CREATE INDEX IF NOT EXISTS prefix ON history(line);
+             CREATE INDEX IF NOT EXISTS transitions ON history(previous);
+             CREATE TABLE IF NOT EXISTS feedback(key BLOB PRIMARY KEY, weight INTEGER);
+             CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY);",
+        )?;
+        Ok(Self(db))
+    }
+
+    // Never rescan HISTFILE after the first session: even a paused shell can
+    // append to it. The tombstone survives `clear` and an absent first file.
+    pub fn seed(&mut self, path: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if tx.execute("INSERT OR IGNORE INTO settings VALUES ('seeded')", [])? == 1 {
+            if let Ok(file) = std::fs::File::open(path) {
+                if file.metadata().is_ok_and(|m| m.is_file()) {
+                    let mut insert = tx.prepare("INSERT INTO history(line,stamp) VALUES(?,?)")?;
+                    let mut continued = false;
+                    for row in BufReader::new(file)
+                        .lines()
+                        .map_while(std::result::Result::ok)
+                    {
+                        let skip = continued;
+                        continued = row.ends_with('\\');
+                        if skip || continued {
+                            continue;
+                        }
+                        let (stamp, line) = row
+                            .strip_prefix(": ")
+                            .and_then(|v| v.split_once(';'))
+                            .and_then(|(meta, line)| {
+                                Some((meta.split_once(':')?.0.parse::<i64>().ok()?, line))
+                            })
+                            .unwrap_or((0, row.as_str()));
+                        if !sensitive(line) {
+                            insert.execute(params![line, stamp])?;
+                        }
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        // The one-time import marker is durable before we relax WAL sync for
+        // noncritical ranking events. Avoid an fsync before every prediction.
+        self.0.pragma_update(None, "synchronous", "NORMAL")
+    }
+
+    pub fn record(
+        &self,
+        line: &str,
+        cwd: &str,
+        project: &str,
+        status: i32,
+        previous: Option<&str>,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO history VALUES(?,?,?,?,unixepoch(),?)",
+            params![line, project, cwd, status, previous],
+        )?;
+        Ok(())
+    }
+
+    pub fn feedback(&self, line: &str, accepted: bool) -> Result<()> {
+        // A dismissed or partially edited suggestion need never be executed.
+        let key = Sha256::digest(line.as_bytes());
+        self.0.execute(
+            "INSERT INTO feedback VALUES(?,?) ON CONFLICT(key) DO UPDATE SET
+            weight=max(-5,min(5,weight+excluded.weight))",
+            params![&key[..], if accepted { 1 } else { -1 }],
+        )?;
+        Ok(())
+    }
+
+    pub fn rank(
+        &self,
+        out: &mut Vec<Candidate>,
+        input: &str,
+        project: &str,
+        previous: Option<&str>,
+    ) -> Result<()> {
+        if !input.is_empty() || previous.is_some() {
+            let mut q = self.0.prepare_cached(if input.is_empty() {
+                "SELECT line,project,status,stamp,previous FROM history WHERE previous=?1 AND project=?2 ORDER BY rowid DESC LIMIT 256"
+            } else {
+                "SELECT line,project,status,stamp,previous FROM history WHERE line>?1 AND line<?2 ORDER BY rowid DESC LIMIT 512"
+            })?;
+            let mut rows = if input.is_empty() {
+                q.query(params![previous, project])?
+            } else {
+                q.query(params![input, format!("{input}\u{10ffff}")])?
+            };
+            let mut stats = std::collections::BTreeMap::<String, (f64, usize, bool, bool)>::new();
+            let now = crate::now();
+            while let Some(r) = rows.next()? {
+                let line: String = r.get(0)?;
+                let local = r.get::<_, Option<String>>(1)?.as_deref() == Some(project);
+                let ok = r.get::<_, Option<i32>>(2)?.is_none_or(|s| s == 0);
+                let stamp: i64 = r.get(3)?;
+                let transition = local
+                    && previous.is_some()
+                    && r.get::<_, Option<String>>(4)?.as_deref() == previous;
+                let age = now.saturating_sub(stamp.max(0) as u64);
+                let weight = if stamp == 0 {
+                    0.25
+                } else {
+                    1.0 / (1.0 + age as f64 / 2_592_000.)
+                };
+                let s = stats.entry(line).or_default();
+                s.0 += weight * if ok { 1. } else { 0.1 };
+                s.1 += usize::from(transition && ok);
+                s.2 |= local;
+                s.3 |= ok;
+            }
+            for (line, (freq, n, local, ok)) in stats {
+                if input.is_empty() && n < 2 {
+                    continue;
+                }
+                let score = 30.
+                    + (freq.ln_1p() * 8.).min(18.)
+                    + if local { 12. } else { 0. }
+                    + if n >= 2 { 20. } else { 0. }
+                    - if ok { 0. } else { 20. };
+                let reason = if n >= 2 {
+                    "project transition"
+                } else if local {
+                    "project history"
+                } else {
+                    "history"
+                };
+                out.push(Candidate {
+                    line,
+                    score,
+                    reason: reason.into(),
+                });
+            }
+        }
+        let mut q = self
+            .0
+            .prepare_cached("SELECT coalesce((SELECT weight FROM feedback WHERE key=?),0)")?;
+        for c in out {
+            let key = Sha256::digest(c.line.as_bytes());
+            let weight: i32 = q.query_row([&key[..]], |r| r.get(0))?;
+            c.score += f64::from(weight) * 6.;
+        }
+        Ok(())
+    }
+
+    pub fn clear(&mut self) -> Result<()> {
+        self.0.execute_batch(
+            "PRAGMA synchronous=FULL;
+            BEGIN; DELETE FROM history; DELETE FROM feedback;
+            INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
+            PRAGMA wal_checkpoint(TRUNCATE);
+            PRAGMA synchronous=NORMAL;",
+        )
+    }
+}

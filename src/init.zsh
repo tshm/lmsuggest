@@ -1,0 +1,200 @@
+# Evaluate before other interactive setup in .zshrc.
+[[ -o interactive && -z ${_AS_LOADED-} ]] || return 0
+typeset -g _AS_LOADED=1 _AS_TOKEN=${LMSUGGEST_PTY-}
+unset LMSUGGEST_PTY
+zmodload zsh/net/socket && zmodload zsh/system && zmodload zsh/parameter || return 0
+autoload -Uz add-zle-hook-widget
+if [[ -z $_AS_TOKEN && ${LMSUGGEST_NO_PTY-0} != 1 && -t 0 && -t 1 && -z ${ZSH_EXECUTION_STRING-} ]]; then
+  typeset -g _as_login=0
+  [[ -o login ]] && _as_login=1
+  LMSUGGEST_LOGIN=$_as_login LMSUGGEST_ZSH=$commands[zsh] command lmsuggest wrap
+  _as_exit=$?
+  (( _as_exit == 125 )) || exit $_as_exit
+fi
+
+typeset -g _AS_SOCKET _AS_FD _AS_SESSION="$$-$RANDOM-$RANDOM" _AS_CMD='' _AS_CWD='' _AS_PREFIX='' _AS_READ=''
+typeset -gi _AS_ID=0 _AS_SEQ=0 _AS_PAUSED=0 _AS_WINDOW=0 _AS_POS=0 _AS_DIRTY=1
+typeset -ga _AS_LINES _AS_INFO
+_AS_SOCKET=$(command lmsuggest start 2>/dev/null) || return 0
+
+_as_send() {
+  [[ -n $_AS_FD ]] || return 0
+  local IFS=$'\t'
+  print -r -u $_AS_FD -- "$*" 2>/dev/null || _as_disconnect
+}
+_as_disconnect() {
+  if [[ -n $_AS_FD ]]; then
+    zle -F $_AS_FD 2>/dev/null
+    exec {_AS_FD}>&-
+    _AS_FD=''
+  fi
+  _AS_READ=''
+}
+_as_connect() {
+  local REPLY h=${HISTFILE-} a c
+  zsocket "$_AS_SOCKET" 2>/dev/null || return 1
+  _AS_FD=$REPLY
+  # Never import a history file whose exclusion rules cannot be replayed.
+  [[ -z ${HISTORY_IGNORE-}${LMSUGGEST_PRIVATE_COMMANDS-} && $h != *[[:cntrl:]]* ]] || h=''
+  a=${(j: :)${(k)aliases}}
+  c=${(j: :)${(k)commands}}
+  _as_send hello $_AS_SESSION "$h" "${${a[1,4096]}//[[:cntrl:]]/ }" "${${c[1,32768]}//[[:cntrl:]]/ }"
+  zle -Fw $_AS_FD .lmsuggest-read
+}
+_as_allowed() {
+  (( !_AS_PAUSED && ${#1} <= 4096 )) || return 1
+  [[ $1 != [[:space:]]* && $1 != *[[:cntrl:]]* && $PWD != *[[:cntrl:]]* ]] || return 1
+  [[ -z ${HISTORY_IGNORE-} || $1 != ${~HISTORY_IGNORE} ]] || return 1
+  [[ $1 != [A-Za-z_]*=* || ${1%%=*} == *' '* ]] || return 1
+  local -a skip words
+  skip=( ${(z)${LMSUGGEST_PRIVATE_COMMANDS-}} )
+  words=( ${(z)1} )
+  (( ! ${#words} || ! ${skip[(Ie)$words[1]]} )) || return 1
+  case ${1:l} in
+    lmsuggest-*|*password*|*passwd*|*secret*|*token*|*credential*|*passphrase*|*authorization*|*api_key*|*api-key*|*'bearer '*|*'private key'*|*'://'*':'*'@'*|export\ *) return 1;;
+  esac
+  return 0
+}
+_as_marker() { printf '\e]777;%s;%s;%s;%s\a' "$_AS_TOKEN" "$1" "$_AS_SESSION" "$_AS_SEQ" > /dev/tty; }
+_as_before() {
+  _AS_CMD=''
+  [[ -n $_AS_FD && -n $1 ]] && _as_allowed "$1" && _as_allowed "$3" || return 0
+  _AS_CMD=$1 _AS_CWD=$PWD
+  (( ++_AS_SEQ ))
+  [[ -n $_AS_TOKEN ]] || return 0
+  # Exclude interactive, nested, compound and sensitive commands, including aliases.
+  local word
+  for word in ${(z)3}; do
+    case ${word:t} in
+      ssh|ssh-copy-id|mosh|scp|sftp|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault|*'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 0;;
+    esac
+  done
+  _as_marker start && _AS_WINDOW=1
+  return 0
+}
+_as_after() {
+  local rc=$?
+  if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
+  if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
+    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD"
+  fi
+  _AS_CMD=''
+  return 0
+}
+_as_clear() {
+  (( ++_AS_ID ))
+  _AS_LINES=() _AS_INFO=() _AS_POS=0 POSTDISPLAY=''
+  region_highlight=( ${region_highlight:#*memo=lmsuggest} )
+}
+_as_show() {
+  (( _AS_POS )) || return 0
+  region_highlight=( ${region_highlight:#*memo=lmsuggest} )
+  POSTDISPLAY=${_AS_LINES[_AS_POS]#"$BUFFER"}
+  region_highlight+=("P ${#BUFFER} $(( ${#BUFFER} + ${#POSTDISPLAY} )) fg=8 memo=lmsuggest")
+}
+_as_refresh() {
+  # Coalesce a paste or queued burst. Never display a stale suffix mid-edit.
+  if (( PENDING || KEYS_QUEUED_COUNT )); then
+    (( _AS_DIRTY )) || _as_clear
+    _AS_DIRTY=1
+    return 0
+  fi
+  if (( _AS_DIRTY )) || [[ $BUFFER != $_AS_PREFIX || $CURSOR != ${_AS_CURSOR-} ]]; then
+    _as_clear
+    _AS_DIRTY=0 _AS_PREFIX='' _AS_CURSOR=$CURSOR
+    if (( CURSOR == ${#BUFFER} )) && _as_allowed "$BUFFER"; then
+      _AS_PREFIX=$BUFFER
+      _as_send predict $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
+    else
+      _as_send cancel $_AS_SESSION
+    fi
+  fi
+  _as_show
+}
+_as_init() {
+  [[ -n $_AS_FD ]] || _as_connect || return 0
+  _AS_DIRTY=1
+  _as_refresh
+}
+_as_finish() { _as_clear; _as_send cancel $_AS_SESSION; }
+_as_end_line() { _as_finish; _AS_PREFIX=''; }
+_as_read() {
+  local part line value
+  if [[ -n ${2-} ]] || ! sysread -i $1 -s 32768 part; then _as_disconnect; _as_clear; return 0; fi
+  _AS_READ+=$part
+  local -a f
+  local -i j
+  while [[ $_AS_READ == *$'\n'* ]]; do
+    line=${_AS_READ%%$'\n'*} _AS_READ=${_AS_READ#*$'\n'}
+    f=("${(@ps:\t:)line}")
+    [[ $f[1] == result && $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
+    for (( j=4; j < $#f && $#_AS_LINES < 3; j+=2 )); do
+      value=$f[j]
+      [[ $value == "$BUFFER"?* ]] || continue
+      (( ${_AS_LINES[(Ie)$value]} )) && continue
+      _AS_LINES+=("$value") _AS_INFO+=("$f[j+1] · $f[3] µs")
+    done
+    (( _AS_POS || ! $#_AS_LINES )) || _AS_POS=1
+  done
+  _as_show
+  zle -R
+}
+_as_accept() {
+  (( _AS_POS )) || { zle .forward-char; return; }
+  BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
+  _as_send feedback $_AS_SESSION accept "$BUFFER"
+  _as_clear
+}
+_as_word() {
+  (( _AS_POS )) || { zle .forward-word; return; }
+  local word rest=$POSTDISPLAY
+  rest=${rest#"${rest%%[![:space:]]*}"}
+  word=${rest%%[[:space:]]*}
+  [[ $rest != "$word" ]] || { _as_accept; return; }
+  BUFFER+=${POSTDISPLAY%"$rest"}$word
+  CURSOR=${#BUFFER}
+}
+_as_reject() {
+  (( _AS_POS )) && _as_send feedback $_AS_SESSION reject "$_AS_LINES[_AS_POS]"
+  _as_finish
+  [[ $KEYMAP == viins ]] && zle .vi-cmd-mode
+  return 0
+}
+_as_cycle() { (( $#_AS_LINES )) && _AS_POS=$(( _AS_POS % $#_AS_LINES + 1 )); _as_show; }
+lmsuggest-pause() { _AS_PAUSED=1 _AS_CMD=''; _as_send pause $_AS_SESSION; }
+lmsuggest-resume() { _AS_PAUSED=0 _AS_DIRTY=1; }
+lmsuggest-explain() { zle -M "${_AS_INFO[_AS_POS]:-No suggestion}"; }
+_as_exit_hook() {
+  [[ -n $_AS_FD ]] || return 0
+  _as_send bye $_AS_SESSION
+  # Let the daemon drain prior finish events, but never hang on a dead daemon.
+  local part
+  while [[ -n $_AS_FD ]] && sysread -t 0.25 -i $_AS_FD part 2>/dev/null; do
+    [[ $part == *$'bye\n' ]] && break
+  done
+  return 0
+}
+# Install after .zshrc so plugins that wrap every widget don't re-highlight
+# both the redraw hook and its callback on each queued keystroke.
+_as_install_redraw() {
+  precmd_functions=(${precmd_functions:#_as_install_redraw})
+  if (( ${+widgets[zle-line-pre-redraw]} )); then
+    add-zle-hook-widget line-pre-redraw _as_refresh
+  else
+    zle -N zle-line-pre-redraw _as_refresh
+  fi
+}
+preexec_functions+=(_as_before)
+precmd_functions=(_as_after _as_install_redraw $precmd_functions)
+zshexit_functions+=(_as_exit_hook)
+zle -N .lmsuggest-read _as_read
+for _as_fn in _as_accept _as_word _as_reject _as_cycle lmsuggest-explain; do zle -N $_as_fn; done
+unset _as_fn
+add-zle-hook-widget line-init _as_init
+add-zle-hook-widget line-finish _as_end_line
+bindkey '^[[C' _as_accept
+bindkey '^[OC' _as_accept
+bindkey '^[[1;5C' _as_word
+bindkey '^[' _as_reject
+bindkey '^X^N' _as_cycle
+bindkey '^X^E' lmsuggest-explain

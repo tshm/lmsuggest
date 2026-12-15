@@ -1,0 +1,12 @@
+[package]
+name = "lmsuggest"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libc = "0.2"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+sha2 = "0.10"
+shlex = "2"
