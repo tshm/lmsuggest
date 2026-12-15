@@ -83,6 +83,8 @@ def main(root):
                PATH=f'{BIN.parent}:{os.environ["PATH"]}')
     env.pop('LMSUGGEST_NO_PTY', None)
     env.pop('LMSUGGEST_PTY', None)
+    # Skip system-wide compinit prompts in both the outer and PTY shells.
+    (root/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
     (root/'history').write_text(': 1734567890:0;echo preexisting argument\n')
     (root/'.zshrc').write_text('''eval "$(lmsuggest init zsh)"
 print init >> $HOME/initializations
