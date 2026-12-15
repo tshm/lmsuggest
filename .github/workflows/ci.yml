@@ -1,0 +1,27 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Zsh
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh
+      - name: Test Rust
+        run: cargo test --locked --release
+      - name: Test interactive Zsh
+        run: |
+          cargo build --locked --release
+          PROFILE=release python3 tests/shell.py
+      - name: Test installer
+        run: sh tests/install.sh

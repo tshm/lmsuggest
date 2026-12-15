@@ -17,15 +17,15 @@ Zshで入力中のコマンドの続きを、直前のコマンドとその出�
 
 ### curlでインストール
 
-GitHubに公開したリポジトリの `所有者名/リポジトリ名` を `repo` に指定してください。`curl` と `tar` が必要です。信頼できる配布元のスクリプトだけを実行してください。
+`curl`、`tar`、`gzip` が必要です。[インストールスクリプト](install.sh)を確認してから実行してください。
 
 ```sh
-repo='OWNER/lmsuggest'
-curl -fsSL "https://raw.githubusercontent.com/$repo/main/install.sh" |
-  sh -s -- "https://github.com/$repo/archive/refs/heads/main.tar.gz"
+curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 ```
 
-ソースを一時ディレクトリに展開し、Cargoでビルドしてインストールします。`.zshrc` は変更せず、LLMもダウンロードしません。
+`tshm/lmsuggest` の `main` ブランチのソースを一時ディレクトリに展開し、Cargoでビルドしてインストールします。`.zshrc` は変更せず、LLMもダウンロードしません。
+
+別のソースを使う場合は、保存した `install.sh` に信頼できる `.tar.gz` のURL（`https://` または `file:///`）を指定できます。アーカイブはGitHubと同じく、最上位のディレクトリ直下に `Cargo.toml` がある形式にしてください。
 
 ### 手元のソースからインストール
 
