@@ -1,0 +1,100 @@
+# lmsuggest
+
+[English](README.md) | 日本語
+
+Zshで入力中のコマンドの続きを、直前のコマンドとその出力、終了ステータス、作業ディレクトリ、過去の履歴から予測するLinux向けのPoCです。履歴にない引数も補えます。
+
+| 直前の操作 | 入力 | 補完後の例 |
+|---|---|---|
+| `ssh user@staging` が失敗 | `ssh-copy-id ` | `ssh-copy-id user@staging` |
+| 同じ接続先からログアウト | `ssh ` | `ssh user@staging` |
+| `ls` の結果が `src/` と `README.md` | `cd ` | `cd src/` |
+| 所有するディレクトリに検索権限がなく `cd private` が失敗 | `chmod ` | `chmod u+x private` |
+
+候補は入力の右側に薄く表示されます。採用しても実行されません。通常のTab補完はそのまま使えます。
+
+## インストール
+
+必要なものはLinux、Zsh 5.9以降、Rust 1.89以降、Cコンパイラです。**LLMなしで使い始められます。**
+
+### curlでインストール
+
+`curl`、`tar`、`gzip` が必要です。[インストールスクリプト](install.sh)を確認してから実行してください。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
+```
+
+`tshm/lmsuggest` の `main` ブランチのソースを一時ディレクトリに展開し、Cargoでビルドしてインストールします。`.zshrc` は変更せず、LLMもダウンロードしません。
+
+別のソースを使う場合は、保存した `install.sh` に信頼できる `.tar.gz` のURL（`https://` または `file:///`）を指定できます。アーカイブはGitHubと同じく、最上位のディレクトリ直下に `Cargo.toml` がある形式にしてください。
+
+### 手元のソースからインストール
+
+リポジトリのルートで実行します。
+
+```sh
+cargo install --path . --locked
+```
+
+### Zshで有効にする
+
+`lmsuggest` のインストール先（通常は `$HOME/.cargo/bin`）を `PATH` に追加します。`zsh-autosuggestions` を使っている場合は無効にし、`~/.zshrc` の先頭に次の行を追加してください。
+
+```zsh
+eval "$(lmsuggest init zsh)"
+```
+
+新しいターミナルを開くと、常駐プロセスと端末出力を取得するPTYが自動で起動します。試すには、ディレクトリが1つだけある場所で `ls` を実行し、`cd` と空白を入力してください。
+
+## 操作
+
+| キー | 動作 |
+|---|---|
+| `→` | 候補全体を採用 |
+| `Ctrl+→` | 次の単語まで採用 |
+| `Ctrl+X` → `Ctrl+N` | 次の候補に切り替え |
+| `Esc` | 候補を破棄 |
+| `Ctrl+X` → `Ctrl+E` | 候補の出典と処理時間を表示 |
+
+## ローカルLLMを使う（任意）
+
+[後続入力の予測に使うモデル](https://huggingface.co/arxhr007/lxask)は [lxask](https://github.com/arxhr007/lxask) の量子化済みGGUFです。履歴やルールから作った候補を先に表示し、LLMは非同期で追加候補を生成します。後から届いた候補が表示中の候補を勝手に置き換えることはありません。
+
+1. Unixドメインソケット対応の [llama.cpp](https://github.com/ggml-org/llama.cpp) の `llama-server` を `PATH` に置きます。CPUで使う場合は[実行環境に合わせたビルド手順](docs/poc-spec.md#model-and-data-handling)を推奨します。
+2. 次のコマンドでモデル（約986 MB）をダウンロードし、SHA-256を検証します。既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` にファイルの絶対パスを指定します。
+
+   ```sh
+   lmsuggest download
+   ```
+
+3. `lmsuggest stop` を実行し、新しいターミナルを開きます。
+
+`llama-server` が `PATH` にない場合は、`~/.zshrc` の初期化行より前で実行ファイルを指定します。`lmsuggest` と同じディレクトリに置くだけでは検出されません。
+
+```zsh
+export LMSUGGEST_LLAMA_SERVER="/absolute/path/to/llama-server"
+eval "$(lmsuggest init zsh)"
+```
+
+## プライバシーと履歴
+
+予測処理は端末内で完結します。初回接続時には原則としてZshの履歴を取り込み、予測用のコマンド履歴と統計を `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest` に保存します。端末の生の出力や未実行の入力は永続化しません。
+
+**機密情報を扱う前に `lmsuggest-pause` を実行してください。** 自動除外だけですべての秘密を検出することはできません。一時停止してもZsh自身の履歴保存は続きます。
+
+| コマンド | 動作 |
+|---|---|
+| `lmsuggest-pause` / `lmsuggest-resume` | 現在のシェルで収集と予測を停止／再開 |
+| `lmsuggest clear` | 予測用の履歴と統計を削除。Zshの履歴は残す |
+| `lmsuggest stop` | 同じユーザーのシェルで共有する常駐プロセスを停止 |
+
+端末出力を取得したくない場合は、初期化行より前に `export LMSUGGEST_NO_PTY=1` を追加してください。
+
+## 性能と検証
+
+Ryzen 7 PRO 8840U（WSL2、CPUのみ）で、同じモデルを使った13例の推論時間の中央値は、汎用版で5,048ms、CPU最適化版への切り替えで674ms、さらにアプリ側の最適化で544msでした。これは入力から高速候補が表示されるまでの時間とは別の測定です。
+
+- [評価結果・テストの再現手順](docs/poc-evaluation.md)
+- [設定・収集範囲・予測の仕様](docs/poc-spec.md)
+- [用語集](GLOSSARY.md)

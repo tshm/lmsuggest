@@ -1,12 +1,12 @@
-# 作業コンテキストと長期的な学習を分ける
+# Separate working context from long-term learning
 
-直前のエラーや一覧にしか現れない引数を予測するため、特定のコマンドに限定せず実行結果を参照する。一方、セッションをまたいで作業パターンを学ぶために、生の出力を保存する必要はない。作業場所と成否を考慮したコマンドの頻度・遷移と、候補の採用・破棄を順位付けに使い、モデルの再学習は行わない。単に入力を続けたことは破棄とみなさない。
+Use execution results, regardless of command, to predict arguments that may appear only in recent errors or listings. However, raw output need not be saved to learn work patterns across sessions. Use command frequencies and transitions, considering working location and success or failure, along with suggestion acceptance and dismissal, for ranking; do not retrain the model. Simply continuing to type does not count as dismissal.
 
-## 参照範囲
+## Reference scope
 
-- 出力は長ければ切り詰め、対話型アプリの内容や機密性の高い出力を除外する。環境変数の値は原則参照しない。推論には現在の入力に必要な情報だけを渡す。
-- 現行セッションを優先し、同一プロジェクトの別セッションも参考にする。無関係なセッションの生の出力は共有しない。
+- Truncate long output and exclude content from interactive applications and sensitive output. Do not read environment variable values by default. Pass inference only the information needed for the current input.
+- Prioritize the current session and also consult other sessions from the same project. Do not share raw output from unrelated sessions.
 
-## 候補が競合した場合
+## Resolving conflicting suggestions
 
-入力済みの文字列を前提に、現行セッションの関連する実行結果、現在のファイルシステムやプロジェクトの状態、同一プロジェクトの作業パターン、全体の履歴、モデルの一般知識の順に優先する。実行結果は新しさだけでなく入力との関連性で選ぶ。たとえば接続に失敗した後で別の確認作業を挟んでも、`ssh-copy-id ` には過去に最も頻繁に使った接続先より、先ほど失敗した接続先を優先する。
+Given the text already entered, prioritize relevant execution results from the current session, the current filesystem and project state, work patterns from sessions in the same project, overall history, and the model's general knowledge—in that order. Choose execution results based not only on recency but also on relevance to the input. For example, after a failed connection followed by an unrelated check, `ssh-copy-id ` should prioritize the destination from the failed connection over the destination used most frequently in the past.

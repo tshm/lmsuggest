@@ -1,13 +1,13 @@
-# lxaskの推論基盤を使う独立した予測ツールにする
+# Build an independent predictor using lxask's inference stack
 
-lxaskの自然言語からのコマンド生成とは異なり、入力予測ではユーザーの打鍵を待たせられない。lxask本体を拡張せず、モデルと推論基盤を流用し、履歴・直近の引数・ファイルシステムからの高速な候補生成と非同期のLLM推論を組み合わせる。最初はZshに対応し、入力行の操作と表示はシェルに依存しない予測処理から分離する。
+Unlike lxask's natural-language command generation, input prediction cannot make users wait for keystrokes. Rather than extending lxask itself, reuse its model and inference stack, combining fast suggestion generation from history, recent arguments, and the filesystem with asynchronous LLM inference. Support Zsh first, and separate input-line manipulation and display from shell-independent prediction logic.
 
-## 予測の範囲
+## Prediction scope
 
-空行ではコマンド行全体、入力途中では続きを提案する。入力済みの文字列を訂正せず、根拠が弱ければ表示しない。候補はゴーストテキストで表示し、ユーザーが明示的に採用した部分だけを入力に反映する。採用しても実行しない。
+Suggest the entire command line when the input is empty, and a continuation once the user has started typing. Do not correct text already entered, and show nothing when evidence is weak. Display suggestions as ghost text; incorporate only the portion the user explicitly accepts. Acceptance must not execute the command.
 
-## 候補の生成と順位付け
+## Suggestion generation and ranking
 
-未知のCLIでも補完できるよう、履歴、引数、出力などから種類・出典・取得時点を持つ文脈エンティティを抽出して使う。コマンド固有のルールは頻出パターンに絞る。
+To support unfamiliar CLIs, extract and use context entities with known types, sources, and acquisition times from history, arguments, output, and other context. Limit command-specific rules to common patterns.
 
-基本の順位付けにLLMは必要としない。LLMは候補の生成と、必要に応じた意味上の評価を担う。自然言語からのコマンド生成と入力予測では必要な能力が異なるため、PoCではまずlxaskの既存モデルを追加学習なしで評価し、別のGGUFモデルとも交換できるようにする。
+LLMs are not needed for baseline ranking. Use them to generate suggestions and, when needed, evaluate their meaning. Natural-language command generation and input prediction require different capabilities, so for the PoC first evaluate lxask's existing model without additional training, while allowing it to be swapped for another GGUF model.

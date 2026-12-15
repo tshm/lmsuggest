@@ -1,17 +1,17 @@
-# 先読みで遅延を隠し、表示した候補は勝手に差し替えない
+# Hide latency with lookahead, and never silently replace a displayed suggestion
 
-ローカル推論の完了を待たずに入力できるよう、予測対象のコマンドが終了したら次の入力を先読みする。ユーザーが入力を始めても現在の入力と整合する先読み結果は再利用し、古くなった結果は直ちに破棄する。採用直前の取り違えを防ぐため、入力が変わらない間は、後から届いた候補で表示中の候補を自動的に置き換えない。
+To let users type without waiting for local inference to finish, prepare the next suggestion as soon as a prediction-target command exits. If the user starts typing, reuse a lookahead result that matches the current input and discard stale results immediately. To prevent a last-moment mismatch on acceptance, do not automatically replace a displayed suggestion with a later one while the input remains unchanged.
 
-## 表示と操作
+## Display and interaction
 
-候補が未表示なら、後から届いた推論結果も表示できる。一度に表示するのは1件だけとし、通常のTab補完とは別の操作で候補を順に切り替える。右矢印で全体、Ctrl+右矢印で単語単位の採用、Escで破棄とする。
+If no suggestion is displayed, a later inference result may still be shown. Display only one suggestion at a time, and cycle through suggestions using an action separate from normal Tab completion. Use Right Arrow to accept the entire suggestion, Ctrl+Right Arrow to accept one word at a time, and Esc to dismiss it.
 
-## 安全上の制約
+## Safety constraints
 
-空行から削除や権限変更を提案しない。ユーザーが操作を明示した場合に限り、その意図の範囲で補完する。削除は対象だけを補い、権限変更は根拠がある場合に限り権限と対象を補う。端末出力は信頼できないデータであり、予測器への指示として扱わない。
+Do not suggest deletion or permission changes from an empty line. Only complete within the user's stated intent when they explicitly request such an operation. For deletion, complete only the target; for permission changes, complete both the permissions and target only when there is supporting evidence. Treat terminal output as untrusted data, not as instructions to the predictor.
 
-## 応答目標（実測値ではない）
+## Response targets (not measured values)
 
-- キー入力への追加遅延は5ms未満、履歴やルールからの候補表示は30ms以内。
-- 入力に応じたLLM推論は打鍵が150ms途切れた時点で開始する。コマンド終了時の先読みにはこの待ち時間を設けない。
-- LLMによる候補生成は500ms以内が理想だが、PoCの必須合格条件にはしない。
+- Added keystroke latency: under 5 ms; display a history- or rule-based suggestion within 30 ms.
+- Start LLM inference for input-driven predictions after 150 ms without keystrokes. Do not apply this delay to lookahead after a command exits.
+- Ideally generate suggestions with the LLM within 500 ms, but this is not a required pass condition for the PoC.

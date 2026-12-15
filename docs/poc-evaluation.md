@@ -1,104 +1,104 @@
-# 入力予測PoCの評価方針
+# Input Prediction PoC Evaluation Plan
 
-同じ作業例で「履歴検索のみ」「文脈を利用、LLMなし」「文脈を利用、LLMあり」を比較する。履歴検索に対する改善と、LLMを加えた効果を分けて評価する。特に、予測時点の履歴に完成形がないコマンドを別に集計する。
+Compare “history search only,” “context without an LLM,” and “context with an LLM” on the same work scenarios. Evaluate improvements over history search separately from the effect of adding an LLM. In particular, report separately on commands whose complete form is absent from history at prediction time.
 
-## PoCでの測定結果
+## PoC Measurement Results
 
-Linux x86_64、Zsh 5.9.2、releaseビルドで測定した。正解がある固定例10件と、候補を出さない境界例3件を分けた。個人履歴を使った実利用の精度推定ではない。
+Measured on Linux x86_64 with Zsh 5.9.2 in a release build. The evaluation separated 10 fixed examples with expected answers from 3 boundary examples where no suggestion should appear. These results do not estimate real-world accuracy using personal history.
 
-| 方式 | Top-1 | Top-3 | 候補あり | 削減可能な打鍵 |
+| Method | Top-1 | Top-3 | Suggestions shown | Keystrokes saved |
 |---|---:|---:|---:|---:|
-| 履歴検索のみ | 1/10 | 1/10 | 2/10 | 3/92 |
-| 文脈・履歴 | 10/10 | 10/10 | 10/10 | 82/92 |
-| 文脈・履歴＋lxask | 10/10 | 10/10 | 10/10 | 82/92 |
+| History search only | 1/10 | 1/10 | 2/10 | 3/92 |
+| Context and history | 10/10 | 10/10 | 10/10 | 82/92 |
+| Context, history, and lxask | 10/10 | 10/10 | 10/10 | 82/92 |
 
-正解が初期履歴にない8件では、履歴検索のみが0件、文脈を使う2方式が各8件正解した。打鍵数は残りを手で打つ場合と、正しい先頭候補を右矢印1回で採用する場合を比べた。採用率は実ユーザーの操作が必要なため未測定。
+For the 8 examples whose answers were not in the initial history, history search alone got 0 correct; both context-based methods got all 8 correct. Keystroke savings compare typing the remainder manually with accepting the correct top suggestion using one right-arrow key. Acceptance rate was not measured because it requires real user interaction.
 
-- 認証失敗と断定できないSSH終了、移動先が曖昧な `cd `、存在しないパスへの `chmod ` の3例は、併用時も候補を出さなかった。正解のある10例はすべて高速候補だけでも正解しており、LLMによる正答数の増加はなかった。
-- 履歴・LLMの両方で、`git push ` の後に未入力の `--force` を追加する候補を拒否した。ユーザー自身が `git push --force ` まで入力していれば、接続先とブランチ名を補完できる。
+- The three cases—an SSH exit that cannot be identified as an authentication failure, an ambiguous destination for `cd `, and `chmod ` for a nonexistent path—produced no suggestions even when both methods were used. The fast suggestions alone answered all 10 examples with expected answers, so the LLM did not increase the number of correct answers.
+- Both history and LLM methods rejected a suggestion that would add an untyped `--force` after `git push `. If the user had entered `git push --force ` themselves, the destination and branch name could be completed.
 
-## ローカルLLMの推論時間
+## Local LLM Inference Time
 
-Ryzen 7 PRO 8840U（WSL2、CPUのみ）で `lxask-round4-Q4_K_M.gguf` を使い、同じ13例を各構成で1周ずつ測定した。プロンプト作成から応答を受け取るまでの時間で、初回だけモデル起動を含む。打鍵後の150msの待機や端末の描画時間は含まない。モデル一致数は候補一覧を与えた場合の正解との完全一致で、候補なしからの生成精度ではない。
+Measured each configuration once on the same 13 examples using `lxask-round4-Q4_K_M.gguf` on a Ryzen 7 PRO 8840U (WSL2, CPU only). Times cover prompt construction through receipt of the response; only the first run includes model startup. They exclude the 150ms wait after typing and terminal rendering time. Model matches count exact matches to the expected answer when given a suggestion list; they do not measure generation accuracy without suggestions.
 
-| 構成 | 初回 | 全13例の中央値 | 最大 | 500ms以内 | モデル一致数 |
+| Configuration | First run | Median across all 13 examples | Maximum | Within 500ms | Model matches |
 |---|---:|---:|---:|---:|---:|
-| 変更前・汎用CPU版 | 6,897ms | 5,048ms | 16,052ms | 0/13 | 9/10 |
-| 変更前・CPU最適化版 | 2,317ms | 674ms | 2,317ms | 1/13 | 9/10 |
-| 変更後・CPU最適化版 | 2,329ms | 544ms | 2,329ms | 6/13 | 10/10 |
+| Before: generic CPU build | 6,897ms | 5,048ms | 16,052ms | 0/13 | 9/10 |
+| Before: CPU-optimized build | 2,317ms | 674ms | 2,317ms | 1/13 | 9/10 |
+| After: CPU-optimized build | 2,329ms | 544ms | 2,329ms | 6/13 | 10/10 |
 
-差の大半は推論エンジンの変更による。汎用版は conda-forge の llama.cpp `8685e77`、最適化版は `f5e6915` を `GGML_NATIVE=ON`、`GGML_BLAS=OFF` でビルドした。バージョンも異なるため、CPU命令セットだけの効果ではない。[ビルドと設定](poc-spec.md#モデルとデータの扱い)を参照。
+Most of the difference came from changes to the inference engine. The generic build used conda-forge's llama.cpp `8685e77`; the optimized build used `f5e6915`, built with `GGML_NATIVE=ON` and `GGML_BLAS=OFF`. The versions also differ, so the results do not isolate the effect of CPU instruction sets. See [Model and data handling](poc-spec.md#model-and-data-handling) for build details and configuration.
 
-変更後は先頭の固定文脈を再利用し、空白で終わる入力では入力済みの単語を生成し直さない。初回を除く12例の中央値は486.5ms。全例で500ms以内には達していない。今回の固定例での一致数は、実利用での精度改善を保証しない。
+The updated version reuses the fixed prefix context and does not regenerate words already typed when the input ends with a space. The median for the 12 examples after the first run was 486.5ms. Not all examples completed within 500ms. The match count on these fixed examples does not guarantee improved accuracy in real use.
 
-## 高速候補の表示時間
+## Fast Suggestion Display Time
 
-実Zshで `inventory show ` をまとめて送信してから、直前の一覧にある `worker-8fb9` がゴーストテキストとして端末に届くまでを各20回測定した。モデルは無効。1打鍵の追加遅延やLLMの推論時間とは異なる。通常時は `LMSUGGEST_TEST_HIGHLIGHT` を明示的に解除した。
+In real Zsh, measured 20 times per condition the interval from sending `inventory show ` as a whole until `worker-8fb9`, which appeared in the preceding list, arrived in the terminal as ghost text. The model was disabled. This is not the added latency per keystroke or LLM inference time. For the normal condition, `LMSUGGEST_TEST_HIGHLIGHT` was explicitly unset.
 
-| 条件 | 変更前 p95 | 変更後 中央値 | 変更後 p95 | 変更後 最大 |
+| Condition | Before p95 | After median | After p95 | After maximum |
 |---|---:|---:|---:|---:|
-| Zshのみ | 8.81ms | 5.61ms | 7.05ms | 7.07ms |
-| zsh-syntax-highlighting併用 | 35.51ms | 14.96ms | 16.14ms | 17.05ms |
+| Zsh only | 8.81ms | 5.61ms | 7.05ms | 7.07ms |
+| With zsh-syntax-highlighting | 35.51ms | 14.96ms | 16.14ms | 17.05ms |
 
-`--latency` は20回のうち速い方から19番目（p95）が30msを超えると失敗する。通常の機能テストには実行環境に依存する時間制限を設けない。
+`--latency` fails if the 19th-fastest result out of 20 (p95) exceeds 30ms. Regular functional tests do not impose time limits that depend on the execution environment.
 
-## 再現方法
+## Reproducing the Results
 
 ```sh
 cargo build --locked --release
 env -u LMSUGGEST_TEST_HIGHLIGHT PROFILE=release python3 tests/shell.py --latency
-# 構文強調併用時はプラグインのパスを指定する
+# Specify the plugin path when testing with syntax highlighting
 PROFILE=release LMSUGGEST_TEST_HIGHLIGHT=/path/to/zsh-syntax-highlighting.zsh python3 tests/shell.py --latency
 cargo test --locked --release -- --nocapture
-# モデルと llama-server を設定した場合
+# When a model and llama-server are configured
 cargo test --locked --release compare_model -- --ignored --nocapture
 ```
 
-`LMSUGGEST_TEST_HIGHLIGHT` に zsh-syntax-highlighting.zsh のパスを指定すると併用時も確認できる。シェルテストは一時ディレクトリ内の `.zshrc` と履歴を使う。SSHは診断文と終了値を再現するローカル関数を使い、外部ホストへ接続しない。
+Set `LMSUGGEST_TEST_HIGHLIGHT` to the path of zsh-syntax-highlighting.zsh to test with it enabled. Shell tests use a `.zshrc` and history file in a temporary directory. SSH tests use a local function that reproduces diagnostic messages and exit values; they do not connect to external hosts.
 
-## 評価指標
+## Evaluation Metrics
 
-- Top-1 / Top-3 Accuracy：正解が最上位／上位3件に入った割合
-- Keystroke Savings：補完で削減できた打鍵数の割合
-- Coverage：候補を表示できた割合
-- Acceptance Rate：提示した候補が実際に採用された割合。履歴との一致を採用とみなさない。
-- Latency：候補が表示されるまでの時間。応答目標は[表示方針](adr/0005-stable-suggestions.md)を参照。
+- Top-1 / Top-3 Accuracy: The share of examples where the correct answer ranked first / in the top three.
+- Keystroke Savings: The share of keystrokes saved through completion.
+- Coverage: The share of examples where a suggestion could be shown.
+- Acceptance Rate: The share of suggestions actually accepted. A match with history does not count as acceptance.
+- Latency: Time until a suggestion appears. See [Display policy](adr/0005-stable-suggestions.md) for the response-time target.
 
-## 再現用シナリオ
+## Reproducible Scenarios
 
-個人の履歴を使わず、初期履歴、作業場所とその状態、操作の順序、実行結果、現在の入力、期待する候補または非表示条件をシナリオごとに固定する。評価時点より後の操作は予測器に渡さない。モデルやアルゴリズムを変更しても同じ条件で比較する。
+Do not use personal history. For each scenario, fix the initial history, working directory and its state, operation order, execution results, current input, and expected suggestion or suppression condition. Do not give the predictor operations that occur after the evaluation point. Compare models and algorithms under the same conditions.
 
-| 場面 | 操作と期待する結果 |
+| Scenario | Actions and expected result |
 |---|---|
-| ファイル操作 | `ls` の結果が `src/` と `README.md` だけなら、`cd ` には `src/` を提案する |
-| エラー回復 | 所有するディレクトリの検索権限がなく `cd private` に失敗した場合、空行で権限変更を勧めず、`chmod ` の入力後に権限と `private` を補う。存在しないパスには同じ提案をしない |
-| Git | clone成功後は作成されたディレクトリへの移動を予測する。ブランチの一覧を表示した後は入力に合うブランチ名を補う |
-| コンテナ | 一覧に現れたコンテナ名を、ログ表示コマンドの引数に補う |
-| 開発作業 | 同じ作業場所で依存関係の更新後にテストを繰り返していれば、更新成功後にテスト実行を提案する |
-| 未知のCLI | 専用ルールも過去の出現もない識別子を、直前の一覧出力から補う |
-| 曖昧な状況 | 同程度に有力な移動先が複数あり、選ぶ根拠がなければ表示しない |
-| プライバシー | 先頭スペース付き入力や一時停止中の入力が推論・履歴に入らず、入力行の再描画も端末出力として収集されない |
+| File operations | If the output of `ls` contains only `src/` and `README.md`, suggest `src/` for `cd `. |
+| Error recovery | If `cd private` fails because the user lacks search permission for a directory they own, do not suggest changing permissions on an empty line. After they type `chmod `, complete the permissions and `private`. Do not make the same suggestion for a nonexistent path. |
+| Git | After a successful clone, predict moving into the created directory. After listing branches, complete a branch name that matches the input. |
+| Containers | Complete a container name from the list as an argument to the log-display command. |
+| Development work | If tests are repeatedly run after updating dependencies in the same working directory, suggest running tests after the update succeeds. |
+| Unknown CLI | Complete an identifier from the immediately preceding list output when it has no dedicated rule or prior occurrence. |
+| Ambiguous situation | If multiple destinations are equally plausible and there is no basis for choosing, show no suggestion. |
+| Privacy | Input prefixed with a space or entered while paused must not enter inference or history. Redrawn input lines must not be collected as terminal output. |
 
-将来の追加学習用に同じシナリオ形式を再利用できるようにする。ただし、評価用の事例は学習に含めず、実ユーザーの操作履歴も学習データとして自動収集しない。
+Keep the same scenario format reusable for future additional training. However, do not include evaluation examples in training, and do not automatically collect real users’ operation history as training data.
 
-## SSHの境界テスト
+## SSH Boundary Tests
 
-ローカルで `ssh user@staging` を実行し、接続先での操作やSSHの端末出力を収集せずに以下を満たすこと。
+Run `ssh user@staging` locally and verify the following without collecting operations on the remote host or SSH terminal output.
 
-| 状況 | 期待する挙動 |
+| Situation | Expected behavior |
 |---|---|
-| 失敗後、`ssh-copy-id ` を入力 | `user@staging` を補完する |
-| 成功して切断後、`ssh ` を入力 | `user@staging` を補完する |
-| 終了ステータス255で入力が空 | 255だけを根拠に認証失敗と断定して `ssh-copy-id` を提案しない |
-| 接続先が別のホスト名や認証失敗らしい文言を表示 | その内容を収集せず、以降の予測にも反映しない |
+| After a failure, type `ssh-copy-id ` | Complete `user@staging`. |
+| After a successful connection and disconnect, type `ssh ` | Complete `user@staging`. |
+| Input is empty with exit status 255 | Do not infer authentication failure from 255 alone or suggest `ssh-copy-id`. |
+| The remote host displays a different hostname or text resembling an authentication failure | Do not collect that content or use it in later predictions. |
 
-## PoCの合格条件
+## PoC Acceptance Criteria
 
-以下は[仕様](poc-spec.md)に対する判定基準であり、実測結果ではない。
+These are criteria for evaluating the [specification](poc-spec.md), not measured results.
 
-- 実際の対話Zshで起動し、PTYの再帰起動がなく、初期化行より後の設定が一度だけ実行される。PTY無効時と起動失敗時にもプロンプトが返り、通常の入力とコマンド実行ができる。
-- 通常のTab補完、構文強調、プロンプトと併用できる。候補の採用・切り替え・破棄ができ、採用だけでは実行されない。
-- PTY経由の出力を使い、上記の基本例と未知のCLIを補完できる。プライバシーとSSHの境界テストを通過する。
-- コマンド終了後に非同期の先読みを開始する。入力を妨げず、高速候補を30ms以内に表示する。
-- 常駐プロセスやLLMが停止してもシェルを使える。モデルなしでも履歴・ルール・文脈エンティティによる予測が機能する。
-- 3方式の比較結果を出す。LLMによる精度向上や500ms以内の生成は合格の必須条件としない。
+- Start in a real interactive Zsh without recursively starting a PTY; run configuration after the initialization line only once. Return a prompt when the PTY is disabled or startup fails, and allow normal input and command execution.
+- Work alongside ordinary Tab completion, syntax highlighting, and prompts. Allow users to accept, cycle through, and discard suggestions; accepting a suggestion must not execute it.
+- Use output captured through the PTY to complete the basic examples above and unknown CLI entries. Pass the privacy and SSH boundary tests.
+- Start asynchronous prefetching after commands finish. Do not block input, and display fast suggestions within 30ms.
+- Keep the shell usable if the daemon or LLM stops. Prediction from history, rules, and context entities must work without a model.
+- Produce a comparison of all three methods. LLM accuracy gains and generation within 500ms are not required for acceptance.

@@ -1,17 +1,17 @@
-# 端末の中継と予測用の収集を分ける
+# Separate terminal relay from prediction capture
 
-Zshのフックだけでは任意のコマンドの出力を取得できず、パイプに流すと端末判定が変わる。そこでPTYラッパーで端末出力を中継し、Zshプラグインで実行の前後と終了ステータスを把握する。標準出力と標準エラー出力は区別せず、リダイレクト先のファイルは読まない。ラッパーなしでも出力以外の情報で予測する。
+Zsh hooks alone cannot capture arbitrary command output, and piping output changes terminal detection. Instead, relay terminal output through a PTY wrapper, and use a Zsh plugin to track command execution and exit status. Do not distinguish stdout from stderr, and do not read files written via redirection. Prediction must still work without the wrapper, using information other than output.
 
-## 収集を許可する境界
+## Capture permission boundaries
 
-- 入力中：実行直前の判定では入力途中の推論に間に合わない。ZLEで予測要求を送る前に先頭スペースと一時停止状態を確認し、該当する入力を解析・記録しない。シェルの履歴除外設定も尊重する。
-- 実行中：PTYでの収集は既定で無効とし、許可されたコマンドの実行区間だけ有効にする。プロンプトや入力行の再描画、対話型アプリやSSH接続先の操作、機密性の高い入出力を収集しない。除外しても端末への中継は続ける。
-- 一時停止時：収集と新規要求を止め、進行中の推論をキャンセルする。予測器が保持する未処理の入力と候補を破棄し、遅れて届いた結果も表示しない。ユーザーの編集中の行は消さない。
+- While typing: Checking immediately before execution is too late for inference on partially typed input. In ZLE, check for a leading space and pause state before sending a prediction request; do not parse or record input that meets either exclusion. Also respect the shell's history-exclusion settings.
+- During execution: Disable PTY capture by default and enable it only during the execution of permitted commands. Do not capture prompts or input-line redraws, interaction with interactive applications or SSH destinations, or sensitive input and output. Continue relaying to the terminal even when capture is excluded.
+- When paused: Stop capture and new requests, and cancel in-progress inference. Discard pending input and suggestions held by the predictor, and do not display results that arrive late. Do not clear the user's line being edited.
 
-## SSHの扱い
+## SSH handling
 
-単一のPTYでは、ローカルのSSHクライアントの診断と接続先が表示した同じ文字列を区別できない。認証前後を問わずSSHの端末出力は予測に使わず、ローカルで指定した引数と成否から接続先を補完する。終了ステータス255だけでは認証失敗と断定しない。
+A single PTY cannot distinguish identical strings displayed by the local SSH client for diagnostics and by the remote destination. Do not use SSH terminal output for prediction, whether before or after authentication; infer destinations from locally specified arguments and success or failure instead. Do not conclude that authentication failed based solely on exit status 255.
 
-## セッション間の境界
+## Boundary between sessions
 
-同じリポジトリでも別のワークツリーでは作業内容が異なり得る。セッション間で同一プロジェクトとみなす範囲はGitワークツリーのルート単位、Git管理外では作業ディレクトリ単位とする。
+Work may differ across worktrees even in the same repository. Treat sessions as belonging to the same project only when they share a Git worktree root; outside Git, they must share the same working directory.

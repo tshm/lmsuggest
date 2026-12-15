@@ -1,7 +1,7 @@
-# PoCでは作業コンテキストを端末外に送信しない
+# Keep working context on the terminal for the PoC
 
-入力や実行結果には認証情報や内部ホスト名が含まれ得るため、PoCの予測処理はすべてローカルで行う。コマンド出力は原則として現行セッションのメモリにのみ保持し、予測用に永続化しない。
+Input and execution results may contain credentials or internal hostnames, so all prediction processing for the PoC will run locally. Command output will generally be kept only in the current session's memory and will not be persisted for prediction.
 
-## PoC後の検討事項（未決定）
+## Post-PoC consideration (undecided)
 
-作業コンテキストを端末内で匿名化してからリモートAPIを呼び出す選択肢を残す。匿名化しても同じ接続先やパスを文脈内で識別できるか、出力の断片から機密情報を復元・推測できないかを評価してから、導入の可否を決める。
+Keep open the option of anonymizing working context on the terminal before calling a remote API. Before deciding whether to adopt this approach, evaluate whether anonymization still allows the same destinations and paths to be identified within the context, and whether sensitive information can be recovered or inferred from fragments of output.

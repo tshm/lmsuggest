@@ -1,14 +1,14 @@
-# ユーザーごとに推論を共有し、予測用の履歴を分ける
+# Share inference per user and keep prediction history separate
 
-ターミナルごとに同じモデルをロードしないよう、ユーザー単位の常駐プロセスにUnixドメインソケットで接続する。セッションごとの作業コンテキストは区別し、モデルは一つだけロードする。一定時間使われなければモデルをアンロードする。
+Connect terminals to a user-level daemon over a Unix domain socket, avoiding loading the same model separately for each terminal. Keep working context distinct per session, and load only one model. Unload the model after a period of inactivity.
 
-## 長期記憶
+## Long-term memory
 
-既存のシェル履歴は初期候補に使うが、履歴だけでは実行場所や成否、候補を採用したかどうかが分からない。予測用にローカルのSQLiteを使い、次の情報を保存する。
+Use existing shell history for initial suggestions, but history alone does not reveal the working directory, success or failure, or whether a suggestion was accepted. Use a local SQLite database for prediction, storing:
 
-- 除外条件に該当しない実行済みのコマンドと、その実行日時、作業場所、終了ステータス
-- コマンド間の遷移、候補の採用・破棄の統計
+- Executed commands that do not meet exclusion criteria, along with execution time, working directory, and exit status
+- Command transitions and statistics for suggestion acceptance and dismissal
 
-端末の生の出力と未実行の入力は保存しない。出力から抽出した文脈エンティティも原則として保存しない。習慣の変化に追従するため、古い履歴は順位付けへの影響を時間とともに弱める。ユーザーは予測用の履歴を削除できる。
+Do not store raw terminal output or unexecuted input. In general, do not store context entities extracted from output either. To adapt to changing habits, reduce the influence of older history on ranking over time. Users must be able to delete prediction history.
 
-一時停止中のコマンドもZsh自身の履歴に残り得る。このため初回の履歴取り込みと以後の許可済み実行イベントを分け、初回処理済みの印は再起動や予測用履歴の削除でも消さない。
+Commands run while paused may still appear in Zsh's own history. Therefore, separate the initial history import from subsequent permitted execution events, and do not remove the marker indicating that the initial import is complete when restarting or deleting prediction history.

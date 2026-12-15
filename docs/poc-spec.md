@@ -1,62 +1,62 @@
-# lmsuggest — Zsh用の入力予測
+# lmsuggest — Predictive suggestions for Zsh
 
-Zshで次に入力する内容を作業の流れから予測する。履歴にないコマンドでも、直近の実行結果から接続先やディレクトリ名などを補えることを重視する。用語は[用語集](../GLOSSARY.md)、合否の判定方法は[評価計画](poc-evaluation.md)を参照。
+lmsuggest predicts what you'll type next based on the task at hand. The main goal is to infer arguments such as hostnames and directory names from recent command results, even for commands that aren't in your history. See the [glossary](../GLOSSARY.md) for terminology and the [evaluation plan](poc-evaluation.md) for acceptance criteria.
 
-## 導入と起動
+## Installation and startup
 
-Linux、Zsh 5.9以降、Rust 1.89以降とCコンパイラが必要。SQLiteはビルド時に組み込む。リポジトリのルートで次を実行し、インストール先をPATHに追加する。
+Requirements: Linux, Zsh 5.9 or later, Rust 1.89 or later, and a C compiler. The build bundles SQLite. Run the following command from the repository root, then add the installation directory to `PATH`.
 
 ```sh
 cargo install --path . --locked
 ```
 
-対話用の `.zshrc` の先頭、他の初期化処理より前に次の1行を置く。
+Put this line at the top of your interactive `.zshrc`, before any other initialization:
 
 ```zsh
 eval "$(lmsuggest init zsh)"
 ```
 
-- Rustでユーザー単位の常駐プロセス、PTY中継、予測、SQLite連携を実装する。Zsh側は起動、実行前後の通知、入力取得、表示とキー操作に絞る。
-- 常駐プロセスとPTYは自動で起動する。PTY配下の対話Zshも[起動時に `.zshrc` を読む](https://zsh.sourceforge.io/Doc/Release/Files.html#Startup_002fShutdown-Files)ため、再ラップを防ぎ、初期化行より後ろのユーザー設定を一度だけ実行する。
-- PTYは設定で無効化できる。PTYなしでも端末出力以外の手がかりで予測する。起動に失敗しても通常のZshで作業を続けられ、障害時も入力や実行を妨げない。
-- zsh-autosuggestionsの代替として使う。通常のTab補完、zsh-syntax-highlighting、既存のプロンプトテーマを維持する。
+- Rust handles the per-user daemon, PTY relay, prediction, and SQLite access. Zsh handles startup, notifications before and after commands, input capture, display, and key bindings.
+- The daemon and PTY start automatically. The interactive Zsh running inside the PTY also [reads `.zshrc` at startup](https://zsh.sourceforge.io/Doc/Release/Files.html#Startup_002fShutdown-Files). Initialization must prevent recursive wrapping and run the user configuration after the initialization line exactly once.
+- The PTY is optional. Without it, predictions use all available signals except terminal output. If startup fails, the user can continue in a normal Zsh session. Failures must not block typing or command execution.
+- lmsuggest replaces `zsh-autosuggestions`. Standard Tab completion, `zsh-syntax-highlighting`, and existing prompt themes should keep working.
 
-`LMSUGGEST_NO_PTY=1` を初期化行より前に設定すると、シェルをラップしない。予測データの既定の保存先は `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`。変更する場合は `LMSUGGEST_HOME` に自分専用の絶対パスを指定してエクスポートする。
+Set `LMSUGGEST_NO_PTY=1` before initialization to skip shell wrapping. Prediction data defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. To change it, export `LMSUGGEST_HOME` with the absolute path to a directory private to your user account.
 
-## 操作
+## Controls
 
-| 操作 | キーまたはコマンド |
+| Action | Keys or command |
 |---|---|
-| 全体を採用／次の単語まで採用 | `→` / `Ctrl+→` |
-| 候補を切り替える／破棄する | `Ctrl+X Ctrl+N` / `Esc` |
-| 表示中の候補の根拠と処理時間を見る | `Ctrl+X Ctrl+E` |
-| このシェルで収集・予測を止める／再開する | `lmsuggest-pause` / `lmsuggest-resume` |
-| 予測用履歴・学習統計を削除する | `lmsuggest clear` |
-| 常駐プロセスを停止する | `lmsuggest stop` |
+| Accept the entire suggestion / the next word | `→` / `Ctrl+→` |
+| Cycle through suggestions / dismiss the suggestion | `Ctrl+X Ctrl+N` / `Esc` |
+| Show the current suggestion's source and processing time | `Ctrl+X Ctrl+E` |
+| Pause / resume collection and prediction in this shell | `lmsuggest-pause` / `lmsuggest-resume` |
+| Delete prediction history and learning statistics | `lmsuggest clear` |
+| Stop the daemon | `lmsuggest stop` |
 
-初回の接続時だけ既存の `$HISTFILE` を候補に取り込む。`HISTORY_IGNORE` または `LMSUGGEST_PRIVATE_COMMANDS` が設定されていれば初回取り込みを省く。以後は再起動・履歴削除後も履歴ファイルを読み直さない。`lmsuggest-pause` はZsh自身の履歴保存を止めない。
+lmsuggest imports existing commands from `$HISTFILE` only on the first connection. It skips the import if `HISTORY_IGNORE` or `LMSUGGEST_PRIVATE_COMMANDS` is set. It never rereads the file, even after a restart or after you clear prediction history. `lmsuggest-pause` doesn't stop Zsh from saving its own history.
 
-機密作業の前には一時停止する。除外するコマンド名は `LMSUGGEST_PRIVATE_COMMANDS='名前1 名前2'` のように列挙できる。先頭スペースや既知の機密パターンによる除外だけで、任意の出力中の秘密をすべて検出することはできない。単一PTYでは、許可したコマンドの実行中に別のジョブから流れ込んだ出力も混ざり得る。
+Pause before working with sensitive information. To exclude specific commands, list their names in `LMSUGGEST_PRIVATE_COMMANDS='command1 command2'`. Filters for leading spaces and known sensitive patterns can't detect every secret in arbitrary output. With a single PTY, output from other jobs can mix with the output of a command allowed for capture.
 
-## 入力と予測
+## Input and prediction
 
-空行ではコマンド行全体、入力途中ではその続きを1件だけ薄く表示する。入力済みの文字列は訂正しない。根拠が弱ければ表示しない。右矢印で全体、Ctrl+右矢印で単語単位を採用し、Escで破棄する。別候補はTabとは別の操作で選ぶ。採用と実行は分ける。
+Show one suggestion as ghost text: a full command on an empty line, or just the continuation of a partially typed command. Never correct text the user has already typed. Show nothing if the evidence is weak. Right Arrow accepts the full suggestion, Ctrl+Right Arrow accepts one word, and Esc dismisses it. Cycling through alternatives uses a separate key binding from Tab. Accepting a suggestion never executes it.
 
-[候補生成](adr/0002-independent-predictor.md)には履歴、頻出ルール、文脈エンティティと非同期のローカル推論を使う。[作業中の文脈](adr/0003-context-and-learning.md)を普段の習慣より優先する。コマンド終了時から先読みし、入力が変わらない間は表示中の候補を勝手に差し替えない。[表示と安全上の制約](adr/0005-stable-suggestions.md)は候補の生成元を問わず適用する。
+The [predictor](adr/0002-independent-predictor.md) uses history, rules for common patterns, context entities, and asynchronous local inference. [Current task context](adr/0003-context-and-learning.md) takes precedence over habitual behavior. Start predicting as soon as a command finishes. Never automatically replace a visible suggestion while the input stays the same. The [display and safety rules](adr/0005-stable-suggestions.md) apply to every suggestion source.
 
-予測根拠は通常は表示しない。明示的に求められたときだけ、候補の出典、現行セッションとの関係、何件前の操作か、処理時間を確認できるようにする。説明用に生の入出力をログに残さない。
+Hide explanations by default. On request, show the suggestion's source, how it relates to the current session, how many commands ago the relevant action occurred, and the processing time. Don't log raw input or output to generate explanations.
 
-## モデルとデータの扱い
+## Model and data handling
 
-LLMは任意。Unixドメインソケットに対応した llama.cpp の `llama-server` をPATHに置くか、`LMSUGGEST_LLAMA_SERVER` に実行ファイルの絶対パスを設定する。次のコマンドで [lxaskのGGUF](https://huggingface.co/arxhr007/lxask)（約986 MB）を取得し、SHA-256を照合する。
+The LLM is optional. Put a build of llama.cpp's `llama-server` with Unix domain socket support on `PATH`, or set `LMSUGGEST_LLAMA_SERVER` to the executable's absolute path. The following command downloads the [lxask GGUF](https://huggingface.co/arxhr007/lxask) (about 986 MB) and verifies its SHA-256 checksum:
 
 ```sh
 lmsuggest download
 ```
 
-既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` に絶対パスを設定してエクスポートする。初期化より前に設定し、起動済みなら `lmsuggest stop` 後に新しいZshを開く。モデルファイルは全セッションで共有し、30分使われなければ解放する。
+To use an existing GGUF file, skip the download and export `LMSUGGEST_MODEL` with its absolute path before initialization. If the daemon is already running, run `lmsuggest stop` and open a new Zsh session. All sessions share the model. The daemon unloads it after 30 minutes of inactivity.
 
-CPUで使う場合は、実行するマシンの命令セットに対応した `llama-server` を選ぶ。汎用ビルドで遅い場合は、[llama.cpp](https://github.com/ggml-org/llama.cpp) のソースディレクトリで次を実行する。`GGML_NATIVE=ON` で作ったバイナリは別のCPUに配布しない。
+For CPU inference, choose a `llama-server` build that supports the target machine's instruction set. If a generic build is slow, run the following commands in the [llama.cpp](https://github.com/ggml-org/llama.cpp) source directory. Don't distribute binaries built with `GGML_NATIVE=ON` to machines with different CPUs.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DLLAMA_BUILD_UI=OFF
@@ -64,9 +64,9 @@ cmake --build build --target llama-server -j 8
 export LMSUGGEST_LLAMA_SERVER="$PWD/build/bin/llama-server"
 ```
 
-スレッド数とGPUへの割り当ては llama.cpp の自動選択を使う。CPUだけで動かす場合は `export LLAMA_ARG_N_GPU_LAYERS=0`、生成スレッド数を指定する場合は `export LLAMA_ARG_THREADS=4` のように、デーモン起動前に設定する。
+By default, llama.cpp chooses the thread count and GPU allocation. To override these settings, run `export LLAMA_ARG_N_GPU_LAYERS=0` for CPU-only inference or `export LLAMA_ARG_THREADS=4` for four generation threads before starting the daemon.
 
-- 本体とモデルを別配布する。モデルのダウンロードは明示的な操作でのみ行い、手元のGGUFファイルも指定できる。最初の評価対象はlxaskの既存モデルとする。モデル未導入時や推論障害時にも、履歴・ルール・文脈エンティティから補完する。
-- [端末出力の収集範囲](adr/0004-terminal-capture.md)を制限し、先頭スペース付きの入力と一時停止中の入力は予測要求を出す前に除外する。SSH接続先の操作や出力は収集しない。
-- [予測用の履歴](adr/0006-user-daemon-and-history.md)はシェル履歴から分け、ユーザーが削除できるようにする。生の出力と未実行の入力は永続化しない。
-- PoCの推論は[端末内で完結](adr/0001-local-inference-for-poc.md)する。匿名化後のリモートAPI利用と専用モデルの追加学習はPoC後の検討事項とする。
+- Distribute the application and model separately. Download a model only on explicit request and allow users to supply a local GGUF file. Evaluate the existing lxask model first. If the model is absent or inference fails, continue suggesting commands from history, rules, and context entities.
+- Limit [terminal output capture](adr/0004-terminal-capture.md). Exclude input that starts with a space or was entered while paused before sending prediction requests. Never collect actions or output from remote SSH sessions.
+- Keep [prediction history](adr/0006-user-daemon-and-history.md) separate from shell history and let users delete it. Never persist raw output or unexecuted input.
+- [Run inference locally](adr/0001-local-inference-for-poc.md) for the PoC. Consider remote APIs with anonymized data and fine-tuning a dedicated model only after the PoC.

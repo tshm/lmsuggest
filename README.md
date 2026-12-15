@@ -1,98 +1,108 @@
 # lmsuggest
 
-Zshで入力中のコマンドの続きを、直前のコマンドとその出力、終了ステータス、作業ディレクトリ、過去の履歴から予測するLinux向けのPoCです。履歴にない引数も補えます。
+English | [日本語](README.ja.md)
 
-| 直前の操作 | 入力 | 補完後の例 |
+lmsuggest suggests the rest of your command as you type in Zsh. It uses your previous command, its output and exit status, your working directory, and shell history. That means it can suggest arguments you've never typed before. **No LLM required.**
+
+| What just happened | You type | Suggested command |
 |---|---|---|
-| `ssh user@staging` が失敗 | `ssh-copy-id ` | `ssh-copy-id user@staging` |
-| 同じ接続先からログアウト | `ssh ` | `ssh user@staging` |
-| `ls` の結果が `src/` と `README.md` | `cd ` | `cd src/` |
-| 所有するディレクトリに検索権限がなく `cd private` が失敗 | `chmod ` | `chmod u+x private` |
+| `ssh user@staging` failed | `ssh-copy-id ` | `ssh-copy-id user@staging` |
+| You logged out of the same host | `ssh ` | `ssh user@staging` |
+| `ls` listed `src/` and `README.md` | `cd ` | `cd src/` |
+| `cd private` failed because you lack search permission on a directory you own | `chmod ` | `chmod u+x private` |
 
-候補は入力の右側に薄く表示されます。採用しても実行されません。通常のTab補完はそのまま使えます。
+Suggestions appear in faint text after the cursor. Press `→` to accept a suggestion without running it. Tab completion still works as usual.
 
-## インストール
+## Install
 
-必要なものはLinux、Zsh 5.9以降、Rust 1.89以降、Cコンパイラです。**LLMなしで使い始められます。**
+This Linux proof of concept requires Zsh 5.9 or later, Rust 1.89 or later, and a C compiler.
 
-### curlでインストール
+### With curl
 
-`curl`、`tar`、`gzip` が必要です。[インストールスクリプト](install.sh)を確認してから実行してください。
+You'll also need `curl`, `tar`, and `gzip`. Review the [install script](install.sh) before running it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 ```
 
-`tshm/lmsuggest` の `main` ブランチのソースを一時ディレクトリに展開し、Cargoでビルドしてインストールします。`.zshrc` は変更せず、LLMもダウンロードしません。
+The script extracts the source from the `main` branch of `tshm/lmsuggest` into a temporary directory, then builds and installs it with Cargo. It doesn't edit `.zshrc` or download a model.
 
-別のソースを使う場合は、保存した `install.sh` に信頼できる `.tar.gz` のURL（`https://` または `file:///`）を指定できます。アーカイブはGitHubと同じく、最上位のディレクトリ直下に `Cargo.toml` がある形式にしてください。
+To use a different source archive, save `install.sh` and pass it a trusted `.tar.gz` URL (`https://` or `file:///`). Like a GitHub source archive, it must contain a single top-level directory with `Cargo.toml` directly inside it.
 
-### 手元のソースからインストール
+### From a local checkout
 
-リポジトリのルートで実行します。
+Run this from the repository root:
 
 ```sh
 cargo install --path . --locked
 ```
 
-### Zshで有効にする
+## Enable in Zsh
 
-`lmsuggest` のインストール先（通常は `$HOME/.cargo/bin`）を `PATH` に追加します。`zsh-autosuggestions` を使っている場合は無効にし、`~/.zshrc` の先頭に次の行を追加してください。
+Make sure the installation directory (usually `$HOME/.cargo/bin`) is on your `PATH`. Disable `zsh-autosuggestions` if you use it. Both plugins display suggestions in the same place, and lmsuggest warns at startup if it detects a conflict.
+
+Add this line at the top of `~/.zshrc`:
 
 ```zsh
 eval "$(lmsuggest init zsh)"
 ```
 
-新しいターミナルを開くと、常駐プロセスと端末出力を取得するPTYが自動で起動します。試すには、ディレクトリが1つだけある場所で `ls` を実行し、`cd` と空白を入力してください。
+Open a new terminal. Zsh starts the background service and a pseudoterminal (PTY) that captures command output.
 
-## 操作
+**Try it:** In a directory with exactly one subdirectory, run `ls`. Then type `cd` followed by a space. You should see the subdirectory name after the cursor.
 
-| キー | 動作 |
+## Keyboard shortcuts
+
+| Keys | Action |
 |---|---|
-| `→` | 候補全体を採用 |
-| `Ctrl+→` | 次の単語まで採用 |
-| `Ctrl+X` → `Ctrl+N` | 次の候補に切り替え |
-| `Esc` | 候補を破棄 |
-| `Ctrl+X` → `Ctrl+E` | 候補の出典と処理時間を表示 |
+| `→` | Accept the entire suggestion |
+| `Ctrl+→` | Accept the next word |
+| `Ctrl+X` then `Ctrl+N` | Cycle to the next suggestion |
+| `Esc` | Dismiss the suggestion |
+| `Ctrl+X` then `Ctrl+E` | Show the suggestion's source and processing time |
 
-## ローカルLLMを使う（任意）
+## Use a local LLM (optional)
 
-[後続入力の予測に使うモデル](https://huggingface.co/arxhr007/lxask)は [lxask](https://github.com/arxhr007/lxask) の量子化済みGGUFです。履歴やルールから作った候補を先に表示し、LLMは非同期で追加候補を生成します。後から届いた候補が表示中の候補を勝手に置き換えることはありません。
+lmsuggest shows history and rule-based suggestions first. A local model can generate additional suggestions in the background. They never replace the suggestion you're looking at. Use `Ctrl+X` then `Ctrl+N` to cycle through them.
 
-1. Unixドメインソケット対応の [llama.cpp](https://github.com/ggml-org/llama.cpp) の `llama-server` を `PATH` に置きます。CPUで使う場合は[実行環境に合わせたビルド手順](docs/poc-spec.md#モデルとデータの扱い)を推奨します。
-2. 次のコマンドでモデル（約986 MB）をダウンロードし、SHA-256を検証します。既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` にファイルの絶対パスを指定します。
+The default [model download](https://huggingface.co/arxhr007/lxask) is a quantized GGUF version of [lxask](https://github.com/arxhr007/lxask).
+
+1. Put [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` on your `PATH`. It must support Unix domain sockets. For CPU inference, see the [hardware-specific build instructions](docs/poc-spec.md#model-and-data-handling).
+2. Run the following command to download the model (about 986 MB) and verify its SHA-256 checksum. If you already have a GGUF file, skip the download and set `LMSUGGEST_MODEL` to its absolute path before initializing lmsuggest.
 
    ```sh
    lmsuggest download
    ```
 
-3. `lmsuggest stop` を実行し、新しいターミナルを開きます。
+3. Run `lmsuggest stop`, then open a new terminal.
 
-`llama-server` が `PATH` にない場合は、`~/.zshrc` の初期化行より前で実行ファイルを指定します。`lmsuggest` と同じディレクトリに置くだけでは検出されません。
+If `llama-server` isn't on your `PATH`, specify its location before the initialization line in `~/.zshrc`. Putting it next to `lmsuggest` alone isn't enough.
 
 ```zsh
 export LMSUGGEST_LLAMA_SERVER="/absolute/path/to/llama-server"
 eval "$(lmsuggest init zsh)"
 ```
 
-## プライバシーと履歴
+## Privacy and history
 
-予測処理は端末内で完結します。初回接続時には原則としてZshの履歴を取り込み、予測用のコマンド履歴と統計を `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest` に保存します。端末の生の出力や未実行の入力は永続化しません。
+Predictions run locally. By default, lmsuggest imports your Zsh history on the first connection. It saves command history and prediction statistics in `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. It doesn't persist raw terminal output or input you haven't executed.
 
-**機密情報を扱う前に `lmsuggest-pause` を実行してください。** 自動除外だけですべての秘密を検出することはできません。一時停止してもZsh自身の履歴保存は続きます。
+**Run `lmsuggest-pause` before working with sensitive information.** Automatic filters can't catch every secret. Pausing lmsuggest doesn't stop Zsh from saving its own history.
 
-| コマンド | 動作 |
+| Command | Action |
 |---|---|
-| `lmsuggest-pause` / `lmsuggest-resume` | 現在のシェルで収集と予測を停止／再開 |
-| `lmsuggest clear` | 予測用の履歴と統計を削除。Zshの履歴は残す |
-| `lmsuggest stop` | 同じユーザーのシェルで共有する常駐プロセスを停止 |
+| `lmsuggest-pause` / `lmsuggest-resume` | Pause or resume collection and suggestions in the current shell |
+| `lmsuggest clear` | Delete prediction history and statistics without changing Zsh history |
+| `lmsuggest stop` | Stop the background service shared by your shells |
 
-端末出力を取得したくない場合は、初期化行より前に `export LMSUGGEST_NO_PTY=1` を追加してください。
+To disable terminal output capture, add `export LMSUGGEST_NO_PTY=1` before the initialization line in `~/.zshrc`.
 
-## 性能と検証
+## Performance and testing
 
-Ryzen 7 PRO 8840U（WSL2、CPUのみ）で、同じモデルを使った13例の推論時間の中央値は、汎用版で5,048ms、CPU最適化版への切り替えで674ms、さらにアプリ側の最適化で544msでした。これは入力から高速候補が表示されるまでの時間とは別の測定です。
+On a Ryzen 7 PRO 8840U running WSL2 (CPU only), median model inference time across 13 examples fell from 5,048 ms with a generic build to 674 ms with a CPU-optimized build and 544 ms after application optimizations. These figures measure model inference, not the time from a keystroke to the first history or rule-based suggestion.
 
-- [評価結果・テストの再現手順](docs/poc-evaluation.md)
-- [設定・収集範囲・予測の仕様](docs/poc-spec.md)
-- [用語集](GLOSSARY.md)
+Further reading:
+
+- [Evaluation results and how to reproduce the tests](docs/poc-evaluation.md)
+- [Configuration, data collection, and prediction rules](docs/poc-spec.md)
+- [Glossary](GLOSSARY.md)
