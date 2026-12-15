@@ -12,18 +12,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lmsuggest"
-version = "0.1.0"
-dependencies = [
- "libc",
- "regex",
- "rusqlite",
- "serde_json",
- "sha2",
- "shlex",
-]
-
-[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -156,6 +144,18 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "lmsuggest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "regex",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "shlex",
 ]
 
 [[package]]
