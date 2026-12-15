@@ -104,6 +104,8 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
             return list(db.execute('select line,status from history order by rowid'))
     try:
         shell = Shell(env, root)
+        warning = b'lmsuggest: disable zsh-autosuggestions'
+        assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         shell.type(b'echo pre')
         shell.wait_for(b'existing argument')
@@ -143,10 +145,13 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         # An existing redraw hook must still run when lmsuggest joins it.
         with (root/'.zshrc').open('a') as rc:
             rc.write('''
+function _zsh_autosuggest_start { :; }
+precmd_functions+=(_zsh_autosuggest_start)
 function track_redraw { [[ $BUFFER != 'echo paused-' ]] || print seen > $HOME/redrawn; }
 zle -N zle-line-pre-redraw track_redraw
 ''')
         shell = Shell(plain, root)
+        assert shell.screen.count(warning) == 1
         shell.type(b'echo paused-')
         # Check the widget as well as the database below.
         shell.type(b'\x18\x05')
@@ -161,7 +166,10 @@ zle -N zle-line-pre-redraw track_redraw
         assert (root/'initializations').read_text().count('init') == 2
         cli(env, 'clear')
         cli(env, 'stop')
+        with (root/'.zshrc').open('a') as rc:
+            rc.write('typeset -g _ZSH_AUTOSUGGEST_DISABLED\n')
         shell = Shell(plain, root)
+        assert warning not in shell.screen
         shell.run('echo after-clear')
         cli(env, 'stop')
         assert b'works' in shell.run('echo works')

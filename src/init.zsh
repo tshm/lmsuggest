@@ -178,6 +178,11 @@ _as_exit_hook() {
 # both the redraw hook and its callback on each queued keystroke.
 _as_install_redraw() {
   precmd_functions=(${precmd_functions:#_as_install_redraw})
+  if (( ! ${+_ZSH_AUTOSUGGEST_DISABLED} )) &&
+     [[ ${precmd_functions[(Ie)_zsh_autosuggest_start]} != 0 ||
+        ${widgets[self-insert]} == user:_zsh_autosuggest_bound_* ]]; then
+    print -ru2 -- 'lmsuggest: disable zsh-autosuggestions to avoid conflicting suggestions.'
+  fi
   if (( ${+widgets[zle-line-pre-redraw]} )); then
     add-zle-hook-widget line-pre-redraw _as_refresh
   else
