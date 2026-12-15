@@ -37,6 +37,17 @@ jobs:
           asset="lmsuggest-linux-$(uname -m)"
           cp "../target/$target/release/lmsuggest" "$asset"
           sha256sum "$asset" > "$asset.sha256"
+      - name: Install with LLM and verify inference
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          LMSUGGEST_RELEASE_URL: file://${{ github.workspace }}/dist
+          CARGO_INSTALL_ROOT: ${{ runner.temp }}/install
+          LMSUGGEST_HOME: ${{ runner.temp }}/state
+        run: |
+          ./install.sh --with-llm
+          export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
+          trap 'lmsuggest stop' EXIT
+          lmsuggest check-llm
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
