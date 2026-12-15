@@ -148,11 +148,16 @@ impl Session {
         self.request = None;
     }
 }
+enum Work {
+    Predict(Job),
+    Check(UnixStream),
+}
+
 struct State {
     sessions: HashMap<String, Session>,
     recent: VecDeque<Observed>,
     store: Store,
-    worker: Option<mpsc::Sender<Job>>,
+    worker: Option<mpsc::Sender<Work>>,
     listener: UnixListener,
 }
 
@@ -166,6 +171,12 @@ impl State {
     }
     fn message(&mut self, conn: &UnixStream, fields: &[&str]) -> Result<()> {
         match fields {
+            ["check-llm"] => match &self.worker {
+                Some(worker) => worker.send(Work::Check(conn.try_clone()?))?,
+                None => (&*conn).write_all(
+                    b"LLM disabled: check llama-server and the GGUF model, then restart lmsuggest\n",
+                )?,
+            },
             ["clear"] => {
                 self.store.clear()?;
                 self.recent.clear();
@@ -353,13 +364,13 @@ impl State {
             {
                 let cancel = Arc::new(AtomicBool::new(false));
                 let delay = if r.input.is_empty() { 0 } else { 150 };
-                worker.send(Job {
+                worker.send(Work::Predict(Job {
                     sid: sid.into(),
                     input: r.input.clone(),
                     prompt: prompt(&ctx, &choices),
                     ready: Instant::now() + Duration::from_millis(delay),
                     cancel: cancel.clone(),
-                })?;
+                }))?;
                 session.running = Some(cancel);
             }
         }
@@ -433,11 +444,23 @@ fn model_allowed(input: &str, c: &Candidate) -> bool {
     c.line != "NONE" && !c.line.starts_with("cd ") && permitted(input, c)
 }
 
-fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Job>) {
+fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
     let mut model = model::Model::new();
     loop {
         let job = match rx.recv_timeout(Duration::from_secs(1800)) {
-            Ok(j) => j,
+            Ok(Work::Predict(j)) => j,
+            Ok(Work::Check(mut conn)) => {
+                let start = Instant::now();
+                let probe = "<|im_start|>user\nComplete git statu<|im_end|>\n<|im_start|>assistant\n```bash\n";
+                let _ = match model.generate(probe.into(), "", &AtomicBool::new(false)) {
+                    Ok(line) if !line.trim().is_empty() => {
+                        writeln!(conn, "LLM OK: inference in {} ms", start.elapsed().as_millis())
+                    }
+                    Ok(_) => writeln!(conn, "LLM returned no completion"),
+                    Err(err) => writeln!(conn, "LLM inference failed: {err}"),
+                };
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 model.unload();
                 continue;

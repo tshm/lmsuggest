@@ -164,6 +164,21 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             private_dir()?;
             model::download()?;
         }
+        Some("check-llm") => {
+            start()?;
+            let mut conn = UnixStream::connect(socket())?;
+            conn.set_read_timeout(Some(Duration::from_secs(65)))?;
+            writeln!(conn, "check-llm")?;
+            conn.shutdown(std::net::Shutdown::Write)?;
+            let mut response = String::new();
+            if BufReader::new(conn).read_line(&mut response)? == 0 {
+                return Err("no response; run lmsuggest stop and retry check-llm".into());
+            }
+            if !response.starts_with("LLM OK:") {
+                return Err(response.trim_end().into());
+            }
+            print!("{response}");
+        }
         Some(cmd @ ("clear" | "stop")) => {
             if cmd == "stop" && !socket().exists() {
                 return Ok(0);
@@ -181,7 +196,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | start | stop | clear | download");
+            println!("lmsuggest init zsh | start | stop | clear | download | check-llm");
         }
     }
     Ok(0)

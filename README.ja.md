@@ -25,7 +25,17 @@ Zshで入力中のコマンドの続きを、直前のコマンドとその出�
 curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 ```
 
-`tshm/lmsuggest` の `main` ブランチのソースを一時ディレクトリに展開し、Cargoでビルドしてインストールします。`.zshrc` は変更せず、LLMもダウンロードしません。
+`tshm/lmsuggest` の `main` ブランチのソースを一時ディレクトリに展開し、Cargoでビルドしてインストールします。`.zshrc` は変更しません。
+
+ローカルLLMも有効にするには、次のように実行します。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh -s -- --with-llm
+```
+
+`LMSUGGEST_LLAMA_SERVER`、`PATH`、Cargoの `bin` ディレクトリにある `llama-server` は再利用します。見つからなければ、x86-64またはARM64のLinux向けCPU版をチェックサム検証後に `lmsuggest` と同じ場所にインストールします。配布バイナリが動かない環境では、Unixドメインソケット対応のビルドを `LMSUGGEST_LLAMA_SERVER` で指定してください。
+
+`--with-llm` は既存のGGUFを `LMSUGGEST_MODEL` で指定していない場合に、既定モデルをダウンロードして検証します。稼働中のデーモンを停止するので、新しいターミナルで起動し直してください。`LMSUGGEST_MODEL` や `LMSUGGEST_LLAMA_SERVER` を使う場合は、インストーラーの実行前とZshの初期化前に `export` してください。
 
 別のソースを使う場合は、保存した `install.sh` に信頼できる `.tar.gz` のURL（`https://` または `file:///`）を指定できます。アーカイブはGitHubと同じく、最上位のディレクトリ直下に `Cargo.toml` がある形式にしてください。
 
@@ -60,6 +70,8 @@ eval "$(lmsuggest init zsh)"
 ## ローカルLLMを使う（任意）
 
 [後続入力の予測に使うモデル](https://huggingface.co/arxhr007/lxask)は [lxask](https://github.com/arxhr007/lxask) の量子化済みGGUFです。履歴やルールから作った候補を先に表示し、LLMは非同期で追加候補を生成します。後から届いた候補が表示中の候補を勝手に置き換えることはありません。
+
+`lmsuggest check-llm` で共有デーモンを通して実際に推論し、所要時間を表示します。必要ならデーモンを起動し、モデルを読み込みます。応答が得られない場合は終了コードが非ゼロになります。固定のテスト入力を使い、履歴は参照・変更しません。
 
 1. Unixドメインソケット対応の [llama.cpp](https://github.com/ggml-org/llama.cpp) の `llama-server` を `PATH` に置きます。CPUで使う場合は[実行環境に合わせたビルド手順](docs/poc-spec.md#model-and-data-handling)を推奨します。
 2. 次のコマンドでモデル（約986 MB）をダウンロードし、SHA-256を検証します。既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` にファイルの絶対パスを指定します。

@@ -17,3 +17,23 @@ tar -czf "$tmp/source.tar.gz" --transform 's,^,lmsuggest/,' Cargo.toml Cargo.loc
 sh -s -- "file://$tmp/source.tar.gz" < install.sh
 "$CARGO_INSTALL_ROOT/bin/lmsuggest" init zsh > "$tmp/init.zsh"
 cmp src/init.zsh "$tmp/init.zsh"
+
+# An existing model skips the download; the installer stops the old daemon.
+export LMSUGGEST_HOME="$tmp/state" LMSUGGEST_MODEL="$tmp/model.gguf"
+unset LMSUGGEST_LLAMA_SERVER
+mkdir "$tmp/existing"
+ln -s "$(command -v zsh)" "$tmp/existing/llama-server"
+export PATH="$tmp/existing:$PATH"
+touch "$LMSUGGEST_MODEL"
+bin="$CARGO_INSTALL_ROOT/bin/lmsuggest"
+trap '"$bin" stop; rm -rf -- "$tmp"' EXIT
+socket=$("$bin" start)
+[ -S "$socket" ]
+if "$bin" check-llm > "$tmp/probe" 2>&1; then
+    echo 'Unexpected inference success with an empty model' >&2
+    exit 1
+fi
+grep -q 'LLM inference failed' "$tmp/probe"
+sh install.sh --with-llm "file://$tmp/source.tar.gz"
+[ ! -S "$socket" ]
+[ ! -e "$CARGO_INSTALL_ROOT/bin/llama-server" ]

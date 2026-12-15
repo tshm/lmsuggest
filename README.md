@@ -25,7 +25,17 @@ You'll also need `curl`, `tar`, and `gzip`. Review the [install script](install.
 curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 ```
 
-The script extracts the source from the `main` branch of `tshm/lmsuggest` into a temporary directory, then builds and installs it with Cargo. It doesn't edit `.zshrc` or download a model.
+The script extracts the source from the `main` branch of `tshm/lmsuggest` into a temporary directory, then builds and installs it with Cargo. It doesn't edit `.zshrc`.
+
+To also set up the optional local LLM, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh -s -- --with-llm
+```
+
+The installer reuses `LMSUGGEST_LLAMA_SERVER`, a `llama-server` on `PATH`, or one already in Cargo’s `bin` directory. Otherwise, on x86-64 or ARM64 Linux it installs a checksum-verified llama.cpp CPU build alongside `lmsuggest`. If that build cannot run on your distribution, point `LMSUGGEST_LLAMA_SERVER` to a compatible build with Unix domain socket support.
+
+`--with-llm` downloads and verifies the default model unless `LMSUGGEST_MODEL` already points to a GGUF file. It stops any running lmsuggest daemon so the next terminal can start it with the model. If you use `LMSUGGEST_MODEL` or `LMSUGGEST_LLAMA_SERVER`, export them both for the installer and before initializing lmsuggest in Zsh.
 
 To use a different source archive, save `install.sh` and pass it a trusted `.tar.gz` URL (`https://` or `file:///`). Like a GitHub source archive, it must contain a single top-level directory with `Cargo.toml` directly inside it.
 
@@ -62,6 +72,8 @@ Open a new terminal. Zsh starts the background service and a pseudoterminal (PTY
 | `Ctrl+X` then `Ctrl+E` | Show the suggestion's source and processing time |
 
 ## Use a local LLM (optional)
+
+Run `lmsuggest check-llm` to test inference through the shared daemon. It starts the daemon and loads the model if needed, reports inference time, and exits nonzero if no completion arrives. The fixed test prompt doesn't use or change your history.
 
 lmsuggest shows history and rule-based suggestions first. A local model can generate additional suggestions in the background. They never replace the suggestion you're looking at. Use `Ctrl+X` then `Ctrl+N` to cycle through them.
 
