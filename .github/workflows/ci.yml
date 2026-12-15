@@ -47,7 +47,10 @@ jobs:
           ./install.sh --with-llm
           export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
           trap 'lmsuggest stop' EXIT
-          lmsuggest check-llm
+          for run in cold warm-1 warm-2 warm-3; do
+            result=$(lmsuggest check-llm)
+            echo "- $run: $result" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
