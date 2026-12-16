@@ -25,10 +25,10 @@ fn compare(with_model: bool) {
     let mut model_ms = Vec::new();
     let mut eval = |cmd: &str, status: i32, output: &str, input: &str, expected: &str| {
         let db = Store::open(Path::new(":memory:")).unwrap();
-        db.record("echo hello", cwd, cwd, 0, None).unwrap();
-        db.record("ssh production", cwd, cwd, 0, None).unwrap();
+        db.record("echo hello", cwd, cwd, 0, None, None).unwrap();
+        db.record("ssh production", cwd, cwd, 0, None, None).unwrap();
         for _ in 0..2 {
-            db.record("uv run pytest", cwd, cwd, 0, Some("uv sync"))
+            db.record("uv run pytest", cwd, cwd, 0, Some("uv sync"), None)
                 .unwrap();
         }
         let event = Event {

@@ -1,5 +1,7 @@
 use crate::{
-    home, model, now, predict, sensitive, socket, store::Store, Candidate, Context, Event,
+    home, model, now, predict, sensitive, socket,
+    store::{stats, Store},
+    Candidate, Context, Event,
 };
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
@@ -136,6 +138,7 @@ struct Session {
     running: Option<Arc<AtomicBool>>,
     cached: Option<String>,
     capture: Option<(String, String)>,
+    views: Option<Vec<stats::View>>,
 }
 impl Session {
     fn invalidate_prediction(&mut self) {
@@ -167,6 +170,7 @@ impl State {
         if let Some(s) = self.sessions.get_mut(sid) {
             s.cancel();
             s.capture = None;
+            s.views = None;
         }
         self.recent.retain(|e| e.sid != sid);
     }
@@ -184,6 +188,7 @@ impl State {
                 for s in self.sessions.values_mut() {
                     s.cancel();
                     s.capture = None;
+                    s.views = None;
                 }
                 (&*conn).write_all(b"ok\n")?;
             }
@@ -216,6 +221,28 @@ impl State {
                 (&*conn).write_all(b"bye\n")?;
             }
             ["pause", sid] => self.forget(sid),
+            ["track", sid] => {
+                if let Some(s) = self.sessions.get_mut(*sid) {
+                    s.views = Some(Vec::new());
+                }
+            }
+            ["shown", sid, info, micros] => {
+                if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.as_mut()) {
+                    views.push(stats::View::new(info, micros.parse()?));
+                }
+            }
+            ["action", sid, index, event, chars] => {
+                if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.as_mut()) {
+                    if let Some(view) = views.get_mut(index.parse::<usize>()?) {
+                        view.update(event, chars.parse()?);
+                    }
+                }
+            }
+            ["abandon", sid] => {
+                if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.take()) {
+                    self.store.record_views(&views)?;
+                }
+            }
             ["cancel", sid] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
                     s.cancel();
@@ -262,7 +289,12 @@ impl State {
                     .filter(|e| e.project == root && e.event.status == 0)
                     .map(|e| e.event.command.as_str());
                 let status = status.parse()?;
-                self.store.record(line, cwd, root, status, previous)?;
+                let views = s.views.take();
+                let origin = views.as_deref().map(stats::origin);
+                self.store.record(line, cwd, root, status, previous, origin)?;
+                if let Some(views) = views {
+                    self.store.record_views(&views)?;
+                }
                 let event = Event {
                     command: line.to_string(),
                     cwd: cwd.to_string(),

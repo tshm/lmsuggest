@@ -14,7 +14,10 @@ fi
 
 typeset -g _AS_SOCKET _AS_FD _AS_SESSION="$$-$RANDOM-$RANDOM" _AS_CMD='' _AS_CWD='' _AS_PREFIX='' _AS_READ=''
 typeset -gi _AS_ID=0 _AS_SEQ=0 _AS_PAUSED=0 _AS_WINDOW=0 _AS_POS=0 _AS_DIRTY=1
-typeset -ga _AS_LINES _AS_INFO
+typeset -ga _AS_LINES _AS_INFO _AS_VIEWS
+typeset -gi _AS_TRACK=0 _AS_COUNT=0 _AS_ABANDON=0
+typeset -g _AS_STARTED='' _AS_ACCEPTED='' _AS_ACCEPT_ID='' _AS_KIND=''
+if [[ ${LMSUGGEST_STATS-0} == 1 ]] && zmodload zsh/datetime; then _AS_TRACK=1; fi
 _AS_SOCKET=$(command lmsuggest start 2>/dev/null) || return 0
 
 _as_send() {
@@ -56,9 +59,25 @@ _as_allowed() {
   return 0
 }
 _as_marker() { printf '\e]777;%s;%s;%s;%s\a' "$_AS_TOKEN" "$1" "$_AS_SESSION" "$_AS_SEQ" > /dev/tty; }
+_as_check_edit() {
+  [[ -n $_AS_ACCEPT_ID ]] || return 0
+  # Finishing a partially accepted command is not a correction to its prefix.
+  if [[ $1 != "$_AS_ACCEPTED" && ( $_AS_KIND == full || $1 != "$_AS_ACCEPTED"* ) ]]; then
+    _as_send action $_AS_SESSION $_AS_ACCEPT_ID edited 0
+  fi
+  _AS_ACCEPT_ID='' _AS_ACCEPTED=''
+}
+_as_taken() {
+  _as_check_edit "$BUFFER"
+  _AS_ACCEPT_ID=${_AS_VIEWS[_AS_POS]-}
+  [[ -n $_AS_ACCEPT_ID ]] || return 0
+  _AS_ACCEPTED=$1 _AS_KIND=$2
+  _as_send action $_AS_SESSION $_AS_ACCEPT_ID "$2" "$(( ${#1} - ${#BUFFER} ))"
+}
 _as_before() {
-  _AS_CMD=''
+  _AS_CMD='' _AS_ABANDON=0
   [[ -n $_AS_FD && -n $1 ]] && _as_allowed "$1" && _as_allowed "$3" || return 0
+  (( _AS_TRACK )) && _as_check_edit "$1"
   _AS_CMD=$1 _AS_CWD=$PWD
   (( ++_AS_SEQ ))
   [[ -n $_AS_TOKEN ]] || return 0
@@ -84,6 +103,7 @@ _as_after() {
 _as_clear() {
   (( ++_AS_ID ))
   _AS_LINES=() _AS_INFO=() _AS_POS=0 POSTDISPLAY=''
+  (( _AS_TRACK )) && _AS_VIEWS=()
   region_highlight=( ${region_highlight:#*memo=lmsuggest} )
 }
 _as_show() {
@@ -91,6 +111,12 @@ _as_show() {
   region_highlight=( ${region_highlight:#*memo=lmsuggest} )
   POSTDISPLAY=${_AS_LINES[_AS_POS]#"$BUFFER"}
   region_highlight+=("P ${#BUFFER} $(( ${#BUFFER} + ${#POSTDISPLAY} )) fg=8 memo=lmsuggest")
+  if (( _AS_TRACK && !_AS_PAUSED )) && [[ -z ${_AS_VIEWS[_AS_POS]-} ]] && _as_allowed "$_AS_LINES[_AS_POS]"; then
+    _AS_VIEWS[_AS_POS]=$_AS_COUNT
+    (( ++_AS_COUNT ))
+    local -i elapsed=$(( (EPOCHREALTIME - _AS_STARTED) * 1000000 ))
+    _as_send shown $_AS_SESSION "$_AS_INFO[_AS_POS]" "$elapsed"
+  fi
 }
 _as_refresh() {
   # Coalesce a paste or queued burst. Never display a stale suffix mid-edit.
@@ -101,9 +127,10 @@ _as_refresh() {
   fi
   if (( _AS_DIRTY )) || [[ $BUFFER != $_AS_PREFIX || $CURSOR != ${_AS_CURSOR-} ]]; then
     _as_clear
-    _AS_DIRTY=0 _AS_PREFIX='' _AS_CURSOR=$CURSOR
+    _AS_DIRTY=0 _AS_PREFIX='' _AS_CURSOR=$CURSOR _AS_ABANDON=0
     if (( CURSOR == ${#BUFFER} )) && _as_allowed "$BUFFER"; then
       _AS_PREFIX=$BUFFER
+      (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME _AS_ABANDON=1
       _as_send predict $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
     else
       _as_send cancel $_AS_SESSION
@@ -113,11 +140,22 @@ _as_refresh() {
 }
 _as_init() {
   [[ -n $_AS_FD ]] || _as_connect || return 0
+  if (( _AS_TRACK && !_AS_PAUSED )); then
+    # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
+    (( _AS_ABANDON )) && _as_send abandon $_AS_SESSION
+    _AS_COUNT=0 _AS_ACCEPT_ID='' _AS_ACCEPTED='' _AS_ABANDON=0
+    _as_send track $_AS_SESSION
+  fi
   _AS_DIRTY=1
   _as_refresh
 }
 _as_finish() { _as_clear; _as_send cancel $_AS_SESSION; }
-_as_end_line() { _as_finish; _AS_PREFIX=''; }
+_as_end_line() {
+  _AS_ABANDON=0
+  if (( _AS_TRACK && !_AS_PAUSED )) && [[ -z $BUFFER ]]; then _as_send abandon $_AS_SESSION; fi
+  _as_finish
+  _AS_PREFIX=''
+}
 _as_read() {
   local part line value
   if [[ -n ${2-} ]] || ! sysread -i $1 -s 32768 part; then _as_disconnect; _as_clear; return 0; fi
@@ -142,6 +180,7 @@ _as_read() {
 }
 _as_accept() {
   (( _AS_POS )) || { zle .forward-char; return; }
+  (( _AS_TRACK )) && _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
   _as_send feedback $_AS_SESSION accept "$BUFFER"
   _as_clear
@@ -152,16 +191,29 @@ _as_word() {
   rest=${rest#"${rest%%[![:space:]]*}"}
   word=${rest%%[[:space:]]*}
   [[ $rest != "$word" ]] || { _as_accept; return; }
-  BUFFER+=${POSTDISPLAY%"$rest"}$word
+  word=${POSTDISPLAY%"$rest"}$word
+  (( _AS_TRACK )) && _as_taken "$BUFFER$word" partial
+  BUFFER+=$word
   CURSOR=${#BUFFER}
 }
 _as_reject() {
+  if (( _AS_POS && _AS_TRACK )) && [[ -n ${_AS_VIEWS[_AS_POS]-} ]]; then
+    _as_send action $_AS_SESSION $_AS_VIEWS[_AS_POS] reject 0
+  fi
   (( _AS_POS )) && _as_send feedback $_AS_SESSION reject "$_AS_LINES[_AS_POS]"
   _as_finish
   [[ $KEYMAP == viins ]] && zle .vi-cmd-mode
   return 0
 }
-_as_cycle() { (( $#_AS_LINES )) && _AS_POS=$(( _AS_POS % $#_AS_LINES + 1 )); _as_show; }
+_as_cycle() {
+  (( $#_AS_LINES )) || return 0
+  _AS_POS=$(( _AS_POS % $#_AS_LINES + 1 ))
+  (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME
+  _as_show
+  if (( _AS_TRACK )) && [[ -n ${_AS_VIEWS[_AS_POS]-} ]]; then
+    _as_send action $_AS_SESSION $_AS_VIEWS[_AS_POS] cycle 0
+  fi
+}
 lmsuggest-pause() { _AS_PAUSED=1 _AS_CMD=''; _as_send pause $_AS_SESSION; }
 lmsuggest-resume() { _AS_PAUSED=0 _AS_DIRTY=1; }
 lmsuggest-explain() { zle -M "${_AS_INFO[_AS_POS]:-No suggestion}"; }

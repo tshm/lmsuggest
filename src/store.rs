@@ -1,3 +1,5 @@
+pub mod stats;
+
 use crate::{sensitive, Candidate};
 use rusqlite::{params, Connection, Result};
 use sha2::{Digest, Sha256};
@@ -20,8 +22,21 @@ impl Store {
              CREATE INDEX IF NOT EXISTS prefix ON history(line);
              CREATE INDEX IF NOT EXISTS transitions ON history(previous);
              CREATE TABLE IF NOT EXISTS feedback(key BLOB PRIMARY KEY, weight INTEGER);
+             CREATE TABLE IF NOT EXISTS usage(
+                 source TEXT, micros INTEGER, shown INTEGER, full INTEGER, partial INTEGER,
+                 rejected INTEGER, edited INTEGER, saved INTEGER, PRIMARY KEY(source,micros)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY);",
         )?;
+        // Imported and pre-opt-in history has unknown provenance, not typed input.
+        let needs_origin: bool = db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('history') WHERE name='origin')",
+            [],
+            |row| row.get(0),
+        )?;
+        if needs_origin {
+            db.execute_batch("ALTER TABLE history ADD COLUMN origin TEXT")?;
+        }
         Ok(Self(db))
     }
 
@@ -70,10 +85,12 @@ impl Store {
         project: &str,
         status: i32,
         previous: Option<&str>,
+        origin: Option<&str>,
     ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO history VALUES(?,?,?,?,unixepoch(),?)",
-            params![line, project, cwd, status, previous],
+            "INSERT INTO history(line,project,cwd,status,stamp,previous,origin)
+             VALUES(?,?,?,?,unixepoch(),?,?)",
+            params![line, project, cwd, status, previous, origin],
         )?;
         Ok(())
     }
@@ -166,7 +183,7 @@ impl Store {
     pub fn clear(&mut self) -> Result<()> {
         self.0.execute_batch(
             "PRAGMA synchronous=FULL;
-            BEGIN; DELETE FROM history; DELETE FROM feedback;
+            BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage;
             INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA synchronous=NORMAL;",

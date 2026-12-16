@@ -1,0 +1,128 @@
+use super::{params, Result, Store};
+use std::fmt::Write;
+
+// One entry per displayed candidate, kept only until the line is finished.
+pub struct View {
+    source: &'static str,
+    micros: i64,
+    action: &'static str,
+    saved: i64,
+    edited: bool,
+}
+
+impl View {
+    pub fn new(info: &str, micros: i64) -> Self {
+        // Never persist the free-form explanation, command or terminal output.
+        let source = match info.split(" · ").next().unwrap() {
+            "history" => "history",
+            "project history" => "project",
+            "project transition" => "transition",
+            "local model" => "model",
+            _ => "context",
+        };
+        Self {
+            source,
+            micros: micros.max(0),
+            action: "shown",
+            saved: 0,
+            edited: false,
+        }
+    }
+
+    pub fn update(&mut self, event: &str, chars: usize) {
+        match event {
+            "cycle" => self.saved -= 2,
+            "edited" => self.edited = true,
+            "full" | "partial" | "reject" if self.action == "shown" => {
+                self.action = match event {
+                    "full" => "full",
+                    "partial" => "partial",
+                    _ => "reject",
+                };
+                self.saved += chars as i64 - 1;
+            }
+            _ => (),
+        }
+    }
+}
+
+pub fn origin(views: &[View]) -> &'static str {
+    if views.iter().any(|v| v.edited) {
+        "edited"
+    } else if views.iter().any(|v| matches!(v.action, "full" | "partial")) {
+        "accepted"
+    } else {
+        "typed"
+    }
+}
+
+impl Store {
+    pub fn record_views(&self, views: &[View]) -> Result<()> {
+        if views.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.unchecked_transaction()?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO usage VALUES(?1,?2,1,?3='full',?3='partial',?3='reject',?4,?5)
+                 ON CONFLICT(source,micros) DO UPDATE SET
+                 shown=shown+1, full=full+excluded.full, partial=partial+excluded.partial,
+                 rejected=rejected+excluded.rejected, edited=edited+excluded.edited,
+                 saved=saved+excluded.saved",
+            )?;
+            for v in views {
+                insert.execute(params![v.source, v.micros, v.action, v.edited, v.saved])?;
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn stats(&self) -> Result<String> {
+        // Weighted ranks in the latency histogram; average the two middle samples.
+        let mut query = self.0.prepare(
+            "WITH ranked AS (
+               SELECT *, sum(shown) OVER (PARTITION BY source ORDER BY micros) AS pos,
+                         sum(shown) OVER (PARTITION BY source) AS n FROM usage
+             ) SELECT source, sum(shown), sum(full), sum(partial), sum(rejected), sum(edited),
+                      sum(saved), (min(micros) FILTER (WHERE pos >= (n+1)/2) +
+                                   min(micros) FILTER (WHERE pos >= (n+2)/2)) / 2000.0,
+                      min(micros) FILTER (WHERE pos >= (95*n+99)/100) / 1000.0
+               FROM ranked GROUP BY source ORDER BY source",
+        )?;
+        let mut rows = query.query([])?;
+        let mut out = String::new();
+        while let Some(row) = rows.next()? {
+            if out.is_empty() {
+                out.push_str("source\tshown\tfull\tpartial\trejected\tedited\tacceptance\tsaved\tmedian_ms\tp95_ms\n");
+            }
+            let source: String = row.get(0)?;
+            let shown: i64 = row.get(1)?;
+            let full: i64 = row.get(2)?;
+            let partial: i64 = row.get(3)?;
+            let rate = 100. * (full + partial) as f64 / shown as f64;
+            writeln!(out, "{source}\t{shown}\t{full}\t{partial}\t{}\t{}\t{rate:.1}%\t{}\t{:.3}\t{:.3}",
+                row.get::<_, i64>(4)?, row.get::<_, i64>(5)?, row.get::<_, i64>(6)?,
+                row.get::<_, f64>(7)?, row.get::<_, f64>(8)?).unwrap();
+        }
+        if out.is_empty() {
+            out.push_str("No displays recorded. Set LMSUGGEST_STATS=1 before initializing Zsh.\n");
+        }
+        Ok(out)
+    }
+}
+
+#[test]
+fn weighted_latency_and_net_keys() {
+    let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let mut views: Vec<_> = (1..=20).map(|n| View::new("history", n * 1000)).collect();
+    views[0].update("cycle", 0);
+    views[0].update("full", 8);
+    views[0].update("edited", 0);
+    views[1].update("partial", 4);
+    views[2].update("reject", 0);
+    db.record_views(&views).unwrap();
+    db.record_views(&[View::new("local model", 300), View::new("local model", 300)]).unwrap();
+    let report = db.stats().unwrap();
+    assert!(report.contains("history\t20\t1\t1\t1\t1\t10.0%\t7\t10.500\t19.000"), "{report}");
+    assert!(report.contains("model\t2\t0\t0\t0\t0\t0.0%\t0\t0.300\t0.300"));
+}

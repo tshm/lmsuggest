@@ -97,6 +97,14 @@ export LMSUGGEST_LLAMA_SERVER="/absolute/path/to/llama-server"
 eval "$(lmsuggest init zsh)"
 ```
 
+## Usage statistics (opt-in)
+
+Set `export LMSUGGEST_STATS=1` before `lmsuggest init zsh` in `.zshrc`, open a new shell, then run `lmsuggest stats`. Each source has its own row. Acceptance is full plus partial accepts divided by actual displays. Redraws and revisiting the same choice don't count again. Only Esc counts as rejection.
+
+`saved` estimates inserted characters minus one key per acceptance or dismissal and two per cycle, before subsequent edits. Median and p95 measure milliseconds from requesting a prediction (or manually cycling) to setting ghost text in Zsh. `edited` counts corrections after acceptance, not typing after an accepted word.
+
+Only local counts and latency distributions are stored, plus whether a recorded command was typed, accepted or edited. Imported and untracked commands have unknown origin. Remove the setting to stop tracking in new shells. `lmsuggest clear` deletes both history and statistics.
+
 ## Privacy and history
 
 Predictions run locally. By default, lmsuggest imports your Zsh history on the first connection. It saves command history and prediction statistics in `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. It doesn't persist raw terminal output or input you haven't executed.

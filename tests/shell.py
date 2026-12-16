@@ -111,6 +111,74 @@ def check_ties(shell):
     shell.run('\x15')
 
 
+def check_stats(env, root):
+    root.mkdir()
+    state = root/'state'
+    env = dict(env, HOME=str(root), LMSUGGEST_HOME=str(state), LMSUGGEST_STATS='1')
+    (root/'history').write_text('echo alpha\necho bravo\necho charlie more\necho delta\n'
+                                'echo foxtrot\necho golf\necho hidden\n')
+    try:
+        shell = Shell(env, root)
+        shell.type(b'echo a')
+        shell.wait_for(b'lpha')
+        shell.type(b'\x0c')  # Redisplay the same ghost text.
+        shell.wait_for(b'lpha')
+        shell.type(b'\x1b[C\r')
+        shell.wait_for(b'AS> ')
+        shell.type(b'echo b')
+        shell.wait_for(b'ravo')
+        shell.type(b'\x1b[C2\r')
+        shell.wait_for(b'AS> ')
+        shell.type(b'echo c')
+        shell.wait_for(b'harlie more')
+        shell.type(b'\x1b[1;5C\r')
+        shell.wait_for(b'AS> ')
+        shell.type(b'echo d')
+        shell.wait_for(b'elta')
+        shell.type(b'\x1b')
+        assert select.select([shell.fd], [], [], 4)[0]
+        shell.run('\x15')
+        shell.type(b'echo f')
+        shell.wait_for(b'oxtrot')
+        shell.run('urther')
+        shell.type(b'echo g')
+        shell.wait_for(b'olf')
+        shell.type(b'\x1b')
+        assert select.select([shell.fd], [], [], 4)[0]
+        shell.type(b'\x03')
+        shell.wait_for(b'AS> ')
+        shell.type(b'echo h')
+        shell.wait_for(b'idden')
+        shell.type(b' secret')
+        shell.wait_for(b'secret')
+        shell.type(b'\x03')
+        shell.wait_for(b'AS> ')
+        shell.type(b'echo h')
+        shell.wait_for(b'idden')
+        shell.run(' secret')
+        shell.run('lmsuggest-pause')
+        shell.run('echo hidden')
+        shell.run('lmsuggest-resume')
+        check_ties(shell)
+        shell.close()
+        report = cli(env, 'stats').stdout.decode()
+        rows = {row[0]: row[1:] for row in (line.split('\t') for line in report.splitlines()[1:])}
+        assert rows['history'][:7] == ['6', '2', '1', '2', '1', '50.0%', '9'], report
+        assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report
+        assert 0 < float(rows['history'][7]) <= float(rows['history'][8]), report
+        with sqlite3.connect(state/'history.sqlite3') as db:
+            origins = dict(db.execute('select line,origin from history where status is not null'))
+            assert origins['echo alpha'] == origins['echo charlie'] == 'accepted', origins
+            assert origins['echo bravo2'] == 'edited' and origins['echo further'] == 'typed', origins
+            assert 'echo hidden' not in origins and 'echo h secret' not in origins
+            assert 'worker-2' not in '\n'.join(db.iterdump())
+        cli(env, 'clear')
+        assert b'No displays' in cli(env, 'stats').stdout
+    finally:
+        if (state/'daemon.sock').exists():
+            cli(env, 'stop')
+
+
 def main(root):
     state = root/'state'
     env = dict(os.environ, HOME=str(root), ZDOTDIR=str(root), TERM='xterm-256color',
@@ -118,6 +186,7 @@ def main(root):
                PATH=f'{BIN.parent}:{os.environ["PATH"]}')
     env.pop('LMSUGGEST_NO_PTY', None)
     env.pop('LMSUGGEST_PTY', None)
+    env.pop('LMSUGGEST_STATS', None)
     # Skip system-wide compinit prompts in both the outer and PTY shells.
     (root/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
     (root/'history').write_text(': 1734567890:0;echo preexisting argument\n')
@@ -187,6 +256,8 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert [line for line, _ in captured if line.startswith('docker ')] == ['docker ps'], captured
         assert ('echo preexisting argument', 0) in captured, captured
         assert ('echo excluded-history-line', 0) not in captured, captured
+        assert b'No displays' in cli(env, 'stats').stdout
+        check_stats(env, root/'metrics')
         cli(env, 'stop')
         plain = dict(env, LMSUGGEST_NO_PTY='1')
         # An existing redraw hook must still run when lmsuggest joins it.

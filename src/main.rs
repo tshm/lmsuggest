@@ -164,6 +164,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             private_dir()?;
             model::download()?;
         }
+        Some("stats") => {
+            private_dir()?;
+            let db = store::Store::open(&home().join("history.sqlite3"))?;
+            print!("{}", db.stats()?);
+        }
         Some("check-llm") => {
             start()?;
             let mut conn = UnixStream::connect(socket())?;
@@ -196,7 +201,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | start | stop | clear | download | check-llm");
+            println!("lmsuggest init zsh | start | stop | clear | stats | download | check-llm");
         }
     }
     Ok(0)
