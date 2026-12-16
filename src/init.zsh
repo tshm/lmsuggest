@@ -14,7 +14,7 @@ fi
 
 typeset -g _AS_SOCKET _AS_FD _AS_SESSION="$$-$RANDOM-$RANDOM" _AS_CMD='' _AS_CWD='' _AS_PREFIX='' _AS_READ=''
 typeset -gi _AS_ID=0 _AS_SEQ=0 _AS_PAUSED=0 _AS_WINDOW=0 _AS_POS=0 _AS_DIRTY=1
-typeset -ga _AS_LINES _AS_INFO _AS_VIEWS
+typeset -ga _AS_LINES _AS_INFO _AS_SOURCE _AS_VIEWS
 typeset -gi _AS_TRACK=0 _AS_COUNT=0 _AS_ABANDON=0 _AS_ASSISTED=0
 typeset -g _AS_STARTED='' _AS_ACCEPTED='' _AS_ACCEPT_ID='' _AS_KIND=''
 if [[ ${LMSUGGEST_STATS-0} == 1 ]] && zmodload zsh/datetime; then _AS_TRACK=1; fi
@@ -78,6 +78,7 @@ _as_before() {
   _AS_CMD='' _AS_ABANDON=0
   # Only the inspector needs the session handle. Never capture its own output.
   if [[ $3 == 'lmsuggest why' ]]; then
+    (( _AS_TRACK && !_AS_PAUSED )) && _as_send abandon $_AS_SESSION
     export LMSUGGEST_SESSION=$_AS_SESSION
     return 0
   fi
@@ -105,14 +106,18 @@ _as_after() {
   unset LMSUGGEST_SESSION
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
-    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED "$_AS_ORIGINAL"
+    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED "$_AS_ORIGINAL" "$_AS_BASELINE"
   fi
   _AS_CMD=''
   return 0
 }
 _as_clear() {
   (( ++_AS_ID ))
-  _AS_LINES=() _AS_INFO=() _AS_POS=0 POSTDISPLAY=''
+  _AS_MANUAL=0
+  _as_reset_choices
+}
+_as_reset_choices() {
+  _AS_LINES=() _AS_INFO=() _AS_SOURCE=() _AS_POS=0 _AS_AUTO='' POSTDISPLAY=''
   (( _AS_TRACK )) && _AS_VIEWS=()
   region_highlight=( ${region_highlight:#*memo=lmsuggest} )
 }
@@ -125,7 +130,7 @@ _as_show() {
     _AS_VIEWS[_AS_POS]=$_AS_COUNT
     (( ++_AS_COUNT ))
     local -i elapsed=$(( (EPOCHREALTIME - _AS_STARTED) * 1000000 ))
-    _as_send shown $_AS_SESSION "$_AS_INFO[_AS_POS]" "$elapsed"
+    _as_send shown $_AS_SESSION "$_AS_SOURCE[_AS_POS]" "$elapsed"
   fi
 }
 _as_refresh() {
@@ -149,7 +154,7 @@ _as_refresh() {
   _as_show
 }
 _as_init() {
-  _AS_ASSISTED=0 _AS_ORIGINAL=''
+  _AS_ASSISTED=0 _AS_ORIGINAL='' _AS_BASELINE=''
   [[ -n $_AS_FD ]] || _as_connect || return 0
   if (( _AS_TRACK && !_AS_PAUSED )); then
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
@@ -168,7 +173,9 @@ _as_end_line() {
   _AS_PREFIX=''
 }
 _as_read() {
-  local part line value
+  local part line value selected
+  local -a prior views
+  local -i index
   if [[ -n ${2-} ]] || ! sysread -i $1 -s 32768 part; then _as_disconnect; _as_clear; return 0; fi
   _AS_READ+=$part
   local -a f
@@ -176,15 +183,44 @@ _as_read() {
   while [[ $_AS_READ == *$'\n'* ]]; do
     line=${_AS_READ%%$'\n'*} _AS_READ=${_AS_READ#*$'\n'}
     f=("${(@ps:\t:)line}")
-    [[ ( $f[1] == result || $f[1] == tie ) && $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
-    for (( j=4; j < $#f && $#_AS_LINES < 3; j+=2 )); do
+    [[ $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
+    case $f[1] in
+      result|tie|clear)
+        selected=${_AS_LINES[_AS_POS]-}
+        if (( _AS_TRACK )); then
+          prior=("${_AS_LINES[@]}")
+          views=("${_AS_VIEWS[@]}")
+        fi
+        _as_reset_choices
+        ;;
+      append) ;;
+      *) continue ;;
+    esac
+    for (( j=4; j+2 <= $#f && $#_AS_LINES < 3; j+=3 )); do
       value=$f[j]
       [[ $value == "$BUFFER"?* ]] || continue
       (( ${_AS_LINES[(Ie)$value]} )) && continue
-      # Only the first response can start automatic display. Ties wait for cycling.
-      if (( ! $#_AS_LINES )) && [[ $f[1] == result ]]; then _AS_POS=1; fi
-      _AS_LINES+=("$value") _AS_INFO+=("$f[j+1] · $f[3] µs")
+      if (( ! $#_AS_LINES )) && [[ $f[1] != tie ]]; then
+        _AS_POS=1 _AS_AUTO=$value
+      fi
+      _AS_LINES+=("$value") _AS_INFO+=("$f[j+1] · $f[3] µs") _AS_SOURCE+=("$f[j+2]")
     done
+    if [[ $f[1] != append ]]; then
+      if (( _AS_TRACK )); then
+        for (( j=1; j <= $#_AS_LINES; ++j )); do
+          index=${prior[(Ie)$_AS_LINES[j]]}
+          (( index )) && _AS_VIEWS[j]=${views[index]-}
+        done
+      fi
+      # A manual choice follows the command, not its position in a refreshed list.
+      if (( _AS_MANUAL )); then
+        _AS_POS=${_AS_LINES[(Ie)$selected]}
+        if (( ! _AS_POS && $#_AS_LINES )) && [[ $f[1] == result ]]; then
+          _AS_AUTO=''
+          _as_send defer $_AS_SESSION $_AS_ID
+        fi
+      fi
+    fi
   done
   _as_show
   zle -R
@@ -195,9 +231,8 @@ _as_accept() {
   (( _AS_TRACK )) && _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
   _AS_ORIGINAL=''
-  if [[ $_AS_INFO[_AS_POS] != 'personal pattern · '* ]] && _as_allowed "$BUFFER"; then
-    _AS_ORIGINAL=$BUFFER
-    _as_send feedback $_AS_SESSION accept "$BUFFER"
+  if [[ $_AS_SOURCE[_AS_POS] != personal ]] && _as_allowed "$BUFFER"; then
+    _AS_ORIGINAL=$BUFFER _AS_BASELINE=$_AS_AUTO
   fi
   _as_clear
 }
@@ -232,6 +267,7 @@ _as_more() {
 _as_cycle() {
   (( $#_AS_LINES )) || return 0
   _AS_POS=$(( _AS_POS % $#_AS_LINES + 1 ))
+  _AS_MANUAL=1
   (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME
   _as_show
   if (( _AS_TRACK )) && [[ -n ${_AS_VIEWS[_AS_POS]-} ]]; then

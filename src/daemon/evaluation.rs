@@ -31,6 +31,7 @@ fn compare(with_model: bool) {
             output: output.into(),
             age: 0,
             same_session: true,
+            incomplete: false,
             cwd: cwd.into(),
         };
         let stamp = now();
@@ -47,6 +48,7 @@ fn compare(with_model: bool) {
                 cwd: cwd.into(),
                 age: 0,
                 same_session: true,
+                incomplete: false,
             };
             db.record(&seed, cwd, previous, stamp, None).unwrap();
         }
@@ -185,7 +187,7 @@ fn compare(with_model: bool) {
     println!("fast candidate max {}µs", samples.iter().max().unwrap());
 }
 
-fn test_state(name: &str) -> State {
+pub(super) fn test_state(name: &str) -> State {
     let path = std::env::temp_dir().join(format!("lmsuggest-{name}-{}.sock", std::process::id()));
     let listener = UnixListener::bind(&path).unwrap();
     fs::remove_file(path).unwrap();
@@ -305,6 +307,88 @@ fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
     send(&["finish", "a", "12", "/", "0", "mycli list", "0"]);
     send(&["predict", "a", "6", "/", "mycli logs "]);
     assert!(results.next().unwrap().unwrap().contains("mycli logs after"));
+}
+
+#[test]
+fn assisted_commands_and_existing_hits_dont_teach_patterns() {
+    let mut state = test_state("validation");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    send(&["hello", "s", "", "", ""]);
+    for _ in 0..2 {
+        send(&["finish", "s", "1", "/", "0", "true start", "0"]);
+        send(&["finish", "s", "2", "/", "0", "echo assisted", "1", "echo assisted"]);
+        send(&["finish", "s", "3", "/", "0", "git log --oneline", "1", "git log", "git log --oneline"]);
+    }
+    send(&["finish", "s", "4", "/", "0", "git switch feature/login", "0"]);
+    send(&["finish", "s", "5", "/", "0", "cargo test login", "0"]);
+    send(&["capture", "s", "6", r#""NAME\npayment""#]);
+    send(&["finish", "s", "6", "/", "0", "cargo list", "0"]);
+    send(&["finish", "s", "7", "/", "0", "git switch feature/payment", "0"]);
+    send(&["finish", "s", "8", "/", "0", "cargo test payment", "0"]);
+    let mut choices = vec![];
+    state.store.rank(&mut choices, "echo ", "/", Some("true start"), now()).unwrap();
+    assert!(choices.is_empty());
+    state.patterns.suggest("/", None, "git l", now(), &mut choices);
+    state.patterns.suggest("/", Some("git switch feature/search"), "cargo test ", now(), &mut choices);
+    assert!(choices.is_empty(), "{choices:?}");
+}
+
+#[test]
+fn refreshed_ties_and_appended_replies_match_explanations() {
+    let mut state = test_state("refresh");
+    let (conn, peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut results = BufReader::new(peer).lines().map(|line| line.unwrap());
+    state.message(&conn, &["hello", "s", "", "", ""]).unwrap();
+    state.message(&conn, &["finish", "s", "1", "/", "0", "docker logs old", "0"]).unwrap();
+    state.message(&conn, &["finish", "s", "2", "/", "0", "docker ps", "0"]).unwrap();
+    state.message(&conn, &["predict", "s", "1", "/", "docker logs "]).unwrap();
+    assert!(results.next().unwrap().contains("docker logs old"));
+    let session = state.sessions.get_mut("s").unwrap();
+    session.append_model("docker logs other".into()).unwrap();
+    assert!(results.next().unwrap().starts_with("append\t1\t"));
+    assert_eq!(session.explanation.as_ref().unwrap().ranks[1].source, "model");
+    state.message(&conn, &["capture", "s", "2", r#""NAMES\napi\nworker""#]).unwrap();
+    let result = results.next().unwrap();
+    assert!(result.starts_with("tie\t1\t") && result.contains("docker logs api"));
+    assert!(state.sessions["s"].explanation.as_ref().unwrap().tied);
+    state.message(&conn, &["predict", "s", "2", "/", "l"]).unwrap();
+    assert!(!state.sessions["s"].explanation.as_ref().unwrap().tied);
+}
+
+#[test]
+fn completed_lookahead_survives_only_compatible_edits() {
+    let mut state = test_state("cache");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    state.message(&conn, &["hello", "s", "", "", ""]).unwrap();
+    state.message(&conn, &["predict", "s", "1", "/", ""]).unwrap();
+    state.sessions.get_mut("s").unwrap().append_model("git status".into()).unwrap();
+    let (worker, jobs) = mpsc::channel();
+    state.worker = Some(worker);
+    state.message(&conn, &["predict", "s", "2", "/", "git s"]).unwrap();
+    assert!(jobs.try_recv().is_err());
+    assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines, ["git status"]);
+    state.message(&conn, &["predict", "s", "3", "/", "git l"]).unwrap();
+    assert!(matches!(jobs.try_recv(), Ok(Work::Predict(_))));
+}
+
+#[test]
+fn truncated_tables_cannot_establish_a_unique_match() {
+    let mut state = test_state("incomplete");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    state.message(&conn, &["hello", "s", "", "", ""]).unwrap();
+    for (seq, value) in [("1", "841"), ("3", "852")] {
+        let data = format!("ID NAME\n{value} a\n{}{value} b", "0 other\n".repeat(94));
+        state.message(&conn, &["capture", "s", seq, &serde_json::to_string(&data).unwrap()]).unwrap();
+        state.message(&conn, &["finish", "s", seq, "/", "0", "tool list", "0"]).unwrap();
+        state.message(&conn, &["finish", "s", "next", "/", "0", &format!("tool logs {value}"), "0"]).unwrap();
+    }
+    let src = &state.recent[1].event;
+    assert!(src.incomplete && state.sessions["s"].columns.candidates("/", src, "tool logs ").is_none());
+    let complete = format!("{}\n", "x".repeat(1023)).repeat(8);
+    assert!(!clean_output(&complete).1);
+    assert!(clean_output(&format!("{}あ", complete.trim_end())).1);
 }
 
 #[test]

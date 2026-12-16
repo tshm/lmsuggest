@@ -177,9 +177,9 @@ impl Markers {
     fn flush(&mut self, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&self.pending)?;
         if let Some((_, _, data)) = &mut self.window {
-            if data.len() < 8192 {
-                data.extend_from_slice(&self.pending);
-            }
+            // Keep one overflow byte so a partial table cannot appear complete.
+            let remaining = 8193 - data.len();
+            data.extend_from_slice(&self.pending[..remaining.min(self.pending.len())]);
             if data.ends_with(b"\x1b[?1049h")
                 || data.ends_with(b"\x1b[?1047h")
                 || data.ends_with(b"\x1b[?47h")

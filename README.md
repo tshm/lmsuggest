@@ -137,7 +137,7 @@ Set `export LMSUGGEST_STATS=1` before `lmsuggest init zsh` in `.zshrc`, open a n
 
 `saved` estimates inserted characters minus one key per acceptance or dismissal and two per cycle, before subsequent edits. Median and p95 measure milliseconds from requesting a prediction (or manually cycling) to setting ghost text in Zsh. `edited` counts corrections after acceptance, not typing after an accepted word.
 
-Only local counts and latency distributions are stored, plus whether a recorded command was typed, accepted or edited. Imported and untracked commands have unknown origin. Remove the setting to stop tracking in new shells. `lmsuggest clear` deletes both history and statistics.
+Remove the setting to stop collecting display counts and latency in new shells. Even with statistics off, prediction history distinguishes typed and assisted commands. Accepted suggestions do not train history frequency or transitions; corrections have reduced frequency weight and do not teach transitions. Imported and older unmarked commands have unknown origin. `lmsuggest clear` deletes both history and statistics.
 
 ## Privacy and history
 

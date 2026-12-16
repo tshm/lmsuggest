@@ -11,6 +11,7 @@ pub struct Store(Connection);
 // Keep rank evidence separate from command text so it can outlive the request.
 #[derive(Clone, Debug)]
 pub struct Rank {
+    pub source: &'static str,
     pub reason: String,
     pub score: f64,
     history: Option<History>,
@@ -39,6 +40,7 @@ impl History {
 impl Rank {
     pub fn new(reason: String, score: f64) -> Self {
         Self {
+            source: "context",
             reason,
             score,
             history: None,
@@ -47,18 +49,19 @@ impl Rank {
     }
 
     fn history(history: History) -> Self {
-        let reason = if history.transitions >= 2 {
-            "project transition"
+        let (source, reason) = if history.transitions >= 2 {
+            ("transition", "project transition")
         } else if history.local {
-            "project history"
+            ("project", "project history")
         } else {
-            "history"
+            ("history", "history")
         };
         let score = history
             .points()
             .into_iter()
             .fold(30., |sum, points| sum + points);
         Self {
+            source,
             reason: reason.into(),
             score,
             history: Some(history),
@@ -191,7 +194,7 @@ impl Store {
 
     pub fn successors(&self, input: &str, previous: &str) -> Result<Vec<Candidate>> {
         let mut q = self.0.prepare_cached(
-            "SELECT line, count(*) FROM history WHERE previous=?1 AND status=0
+            "SELECT line, count(*) FROM history WHERE previous=?1 AND status=0 AND origin IS NOT 'accepted' AND origin IS NOT 'edited'
              AND line>?2 AND line<?3 GROUP BY line ORDER BY line",
         )?;
         let rows = q.query_map(params![previous, input, format!("{input}\u{10ffff}")], |r| {
@@ -210,9 +213,9 @@ impl Store {
     ) -> Result<()> {
         if !input.is_empty() || previous.is_some() {
             let mut q = self.0.prepare_cached(if input.is_empty() {
-                "SELECT line,project,status,stamp,previous FROM history WHERE previous=?1 AND project=?2 ORDER BY rowid DESC LIMIT 256"
+                "SELECT line,project,status,stamp,previous,origin FROM history WHERE previous=?1 AND project=?2 AND origin IS NOT 'accepted' ORDER BY rowid DESC LIMIT 256"
             } else {
-                "SELECT line,project,status,stamp,previous FROM history WHERE line>?1 AND line<?2 ORDER BY rowid DESC LIMIT 512"
+                "SELECT line,project,status,stamp,previous,origin FROM history WHERE line>?1 AND line<?2 AND origin IS NOT 'accepted' ORDER BY rowid DESC LIMIT 512"
             })?;
             let mut rows = if input.is_empty() {
                 q.query(params![previous, project])?
@@ -235,8 +238,9 @@ impl Store {
                     1.0 / (1.0 + age as f64 / 2_592_000.)
                 };
                 let s = stats.entry(line).or_default();
-                s.frequency += weight * if ok { 1. } else { 0.1 };
-                s.transitions += usize::from(transition && ok);
+                let edited = r.get_ref(5)?.as_str().ok() == Some("edited");
+                s.frequency += weight * if ok && !edited { 1. } else { 0.1 };
+                s.transitions += usize::from(transition && ok && !edited);
                 s.local |= local;
                 s.succeeded |= ok;
             }

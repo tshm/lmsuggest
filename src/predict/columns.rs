@@ -47,6 +47,7 @@ impl Columns {
         if source.status != 0
             || consumer.status != 0
             || source.output.is_empty()
+            || source.incomplete
             || source.command.contains(crate::SHELL_OPERATORS)
             || consumer.command.contains(crate::SHELL_OPERATORS)
         {
@@ -111,7 +112,7 @@ impl Columns {
             return None;
         }
         let mut out = Vec::new();
-        if source.status != 0 {
+        if source.status != 0 || source.incomplete {
             return Some(out);
         }
         let Some(table) = Table::parse(&source.output) else {
@@ -125,9 +126,9 @@ impl Columns {
             if value.len() > partial.len() && value.starts_with(partial) && identifier(value) {
                 out.push(Candidate::new(
                     format!("{head} {value}"),
-                    "learned column · this session".into(),
+                    "learned column · this session · 1 command ago".into(),
                     125.,
-                ));
+                ).sourced("column"));
             }
         }
         Some(out)
@@ -146,6 +147,7 @@ mod tests {
             cwd: String::new(),
             age: 0,
             same_session: true,
+            incomplete: false,
         }
     }
 

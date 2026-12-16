@@ -60,12 +60,9 @@ impl Patterns {
         };
         if let Some(rule) = self.0.iter_mut().find(|r| r.project == project && r.from == from && r.to == to) {
             // Score the frozen first example before adding this observation to history.
-            // For edits the accepted original is the observed, incorrect baseline.
-            if sample.is_none() || rule.sample.as_deref() != sample {
-                if sample.is_none() || !baseline(to)? {
-                    rule.validated = true;
-                    rule.stamp = stamp;
-                }
+            if (sample.is_none() || rule.sample.as_deref() != sample) && !baseline(to)? {
+                rule.validated = true;
+                rule.stamp = stamp;
             }
         } else {
             self.0.truncate(255);
@@ -88,7 +85,12 @@ impl Patterns {
                 r.to.clone()
             };
             if line.len() > input.len() && line.starts_with(input) {
-                out.push(Candidate::new(line, "personal pattern".into(), 95. / (1. + age as f64 / MONTH as f64)));
+                let reason = if r.sample.is_some() {
+                    "personal pattern · this session · 1 command ago".into()
+                } else {
+                    format!("personal pattern · project correction · {} days ago", age / 86400)
+                };
+                out.push(Candidate::new(line, reason, 95. / (1. + age as f64 / MONTH as f64)).sourced("personal"));
             }
         }
     }
@@ -117,7 +119,7 @@ mod tests {
         let mut patterns = Patterns::default();
         for (old, new) in [("git log", "git log --oneline"), ("grep foo", "rg foo")] {
             for expected in [false, true] {
-                patterns.observe("p", None, Some(old), new, 1, |_| unreachable!()).unwrap();
+                patterns.observe("p", None, Some(old), new, 1, |_| Ok(false)).unwrap();
                 let mut choices = vec![];
                 patterns.suggest("p", None, &new[..1], 2, &mut choices);
                 assert_eq!(choices.iter().any(|c| c.line == new), expected);

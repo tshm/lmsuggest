@@ -48,6 +48,23 @@ impl Outcome {
 }
 
 impl Score {
+    fn model(&mut self, baseline: &[Outcome; 3], remaining: usize, combined: Option<(Outcome, u128)>, budget: u64) {
+        let mut outcome = baseline[2];
+        if let Some((reply, ms)) = combined {
+            self.calls += 1;
+            self.latency_ms += ms;
+            if ms >= budget as u128 {
+                self.late += 1;
+            } else {
+                outcome = reply;
+                if outcome.rank.is_some() && baseline.iter().all(|b| b.rank.is_none()) {
+                    self.llm_only += 1;
+                }
+            }
+        }
+        self.add(&outcome, remaining);
+    }
+
     fn add(&mut self, outcome: &Outcome, remaining: usize) {
         self.cases += 1;
         self.targets += usize::from(remaining > 0);
@@ -66,7 +83,7 @@ impl Score {
 }
 
 #[derive(Default)]
-struct Report([[Score; 6]; 4], [usize; 2]);
+struct Report([[Score; 6]; 4], [usize; 2], usize, Score);
 
 impl Report {
     fn add(
@@ -86,20 +103,7 @@ impl Report {
                 score.add(outcome, remaining);
             }
             for (score, enabled) in scores[3..].iter_mut().zip([true, fallback]) {
-                let mut outcome = baseline[2];
-                if let Some((reply, ms)) = combined.filter(|_| enabled) {
-                    score.calls += 1;
-                    score.latency_ms += ms;
-                    if ms >= budget as u128 {
-                        score.late += 1;
-                    } else {
-                        outcome = reply;
-                        if outcome.rank.is_some() && baseline.iter().all(|b| b.rank.is_none()) {
-                            score.llm_only += 1;
-                        }
-                    }
-                }
-                score.add(&outcome, remaining);
+                score.model(&baseline, remaining, combined.filter(|_| enabled), budget);
             }
         }
     }
@@ -118,6 +122,12 @@ impl Report {
             }
         }
         println!("Simulated next input: {budget} ms; eligible calls: context+llm={}, fallback={}", self.1[0], self.1[1]);
+        if self.2 > 0 {
+            let s = &self.3;
+            println!("Explicit requests: {}; calls={} late={} mean_ms={} llm_only={} wrong={} saved_keys={}",
+                self.2, s.calls, s.late, s.latency_ms.checked_div(s.calls as u128).unwrap_or_default(),
+                s.llm_only, s.wrong, s.saved.saturating_sub(2 * s.calls));
+        }
         if !with_model {
             println!("LLM not evaluated; add --llm to include the local model.");
         }
@@ -132,16 +142,28 @@ struct Replay {
     columns: predict::columns::Columns,
     patterns: Patterns,
     stamp: u64,
-    model: Option<model::Model>,
+    model: Option<BufReader<UnixStream>>,
     budget: u64,
     report: Report,
 }
 
 impl Replay {
     fn new(with_model: bool) -> Result<Self> {
-        if with_model && !model::Model::available() {
-            return Err("--llm requires a local GGUF model and llama-server".into());
-        }
+        let model = if with_model {
+            crate::start()?;
+            let socket = UnixStream::connect(socket())?;
+            socket.set_read_timeout(Some(Duration::from_secs(65)))?;
+            let mut conn = BufReader::new(socket);
+            writeln!(conn.get_mut(), "eval-model")?;
+            let mut status = String::new();
+            conn.read_line(&mut status)?;
+            if status != "ready\n" {
+                return Err("--llm requires a local GGUF model and llama-server; restart the daemon after installation".into());
+            }
+            Some(conn)
+        } else {
+            None
+        };
         Ok(Self {
             db: Store::open(Path::new(":memory:"))?,
             recent: Vec::new(),
@@ -150,7 +172,7 @@ impl Replay {
             columns: Default::default(),
             patterns: Patterns::default(),
             stamp: 1,
-            model: with_model.then(model::Model::new),
+            model,
             budget: 500,
             report: Report::default(),
         })
@@ -168,10 +190,12 @@ impl Replay {
         if let Some(cmd) = words.next() {
             self.arguments.entry(cmd).or_default().extend(words);
         }
+        let (output, incomplete) = clean_output(output);
         let event = Event {
             command,
             status,
-            output: clean_output(output),
+            output,
+            incomplete,
             cwd: String::new(),
             age: 0,
             same_session: true,
@@ -180,7 +204,10 @@ impl Replay {
             let previous = self.recent.first().filter(|e| e.status == 0).map(|e| e.command.as_str());
             self.patterns.observe("", previous, None, &event.command, self.stamp, |input| {
                 let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
-                baseline_hit(&self.db, &self.transfers, &self.columns, &ctx, "", self.stamp, &event.command)
+                Fast {
+                    db: &self.db, transfers: &self.transfers, columns: &self.columns, root: "", stamp: self.stamp,
+                    source: self.recent.first(), typed: true, gap: false,
+                }.hit(&ctx, &event.command)
             })?;
         }
         self.db.record(&event, "", self.previous(), self.stamp, None)?;
@@ -194,6 +221,10 @@ impl Replay {
     }
 
     fn compare(&mut self, input: &str, expected: &str) -> Result<()> {
+        self.score(input, expected, false)
+    }
+
+    fn score(&mut self, input: &str, expected: &str, request: bool) -> Result<()> {
         let ctx = Context {
             input,
             cwd: None,
@@ -209,19 +240,11 @@ impl Replay {
             None => vec![],
         };
         select(&mut previous, input);
-        let column = self.recent.first().and_then(|e| self.columns.candidates("", e, input));
-        let from_column = column.is_some();
-        let mut fast = if let Some(items) = column {
-            items
-        } else {
-            let mut items = predict::candidates(&ctx);
-            if let Some(c) = self.previous().and_then(|cmd| self.transfers.suggest("", cmd, input)) {
-                items.push(c);
-            }
-            self.db.rank(&mut items, input, "", self.previous(), self.stamp)?;
-            items
+        let predictor = Fast {
+            db: &self.db, transfers: &self.transfers, columns: &self.columns, root: "", stamp: self.stamp,
+            source: self.recent.first(), typed: true, gap: false,
         };
-        let filtered = select(&mut fast, input);
+        let (fast, filtered, from_column) = predictor.rank(&ctx, None)?;
         let ambiguous = tied(&fast);
         // A transferred argument is known to the producer but new to the consumer.
         let mut words = shlex::Shlex::new(expected);
@@ -237,26 +260,37 @@ impl Replay {
         let legacy = !ambiguous && !from_column && delay < self.budget
             && (!input.is_empty() || !self.recent.is_empty())
             && !input.contains(crate::SHELL_OPERATORS);
-        let fallback = legacy && fast.is_empty() && can_infer(&ctx, &fast, filtered, from_column);
+        let allowed = can_infer(&ctx, &fast, filtered, from_column);
+        let fallback = legacy && fast.is_empty() && allowed;
+        let explicit = request && allowed && !fast.is_empty() && self.budget > 0;
         self.report.1[0] += usize::from(legacy);
         self.report.1[1] += usize::from(fallback);
         // Both policies use the same prompt on misses. Share its measured response.
         let combined = if let Some(model) = self.model.as_mut().filter(|_| legacy) {
             let start = Instant::now();
-            let reply = model.generate(prompt(&ctx, &fast), input, &AtomicBool::new(false))?;
+            let reply = generate(model, &ctx, &fast)?;
             let ms = start.elapsed().as_millis() + delay as u128;
             Some((baseline[2].with_reply(fast.len(), input, expected, reply), ms))
         } else {
             None
         };
         let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
-        let groups = [true, unseen, failed, ambiguous];
-        if !from_column {
-            let count = fast.len();
-            self.patterns.suggest("", self.previous(), input, self.stamp, &mut fast);
-            if fast.len() > count { select(&mut fast, input); }
+        if explicit {
+            self.report.2 += 1;
+            if let Some(model) = &mut self.model {
+                let start = Instant::now();
+                let reply = generate(model, &ctx, &[])?;
+                let ms = start.elapsed().as_millis();
+                let outcome = baseline[2].with_reply(fast.len(), input, expected, reply);
+                self.report.3.model(&baseline, remaining, Some((outcome, ms)), self.budget);
+            }
         }
-        let personal = Outcome::new(&fast, expected);
+        let groups = [true, unseen, failed, ambiguous];
+        let personal = if from_column {
+            baseline[2]
+        } else {
+            Outcome::new(&predictor.rank(&ctx, Some(&self.patterns))?.0, expected)
+        };
         for (scores, include) in self.report.0.iter_mut().zip(groups) {
             if include { scores[5].add(&personal, remaining); }
         }
@@ -326,8 +360,19 @@ impl Replay {
                 self.observe(expected.into(), 0, "")?;
             }
         }
-        Ok(())
+        // A deliberate Ctrl+X Ctrl+L after a wrong, unique history result.
+        self.observe("buildctl diagnose".into(), 0, "Missing package: adapter")?;
+        self.score("pkg info ", "pkg info adapter", true)
     }
+}
+
+fn generate(conn: &mut BufReader<UnixStream>, ctx: &Context<'_>, hints: &[Candidate]) -> Result<String> {
+    let request = serde_json::to_string(&(prompt(ctx, hints), ctx.input))?;
+    writeln!(conn.get_mut(), "eval-model\t{request}")?;
+    let mut response = String::new();
+    conn.read_line(&mut response)?;
+    let (ok, reply): (bool, String) = serde_json::from_str(&response)?;
+    if ok { Ok(reply) } else { Err(reply.into()) }
 }
 
 fn prefix(command: &str) -> &str {
@@ -441,10 +486,38 @@ mod tests {
     fn synthetic_ties_and_suppression() {
         let mut replay = Replay::new(false).unwrap();
         replay.synthetic().unwrap();
+        assert_eq!(replay.report.2, 1);
         let ambiguous = replay.report.0[3][2];
         assert_eq!((ambiguous.shown, ambiguous.top3, ambiguous.saved), (0, 1, 3));
         let failures = replay.report.0[2][2];
         assert_eq!((failures.cases, failures.targets, failures.top1, failures.wrong), (3, 2, 1, 0));
+    }
+
+    #[test]
+    fn explicit_request_can_add_a_match_before_automatic_debounce() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.budget = 150;
+        let (client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        replay.model = Some(BufReader::new(client));
+        let mut state = super::super::evaluation::test_state("eval-worker");
+        let (worker, jobs) = mpsc::channel();
+        state.worker = Some(worker);
+        let handle = thread::spawn(move || {
+            let mut request = String::new();
+            BufReader::new(&server).read_line(&mut request).unwrap();
+            state.message(&server, &request.trim_end().split('\t').collect::<Vec<_>>()).unwrap();
+            let Work::Evaluate(mut reply, prompt, input) = jobs.try_recv().unwrap() else { panic!() };
+            assert_eq!(input, "pkg info ");
+            assert!(prompt.contains("Missing package: adapter"));
+            writeln!(reply, "{}", serde_json::json!([true, "pkg info adapter"])).unwrap();
+        });
+        replay.observe("pkg info widget".into(), 0, "").unwrap();
+        replay.observe("buildctl diagnose".into(), 0, "Missing package: adapter").unwrap();
+        replay.score("pkg info ", "pkg info adapter", true).unwrap();
+        handle.join().unwrap();
+        let s = replay.report.3;
+        assert_eq!((s.calls, s.top1, s.top3, s.llm_only, s.wrong), (1, 0, 1, 1, 1));
     }
 
     #[test]

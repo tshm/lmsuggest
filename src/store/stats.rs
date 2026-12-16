@@ -11,18 +11,10 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(info: &str, micros: i64) -> Self {
-        // Never persist the free-form explanation, command or terminal output.
-        let source = match info.split(" · ").next().unwrap() {
-            "history" => "history",
-            "project history" => "project",
-            "project transition" => "transition",
-            "local model" => "model",
-            "argument reuse" => "transfer",
-            "learned column" => "column",
-            "personal pattern" => "personal",
-            _ => "context",
-        };
+    pub fn new(id: &str, micros: i64) -> Self {
+        // Only stable source identifiers reach the usage table.
+        let source = ["history", "project", "transition", "model", "transfer", "column", "personal"]
+            .into_iter().find(|&key| key == id).unwrap_or("context");
         Self {
             source,
             micros: micros.max(0),
@@ -33,30 +25,23 @@ impl View {
     }
 
     pub fn update(&mut self, event: &str, chars: usize) {
-        match event {
-            "cycle" => self.saved -= 2,
-            "edited" => self.edited = true,
-            "full" | "partial" | "reject" if self.action == "shown" => {
-                self.action = match event {
-                    "full" => "full",
-                    "partial" => "partial",
-                    _ => "reject",
-                };
-                self.saved += chars as i64 - 1;
-            }
-            _ => (),
+        let action = match event {
+            "cycle" => { self.saved -= 2; return; }
+            "edited" => { self.edited = true; return; }
+            "full" => "full",
+            "partial" => "partial",
+            "reject" => "reject",
+            _ => return,
+        };
+        if self.action == "shown" {
+            self.action = action;
+            self.saved += chars as i64 - 1;
         }
     }
 }
 
-pub fn origin(views: &[View]) -> &'static str {
-    if views.iter().any(|v| v.edited) {
-        "edited"
-    } else if views.iter().any(|v| matches!(v.action, "full" | "partial")) {
-        "accepted"
-    } else {
-        "typed"
-    }
+pub fn edited(views: &[View]) -> bool {
+    views.iter().any(|v| v.edited)
 }
 
 impl Store {
@@ -125,7 +110,7 @@ fn weighted_latency_and_net_keys() {
     views[1].update("partial", 4);
     views[2].update("reject", 0);
     db.record_views(&views).unwrap();
-    db.record_views(&[View::new("local model", 300), View::new("local model", 300)]).unwrap();
+    db.record_views(&[View::new("model", 300), View::new("model", 300)]).unwrap();
     let report = db.stats().unwrap();
     assert!(report.contains("history\t20\t1\t1\t1\t1\t10.0%\t7\t10.500\t19.000"), "{report}");
     assert!(report.contains("model\t2\t0\t0\t0\t0\t0.0%\t0\t0.300\t0.300"));

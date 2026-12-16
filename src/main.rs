@@ -23,6 +23,7 @@ pub struct Event {
     pub cwd: String,
     pub status: i32,
     pub output: String,
+    pub incomplete: bool,
     pub age: u64,
     pub same_session: bool,
 }
@@ -42,6 +43,11 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    fn sourced(mut self, source: &'static str) -> Self {
+        self.rank.source = source;
+        self
+    }
+
     fn new(line: String, reason: String, score: f64) -> Self {
         Self {
             line,

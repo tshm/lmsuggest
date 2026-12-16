@@ -131,11 +131,57 @@ def check_transfer(shell):
     shell.type(b'\x18\x05')
     shell.wait_for(b'argument reuse')
     shell.run('\x15')
+    # Give history a unique leader without rewarding the earlier edited acceptance.
+    shell.run(': a.py')
     shell.run('true gap.py')
     shell.run(' echo skip')
     shell.type(b': ')
     shell.wait_for(b'a.py')
     shell.run('\x15')
+
+
+def check_refresh(env, root):
+    root.mkdir()
+    env = dict(env, HOME=str(root), ZDOTDIR=str(root), LMSUGGEST_HOME=str(root/'state'),
+               LMSUGGEST_STATS='1', LMSUGGEST_NO_PTY='1')
+    (root/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
+    (root/'.zshrc').write_text(r'''source "$HOME/../.zshrc"
+function initial_rows {
+  _as_send capture $_AS_SESSION 3 '"NAMES\nalpha"'
+  _as_send capture $_AS_SESSION 2 '"NAMES\nbeta"'
+  zle -M 'rows sent'
+}
+function extra_row { _as_send capture $_AS_SESSION 1 '"NAMES\ngamma"'; }
+function remove_row { _as_send capture $_AS_SESSION 2 '"NAMES\ndelta"'; }
+zle -N initial_rows
+zle -N extra_row
+zle -N remove_row
+bindkey '^X1' initial_rows
+bindkey '^X2' extra_row
+bindkey '^X3' remove_row
+''')
+    try:
+        shell = Shell(env, root)
+        for _ in range(3):
+            shell.run('docker ps')
+        shell.type(b'\x181')
+        shell.wait_for(b'rows sent')
+        shell.type(b'docker logs ')
+        shell.wait_for(b'ghost=<alpha>')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'beta')
+        shell.type(b'\x182')
+        shell.wait_for(b'ghost=<beta>')
+        shell.type(b'\x183')
+        shell.wait_for(b'ghost=<>')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'alpha')
+        shell.run('\x15')
+        shell.close()
+        report = cli(env, 'stats').stdout
+        assert b'context\t2\t' in report, report
+    finally:
+        cli(env, 'stop')
 
 
 def check_patterns(env, root):
@@ -157,11 +203,16 @@ def check_patterns(env, root):
         shell.wait_for(b'personal pattern')
         shell.type(b'\x1b[C\r')
         shell.wait_for(b'AS> ')
+        shell.type(b'true l')
+        shell.wait_for(b'og --oneline')
+        shell.type(b'\x1b')
+        assert select.select([shell.fd], [], [], 4)[0]
+        shell.run('\x15lmsuggest why')
         shell.run('lmsuggest forget-patterns')
         assert b'true log ->' not in shell.run('lmsuggest patterns')
         shell.close()
         report = cli(env, 'stats').stdout
-        assert b'personal\t1\t1\t0\t0\t0\t100.0%' in report, report
+        assert b'personal\t2\t1\t0\t1\t0\t50.0%' in report, report
         print(report.decode())
     finally:
         cli(env, 'stop')
@@ -401,6 +452,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert ('echo excluded-history-line', 0) not in captured, captured
         assert b'No displays' in cli(env, 'stats').stdout
         check_stats(env, root/'metrics')
+        check_refresh(env, root/'refresh')
         check_patterns(env, root/'patterns')
         check_why(env, root/'explanations')
         cli(env, 'stop')
