@@ -76,6 +76,11 @@ _as_taken() {
 }
 _as_before() {
   _AS_CMD='' _AS_ABANDON=0
+  # Only the inspector needs the session handle. Never capture its own output.
+  if [[ $3 == 'lmsuggest why' ]]; then
+    export LMSUGGEST_SESSION=$_AS_SESSION
+    return 0
+  fi
   [[ -n $_AS_FD && -n $1 ]] && _as_allowed "$1" && _as_allowed "$3" || return 0
   (( _AS_TRACK )) && _as_check_edit "$1"
   _AS_CMD=$1 _AS_CWD=$PWD
@@ -93,6 +98,7 @@ _as_before() {
 }
 _as_after() {
   local rc=$?
+  unset LMSUGGEST_SESSION
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
     _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD"

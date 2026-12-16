@@ -111,6 +111,62 @@ def check_ties(shell):
     shell.run('\x15')
 
 
+def check_why(env, root):
+    root.mkdir()
+    state = root/'state'
+    env = dict(env, HOME=str(root), LMSUGGEST_HOME=str(state))
+    try:
+        shell = Shell(env, root)
+        other = Shell(env, root)
+        for _ in range(2):
+            shell.run('pwd')
+            shell.run('true first')
+        shell.run('true follower')
+        shell.run('pwd')
+        shell.type(b'true f')
+        shell.wait_for(b'irst')
+        shell.type(b'\x1b')
+        assert select.select([shell.fd], [], [], 4)[0]
+        result = shell.run('\x15lmsuggest why')
+        assert b'#1 project transition' in result and b'#2 project history' in result, result
+        assert b'frequency=+' in result and b'project=+12 previous=+20 (matches=2)' in result, result
+        assert b'feedback=+0' in result and b'follower' not in result, result
+
+        # The previous explanation is a snapshot, not a query of today's weights.
+        shell.type(b'true f')
+        shell.wait_for(b'irst')
+        result = shell.run('\x15lmsuggest why')
+        assert b'feedback=-6' in result, result
+        assert b'No recent prediction' in other.run('lmsuggest why')
+
+        shell.run('docker ps')
+        shell.type(b'docker logs ')
+        shell.wait_for(b'buffer=<docker logs > ghost=<>')
+        result = shell.run('\x15lmsuggest why')
+        assert b'Top score tied' in result and b'#2 container' in result, result
+        assert b'api-1' not in result and b'delete' not in result, result
+        other.type(b'docker logs w')
+        other.wait_for(b'orker-2')
+        result = other.run('\x15lmsuggest why')
+        assert b'same project context' in result and b'worker-2' not in result, result
+        assert b'Top score tied' in shell.run('lmsuggest why')
+
+        shell.type(b'docker logs d')
+        shell.wait_for(b'ocker logs d')
+        result = shell.run('\x15lmsuggest why')
+        assert b'No eligible candidates' in result and b'Filtered' in result, result
+        assert b'delete' not in result, result
+        shell.run('lmsuggest-pause')
+        assert b'No recent prediction' in shell.run('lmsuggest why')
+        cli(env, 'clear')
+        assert b'No recent prediction' in other.run('lmsuggest why')
+        other.close()
+        shell.close()
+    finally:
+        if (state/'daemon.sock').exists():
+            cli(env, 'stop')
+
+
 def check_stats(env, root):
     root.mkdir()
     state = root/'state'
@@ -258,6 +314,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert ('echo excluded-history-line', 0) not in captured, captured
         assert b'No displays' in cli(env, 'stats').stdout
         check_stats(env, root/'metrics')
+        check_why(env, root/'explanations')
         cli(env, 'stop')
         plain = dict(env, LMSUGGEST_NO_PTY='1')
         # An existing redraw hook must still run when lmsuggest joins it.

@@ -106,11 +106,7 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
     let input = ctx.input;
     let mut add = |line: String, reason: String, score: f64| {
         if line.len() > input.len() && line.starts_with(input) {
-            out.push(Candidate {
-                line,
-                reason,
-                score,
-            });
+            out.push(Candidate::new(line, reason, score));
         }
     };
     // A replay has no filesystem snapshot. Never substitute today's working tree.

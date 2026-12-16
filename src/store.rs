@@ -8,6 +8,87 @@ use std::path::Path;
 
 pub struct Store(Connection);
 
+// Keep rank evidence separate from command text so it can outlive the request.
+#[derive(Clone, Debug)]
+pub struct Rank {
+    pub reason: String,
+    pub score: f64,
+    history: Option<History>,
+    feedback: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+struct History {
+    frequency: f64,
+    transitions: usize,
+    local: bool,
+    succeeded: bool,
+}
+
+impl History {
+    fn points(&self) -> [f64; 4] {
+        [
+            (self.frequency.ln_1p() * 8.).min(18.),
+            if self.local { 12. } else { 0. },
+            if self.transitions >= 2 { 20. } else { 0. },
+            if self.succeeded { 0. } else { -20. },
+        ]
+    }
+}
+
+impl Rank {
+    pub fn new(reason: String, score: f64) -> Self {
+        Self {
+            reason,
+            score,
+            history: None,
+            feedback: 0,
+        }
+    }
+
+    fn history(history: History) -> Self {
+        let reason = if history.transitions >= 2 {
+            "project transition"
+        } else if history.local {
+            "project history"
+        } else {
+            "history"
+        };
+        let score = history
+            .points()
+            .into_iter()
+            .fold(30., |sum, points| sum + points);
+        Self {
+            reason: reason.into(),
+            score,
+            history: Some(history),
+            feedback: 0,
+        }
+    }
+}
+
+impl std::fmt::Display for Rank {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let source = if self.reason.contains(" · same project · ") {
+            "same project context"
+        } else {
+            &self.reason
+        };
+        write!(f, "{source}: score={:.3}", self.score)?;
+        if let Some(h) = &self.history {
+            let [frequency, project, previous, failure] = h.points();
+            write!(
+                f,
+                " base=30 frequency={frequency:+.3} (weighted={:.3}) project={project:+} previous={previous:+} (matches={}) failure={failure:+}",
+                h.frequency, h.transitions
+            )?;
+        } else {
+            write!(f, " base={:.3}", self.score - f64::from(self.feedback))?;
+        }
+        write!(f, " feedback={:+}", self.feedback)
+    }
+}
+
 // Both imports and replay skip the entire continued command, not just its first line.
 pub fn history_entry<'a>(row: &'a str, continued: &mut bool) -> Option<(i64, &'a str)> {
     let skip = *continued;
@@ -114,11 +195,7 @@ impl Store {
              AND line>?2 AND line<?3 GROUP BY line ORDER BY line",
         )?;
         let rows = q.query_map(params![previous, input, format!("{input}\u{10ffff}")], |r| {
-            Ok(Candidate {
-                line: r.get(0)?,
-                reason: "previous command".into(),
-                score: r.get(1)?,
-            })
+            Ok(Candidate::new(r.get(0)?, "previous command".into(), r.get(1)?))
         })?;
         rows.collect()
     }
@@ -142,7 +219,7 @@ impl Store {
             } else {
                 q.query(params![input, format!("{input}\u{10ffff}")])?
             };
-            let mut stats = std::collections::BTreeMap::<String, (f64, usize, bool, bool)>::new();
+            let mut stats = std::collections::BTreeMap::<String, History>::new();
             while let Some(r) = rows.next()? {
                 let line: String = r.get(0)?;
                 let local = r.get::<_, Option<String>>(1)?.as_deref() == Some(project);
@@ -158,31 +235,18 @@ impl Store {
                     1.0 / (1.0 + age as f64 / 2_592_000.)
                 };
                 let s = stats.entry(line).or_default();
-                s.0 += weight * if ok { 1. } else { 0.1 };
-                s.1 += usize::from(transition && ok);
-                s.2 |= local;
-                s.3 |= ok;
+                s.frequency += weight * if ok { 1. } else { 0.1 };
+                s.transitions += usize::from(transition && ok);
+                s.local |= local;
+                s.succeeded |= ok;
             }
-            for (line, (freq, n, local, ok)) in stats {
-                if input.is_empty() && n < 2 {
+            for (line, history) in stats {
+                if input.is_empty() && history.transitions < 2 {
                     continue;
                 }
-                let score = 30.
-                    + (freq.ln_1p() * 8.).min(18.)
-                    + if local { 12. } else { 0. }
-                    + if n >= 2 { 20. } else { 0. }
-                    - if ok { 0. } else { 20. };
-                let reason = if n >= 2 {
-                    "project transition"
-                } else if local {
-                    "project history"
-                } else {
-                    "history"
-                };
                 out.push(Candidate {
                     line,
-                    score,
-                    reason: reason.into(),
+                    rank: Rank::history(history),
                 });
             }
         }
@@ -192,7 +256,8 @@ impl Store {
         for c in out {
             let key = Sha256::digest(c.line.as_bytes());
             let weight: i32 = q.query_row([&key[..]], |r| r.get(0))?;
-            c.score += f64::from(weight) * 6.;
+            c.rank.feedback = weight * 6;
+            c.rank.score += f64::from(c.rank.feedback);
         }
         Ok(())
     }

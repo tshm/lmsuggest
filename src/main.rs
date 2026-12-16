@@ -38,8 +38,16 @@ pub struct Context<'a> {
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub line: String,
-    pub reason: String,
-    pub score: f64,
+    pub rank: store::Rank,
+}
+
+impl Candidate {
+    fn new(line: String, reason: String, score: f64) -> Self {
+        Self {
+            line,
+            rank: store::Rank::new(reason, score),
+        }
+    }
 }
 
 fn now() -> u64 {
@@ -165,6 +173,20 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             model::download()?;
         }
         Some("eval") => daemon::replay::run(&args[1..])?,
+        Some("why") => {
+            let sid = env::var("LMSUGGEST_SESSION").unwrap_or_default();
+            // A nested process must not inherit access to the parent shell's prediction.
+            if args.len() != 1 || !sid.starts_with(&format!("{}-", unsafe { libc::getppid() }))
+                || !sid.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            {
+                return Err("run lmsuggest why directly in an initialized Zsh session".into());
+            }
+            let mut conn = UnixStream::connect(socket())?;
+            conn.set_read_timeout(Some(Duration::from_secs(3)))?;
+            writeln!(conn, "why\t{sid}")?;
+            conn.shutdown(std::net::Shutdown::Write)?;
+            io::copy(&mut conn, &mut io::stdout())?;
+        }
         Some("stats") => {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
@@ -202,7 +224,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | start | stop | clear | stats | eval | download | check-llm");
+            println!("lmsuggest init zsh | start | stop | clear | why | stats | eval | download | check-llm");
         }
     }
     Ok(0)

@@ -245,11 +245,7 @@ fn guardrails() {
         ("git push ", "git push origin main", true),
         ("git push --force ", "git push --force origin main", true),
     ] {
-        let mut history = vec![Candidate {
-            line: line.into(),
-            reason: "history".into(),
-            score: 50.,
-        }];
+        let mut history = vec![Candidate::new(line.into(), "history".into(), 50.)];
         select(&mut history, input);
         assert_eq!(!history.is_empty(), allowed, "history: {input:?} -> {line}");
         assert_eq!(

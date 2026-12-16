@@ -73,6 +73,12 @@ Open a new terminal. Zsh starts the background service and a pseudoterminal (PTY
 
 When the top suggestions tie, nothing appears automatically. Type more to narrow the choices or use the cycle shortcut. Tab completion is unchanged.
 
+### Explain the last prediction
+
+Clear the input line with `Ctrl+U` if needed, then run `lmsuggest why` directly in the same Zsh. It distinguishes a tie from no eligible candidates and lists up to three choices in cycling order. History scores show weighted frequency, project match, successful transitions from the previous command, failure penalties and feedback.
+
+Explanations use numbers instead of command text and never include terminal output. They live in memory for this shell only and are discarded on pause, `clear` or shell exit. Statistics need not be enabled.
+
 ## Use a local LLM (optional)
 
 Run `lmsuggest check-llm` to test inference through the shared daemon. It starts the daemon and loads the model if needed, reports inference time, and exits nonzero if no completion arrives. The fixed test prompt doesn't use or change your history.
