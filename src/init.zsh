@@ -41,7 +41,7 @@ _as_connect() {
   [[ -z ${HISTORY_IGNORE-}${LMSUGGEST_PRIVATE_COMMANDS-} && $h != *[[:cntrl:]]* ]] || h=''
   a=${(j: :)${(k)aliases}}
   c=${(j: :)${(k)commands}}
-  _as_send hello $_AS_SESSION "$h" "${${a[1,4096]}//[[:cntrl:]]/ }" "${${c[1,32768]}//[[:cntrl:]]/ }"
+  _as_send hello-v4 $_AS_SESSION "$h" "${${a[1,4096]}//[[:cntrl:]]/ }" "${${c[1,32768]}//[[:cntrl:]]/ }"
   zle -Fw $_AS_FD .lmsuggest-read
 }
 _as_allowed() {
@@ -60,18 +60,20 @@ _as_allowed() {
 }
 _as_marker() { printf '\e]777;%s;%s;%s;%s\a' "$_AS_TOKEN" "$1" "$_AS_SESSION" "$_AS_SEQ" > /dev/tty; }
 _as_check_edit() {
-  [[ -n $_AS_ACCEPT_ID ]] || return 0
+  [[ -n $_AS_ACCEPTED ]] || return 0
   # Finishing a partially accepted command is not a correction to its prefix.
   if [[ $1 != "$_AS_ACCEPTED" && ( $_AS_KIND == full || $1 != "$_AS_ACCEPTED"* ) ]]; then
-    _as_send action $_AS_SESSION $_AS_ACCEPT_ID edited 0
+    _AS_ASSISTED=2
+    [[ -z $_AS_ACCEPT_ID ]] || _as_send action $_AS_SESSION $_AS_ACCEPT_ID edited 0
   fi
   _AS_ACCEPT_ID='' _AS_ACCEPTED=''
 }
 _as_taken() {
   _as_check_edit "$BUFFER"
+  (( _AS_ASSISTED )) || _AS_ASSISTED=1
+  _AS_ACCEPTED=$1 _AS_KIND=$2
   _AS_ACCEPT_ID=${_AS_VIEWS[_AS_POS]-}
   [[ -n $_AS_ACCEPT_ID ]] || return 0
-  _AS_ACCEPTED=$1 _AS_KIND=$2
   _as_send action $_AS_SESSION $_AS_ACCEPT_ID "$2" "$(( ${#1} - ${#BUFFER} ))"
 }
 _as_before() {
@@ -87,7 +89,7 @@ _as_before() {
     (( _AS_PAUSED )) || _as_send gap $_AS_SESSION
     return 0
   fi
-  (( _AS_TRACK )) && _as_check_edit "$1"
+  _as_check_edit "$1"
   _AS_CMD=$1 _AS_CWD=$PWD
   (( ++_AS_SEQ ))
   [[ -n $_AS_TOKEN ]] || return 0
@@ -106,7 +108,7 @@ _as_after() {
   unset LMSUGGEST_SESSION
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
-    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED "$_AS_ORIGINAL" "$_AS_BASELINE"
+    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED "$_AS_ORIGINAL" "$_AS_BASELINE" "$_AS_EDIT_PREFIX"
   fi
   _AS_CMD=''
   return 0
@@ -154,12 +156,12 @@ _as_refresh() {
   _as_show
 }
 _as_init() {
-  _AS_ASSISTED=0 _AS_ORIGINAL='' _AS_BASELINE=''
+  _AS_ASSISTED=0 _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX='' _AS_ACCEPT_ID='' _AS_ACCEPTED=''
   [[ -n $_AS_FD ]] || _as_connect || return 0
   if (( _AS_TRACK && !_AS_PAUSED )); then
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
     (( _AS_ABANDON )) && _as_send abandon $_AS_SESSION
-    _AS_COUNT=0 _AS_ACCEPT_ID='' _AS_ACCEPTED='' _AS_ABANDON=0
+    _AS_COUNT=0 _AS_ABANDON=0
     _as_send track $_AS_SESSION
   fi
   _AS_DIRTY=1
@@ -227,12 +229,11 @@ _as_read() {
 }
 _as_accept() {
   (( _AS_POS )) || { zle .forward-char; return; }
-  _AS_ASSISTED=1
-  (( _AS_TRACK )) && _as_taken "$_AS_LINES[_AS_POS]" full
+  _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
   _AS_ORIGINAL=''
   if [[ $_AS_SOURCE[_AS_POS] != personal ]] && _as_allowed "$BUFFER"; then
-    _AS_ORIGINAL=$BUFFER _AS_BASELINE=$_AS_AUTO
+    _AS_ORIGINAL=$BUFFER _AS_BASELINE=$_AS_AUTO _AS_EDIT_PREFIX=$_AS_PREFIX
   fi
   _as_clear
 }
@@ -243,9 +244,8 @@ _as_word() {
   word=${rest%%[[:space:]]*}
   [[ $rest != "$word" ]] || { _as_accept; return; }
   word=${POSTDISPLAY%"$rest"}$word
-  _AS_ASSISTED=1
   _AS_ORIGINAL=''
-  (( _AS_TRACK )) && _as_taken "$BUFFER$word" partial
+  _as_taken "$BUFFER$word" partial
   BUFFER+=$word
   CURSOR=${#BUFFER}
 }

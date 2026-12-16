@@ -5,6 +5,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import sqlite3
 import statistics
 import subprocess
@@ -208,6 +209,14 @@ def check_patterns(env, root):
         shell.type(b'\x1b')
         assert select.select([shell.fd], [], [], 4)[0]
         shell.run('\x15lmsuggest why')
+        untracked = Shell(dict(env, LMSUGGEST_STATS='0'), root)
+        untracked.type(b'true l')
+        untracked.wait_for(b'og --oneline')
+        untracked.type(b'\x1b[C --graph\r')
+        untracked.wait_for(b'AS> ')
+        untracked.close()
+        with sqlite3.connect(root/'state'/'history.sqlite3') as db:
+            assert db.execute("select origin from history where line='true log --oneline --graph'").fetchone() == ('edited',)
         shell.run('lmsuggest forget-patterns')
         assert b'true log ->' not in shell.run('lmsuggest patterns')
         shell.close()
@@ -244,7 +253,11 @@ def check_why(env, root):
         shell.wait_for(b'irst')
         result = shell.run('\x15lmsuggest why')
         assert b'feedback=-6' in result, result
-        assert b'No recent prediction' in other.run('lmsuggest why')
+        other.type(b'l')
+        other.wait_for(b'l')
+        other.type(b'm')
+        other.wait_for(b'm')
+        assert b'No recent prediction' in other.run('suggest why')
 
         shell.run('docker ps')
         shell.type(b'docker logs ')
@@ -414,6 +427,19 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         warning = b'lmsuggest: disable zsh-autosuggestions'
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
+        # A shell loaded before the upgrade must not consume new-format results.
+        for greeting in ('hello', 'hello-v3'):
+            with socket.socket(socket.AF_UNIX) as old:
+                old.settimeout(2)
+                old.connect(str(state/'daemon.sock'))
+                old.sendall(f'{greeting}\told\t\t\t\npredict\told\t1\t/\techo pre\nbye\told\n'.encode())
+                try:
+                    assert old.recv(1024) == b''
+                except ConnectionResetError:
+                    pass
+        cli(env, 'stop')
+        cli(env, 'start')
+        shell.run('true')
         shell.type(b'echo pre')
         shell.wait_for(b'existing argument')
         shell.type(b'\x1b[1;5C')

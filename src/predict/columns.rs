@@ -128,7 +128,7 @@ impl Columns {
                     format!("{head} {value}"),
                     "learned column · this session · 1 command ago".into(),
                     125.,
-                ).sourced("column"));
+                ).sourced(crate::store::Source::Column));
             }
         }
         Some(out)

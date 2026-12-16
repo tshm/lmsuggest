@@ -33,6 +33,10 @@ fn correction(old: &str, new: &str) -> bool {
     before.next() != after.next() && before.eq(after)
 }
 
+pub(super) fn candidate(line: String, age: u64, reason: &str) -> Candidate {
+    Candidate::new(line, reason.into(), 95. / (1. + age as f64 / MONTH as f64)).sourced(Source::Personal)
+}
+
 impl Patterns {
     pub(super) fn observe(&mut self, project: &str, previous: Option<&str>, original: Option<&str>,
                           line: &str, stamp: u64, baseline: impl FnOnce(&str) -> Result<bool>) -> Result<()> {
@@ -90,7 +94,7 @@ impl Patterns {
                 } else {
                     format!("personal pattern · project correction · {} days ago", age / 86400)
                 };
-                out.push(Candidate::new(line, reason, 95. / (1. + age as f64 / MONTH as f64)).sourced("personal"));
+                out.push(candidate(line, age, &reason));
             }
         }
     }

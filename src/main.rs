@@ -43,7 +43,7 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    fn sourced(mut self, source: &'static str) -> Self {
+    fn sourced(mut self, source: store::Source) -> Self {
         self.rank.source = source;
         self
     }
@@ -124,15 +124,31 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
+const PROTOCOL: &str = "hello-v4";
+
 fn start() -> io::Result<()> {
     private_dir()?;
-    if UnixStream::connect(socket()).is_ok() {
-        return Ok(());
-    }
     let lock = File::create(home().join("startup.lock"))?;
     lock.lock()?;
-    if UnixStream::connect(socket()).is_ok() {
-        return Ok(());
+    if let Ok(mut conn) = UnixStream::connect(socket()) {
+        conn.set_read_timeout(Some(Duration::from_secs(1)))?;
+        writeln!(conn, "protocol")?;
+        // Older daemons ignore unknown messages and close on EOF.
+        conn.shutdown(std::net::Shutdown::Write)?;
+        let mut version = String::new();
+        BufReader::new(conn).read_line(&mut version)?;
+        if version.trim() == PROTOCOL {
+            return Ok(());
+        }
+        let mut old = UnixStream::connect(socket())?;
+        old.set_read_timeout(Some(Duration::from_secs(3)))?;
+        writeln!(old, "stop")?;
+        let mut reply = String::new();
+        BufReader::new(old).read_line(&mut reply)?;
+        if reply != "ok\n" {
+            return Err(io::Error::other("cannot stop incompatible daemon"));
+        }
+        File::open(home().join("daemon.lock"))?.lock()?;
     }
     let mut child = Command::new(env::current_exe()?)
         .arg("daemon")

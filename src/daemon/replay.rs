@@ -83,7 +83,13 @@ impl Score {
 }
 
 #[derive(Default)]
-struct Report([[Score; 6]; 4], [usize; 2], usize, Score);
+struct Report {
+    scores: [[Score; 6]; 4],
+    legacy_calls: usize,
+    fallback_calls: usize,
+    requests: usize,
+    explicit: Score,
+}
 
 impl Report {
     fn add(
@@ -95,7 +101,7 @@ impl Report {
         fallback: bool,
         budget: u64,
     ) {
-        for (scores, include) in self.0.iter_mut().zip(groups) {
+        for (scores, include) in self.scores.iter_mut().zip(groups) {
             if !include {
                 continue;
             }
@@ -110,7 +116,7 @@ impl Report {
 
     fn print(&self, with_model: bool, budget: u64) {
         println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only\tcalls\tlate\tmean_ms");
-        for (group, scores) in GROUPS.iter().zip(&self.0) {
+        for (group, scores) in GROUPS.iter().zip(&self.scores) {
             for (mode, s) in MODES.iter().zip(scores) {
                 if !with_model && matches!(*mode, "context+llm" | "fallback") { continue; }
                 println!(
@@ -121,11 +127,11 @@ impl Report {
                 );
             }
         }
-        println!("Simulated next input: {budget} ms; eligible calls: context+llm={}, fallback={}", self.1[0], self.1[1]);
-        if self.2 > 0 {
-            let s = &self.3;
+        println!("Simulated next input: {budget} ms; eligible calls: context+llm={}, fallback={}", self.legacy_calls, self.fallback_calls);
+        if self.requests > 0 {
+            let s = &self.explicit;
             println!("Explicit requests: {}; calls={} late={} mean_ms={} llm_only={} wrong={} saved_keys={}",
-                self.2, s.calls, s.late, s.latency_ms.checked_div(s.calls as u128).unwrap_or_default(),
+                self.requests, s.calls, s.late, s.latency_ms.checked_div(s.calls as u128).unwrap_or_default(),
                 s.llm_only, s.wrong, s.saved.saturating_sub(2 * s.calls));
         }
         if !with_model {
@@ -145,6 +151,13 @@ struct Replay {
     model: Option<BufReader<UnixStream>>,
     budget: u64,
     report: Report,
+}
+
+impl<'a> Fast<'a> {
+    fn replay(db: &'a Store, transfers: &'a predict::transfer::Transfers,
+              columns: &'a predict::columns::Columns, recent: &'a [Event], stamp: u64) -> Self {
+        Self { db, transfers, columns, root: "", stamp, source: recent.first(), typed: true, gap: false }
+    }
 }
 
 impl Replay {
@@ -204,10 +217,8 @@ impl Replay {
             let previous = self.recent.first().filter(|e| e.status == 0).map(|e| e.command.as_str());
             self.patterns.observe("", previous, None, &event.command, self.stamp, |input| {
                 let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
-                Fast {
-                    db: &self.db, transfers: &self.transfers, columns: &self.columns, root: "", stamp: self.stamp,
-                    source: self.recent.first(), typed: true, gap: false,
-                }.hit(&ctx, &event.command)
+                let fast = Fast::replay(&self.db, &self.transfers, &self.columns, &self.recent, self.stamp);
+                Ok(!fast.improves(&ctx, &event.command)?)
             })?;
         }
         self.db.record(&event, "", self.previous(), self.stamp, None)?;
@@ -240,10 +251,7 @@ impl Replay {
             None => vec![],
         };
         select(&mut previous, input);
-        let predictor = Fast {
-            db: &self.db, transfers: &self.transfers, columns: &self.columns, root: "", stamp: self.stamp,
-            source: self.recent.first(), typed: true, gap: false,
-        };
+        let predictor = Fast::replay(&self.db, &self.transfers, &self.columns, &self.recent, self.stamp);
         let (fast, filtered, from_column) = predictor.rank(&ctx, None)?;
         let ambiguous = tied(&fast);
         // A transferred argument is known to the producer but new to the consumer.
@@ -263,8 +271,8 @@ impl Replay {
         let allowed = can_infer(&ctx, &fast, filtered, from_column);
         let fallback = legacy && fast.is_empty() && allowed;
         let explicit = request && allowed && !fast.is_empty() && self.budget > 0;
-        self.report.1[0] += usize::from(legacy);
-        self.report.1[1] += usize::from(fallback);
+        self.report.legacy_calls += usize::from(legacy);
+        self.report.fallback_calls += usize::from(fallback);
         // Both policies use the same prompt on misses. Share its measured response.
         let combined = if let Some(model) = self.model.as_mut().filter(|_| legacy) {
             let start = Instant::now();
@@ -276,13 +284,13 @@ impl Replay {
         };
         let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
         if explicit {
-            self.report.2 += 1;
+            self.report.requests += 1;
             if let Some(model) = &mut self.model {
                 let start = Instant::now();
                 let reply = generate(model, &ctx, &[])?;
                 let ms = start.elapsed().as_millis();
                 let outcome = baseline[2].with_reply(fast.len(), input, expected, reply);
-                self.report.3.model(&baseline, remaining, Some((outcome, ms)), self.budget);
+                self.report.explicit.model(&baseline, remaining, Some((outcome, ms)), self.budget);
             }
         }
         let groups = [true, unseen, failed, ambiguous];
@@ -291,7 +299,7 @@ impl Replay {
         } else {
             Outcome::new(&predictor.rank(&ctx, Some(&self.patterns))?.0, expected)
         };
-        for (scores, include) in self.report.0.iter_mut().zip(groups) {
+        for (scores, include) in self.report.scores.iter_mut().zip(groups) {
             if include { scores[5].add(&personal, remaining); }
         }
         self.report.add(
@@ -434,17 +442,17 @@ mod tests {
     fn order_and_no_future_matches() {
         let mut replay = Replay::new(false).unwrap();
         replay.history(&b": 4:0;echo second\n: 1:0;echo first\n: 2:0;echo second\n: 3:0;echo first\n"[..]).unwrap();
-        let [history, previous, ..] = replay.report.0[0];
+        let [history, previous, ..] = replay.report.scores[0];
         assert_eq!((history.cases, history.top3, history.wrong), (4, 2, 3));
         assert_eq!((previous.shown, previous.top1), (1, 1));
-        assert_eq!(replay.report.0[1][0].cases, 2);
+        assert_eq!(replay.report.scores[1][0].cases, 2);
     }
 
     #[test]
     fn skipped_input_and_quoted_arguments() {
         let mut replay = Replay::new(false).unwrap();
         replay.history(&b" hidden\nexport KEY=test\ncmd \\\ncontinuation\necho 'a b'\necho 'a b'\n"[..]).unwrap();
-        let history = replay.report.0[0][0];
+        let history = replay.report.scores[0][0];
         assert_eq!((history.cases, history.top1, history.saved), (2, 1, 4));
         assert_eq!(prefix("echo 日本語"), "echo ");
         assert_eq!(prefix("日本語"), "日");
@@ -454,17 +462,17 @@ mod tests {
     fn transfer_beats_history_only_after_two_successful_pairs() {
         let mut replay = Replay::new(false).unwrap();
         replay.history(&b"vim a.py\npython a.py\nvim b.py\npython b.py\nvim c.py\npython c.py\n"[..]).unwrap();
-        let [history, previous, context, ..] = replay.report.0[0];
+        let [history, previous, context, ..] = replay.report.scores[0];
         assert_eq!((history.top3, previous.top3, context.top1), (0, 0, 1));
         assert_eq!(context.saved, 3);
-        assert_eq!(replay.report.0[1][2].top1, 1);
+        assert_eq!(replay.report.scores[1][2].top1, 1);
     }
 
     #[test]
     fn chronological_component_validation() {
         let mut replay = Replay::new(false).unwrap();
         replay.history(&b"git switch feature/login\ncargo test login\ngit switch feature/payment\ncargo test payment\ngit switch feature/search\ncargo test search\n"[..]).unwrap();
-        let scores = replay.report.0[0];
+        let scores = replay.report.scores[0];
         assert_eq!((scores[2].top1, scores[5].top1, scores[5].saved), (0, 1, 5));
     }
 
@@ -478,7 +486,7 @@ mod tests {
             replay.observe("run b".into(), to, "").unwrap();
             replay.observe("edit c".into(), 0, "").unwrap();
             replay.compare("run ", "run c").unwrap();
-            assert_eq!(replay.report.0[0][2].top3, 0);
+            assert_eq!(replay.report.scores[0][2].top3, 0);
         }
     }
 
@@ -486,10 +494,10 @@ mod tests {
     fn synthetic_ties_and_suppression() {
         let mut replay = Replay::new(false).unwrap();
         replay.synthetic().unwrap();
-        assert_eq!(replay.report.2, 1);
-        let ambiguous = replay.report.0[3][2];
+        assert_eq!(replay.report.requests, 1);
+        let ambiguous = replay.report.scores[3][2];
         assert_eq!((ambiguous.shown, ambiguous.top3, ambiguous.saved), (0, 1, 3));
-        let failures = replay.report.0[2][2];
+        let failures = replay.report.scores[2][2];
         assert_eq!((failures.cases, failures.targets, failures.top1, failures.wrong), (3, 2, 1, 0));
     }
 
@@ -516,8 +524,19 @@ mod tests {
         replay.observe("buildctl diagnose".into(), 0, "Missing package: adapter").unwrap();
         replay.score("pkg info ", "pkg info adapter", true).unwrap();
         handle.join().unwrap();
-        let s = replay.report.3;
-        assert_eq!((s.calls, s.top1, s.top3, s.llm_only, s.wrong), (1, 0, 1, 1, 1));
+        assert_eq!(replay.report.explicit.calls, 1);
+        assert_eq!(replay.report.legacy_calls, 0);
+    }
+
+    #[test]
+    fn explicit_reply_deadline_is_exclusive() {
+        let miss = Outcome { shown: true, rank: None };
+        let hit = miss.with_reply(1, "pkg info ", "pkg info adapter", "pkg info adapter".into());
+        for (ms, correct) in [(149, 1), (150, 0)] {
+            let mut s = Score::default();
+            s.model(&[miss; 3], 7, Some((hit, ms)), 150);
+            assert_eq!((s.top1, s.top3, s.llm_only, s.wrong), (0, correct, correct, 1));
+        }
     }
 
     #[test]
@@ -530,10 +549,10 @@ mod tests {
         report.add(groups, 6, [absent; 3], Some((hit, 499)), true, 500);
         report.add(groups, 6, [hit, absent, absent], Some((hit, 500)), true, 500);
         report.add(groups, 6, [hit; 3], Some((hit, 200)), false, 500);
-        let fallback = report.0[0][4];
+        let fallback = report.scores[0][4];
         assert_eq!((fallback.calls, fallback.late, fallback.top1, fallback.llm_only), (2, 1, 2, 1));
-        assert_eq!(report.0[0][3].calls, 3);
-        let model = report.0[0][3];
+        assert_eq!(report.scores[0][3].calls, 3);
+        let model = report.scores[0][3];
         assert_eq!((model.llm_only, model.top1, model.saved), (1, 2, 10));
         let unsafe_line = "git push --force origin main";
         assert!(!absent.with_reply(0, "git push ", unsafe_line, unsafe_line.into()).shown);

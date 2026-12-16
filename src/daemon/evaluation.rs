@@ -209,7 +209,7 @@ fn tie_cancels_pending_lookahead() {
     state.worker = Some(worker);
     let (conn, _peer) = UnixStream::pair().unwrap();
     for fields in [
-        &["hello", "s", "", "", ""][..],
+        &[crate::PROTOCOL, "s", "", "", ""][..],
         &["capture", "s", "1", r#""NAMES\napi\nworker""#],
         &["finish", "s", "1", "/", "0", "docker ps", "0"],
         &["predict", "s", "1", "/", ""],
@@ -234,7 +234,7 @@ fn inference_requires_a_miss_or_explicit_request_and_respects_cancellation() {
     state.worker = Some(worker);
     let (conn, _peer) = UnixStream::pair().unwrap();
     let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
-    send(&["hello", "s", "", "", ""]);
+    send(&[crate::PROTOCOL, "s", "", "", ""]);
     send(&["finish", "s", "1", "/", "0", "echo hello", "0"]);
     send(&["predict", "s", "1", "/", "echo h"]);
     send(&["more", "s", "0"]);
@@ -259,8 +259,8 @@ fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut results = BufReader::new(peer).lines();
     let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
-    send(&["hello", "a", "", "", ""]);
-    send(&["hello", "b", "", "", ""]);
+    send(&[crate::PROTOCOL, "a", "", "", ""]);
+    send(&[crate::PROTOCOL, "b", "", "", ""]);
     for (sid, seq, value, assisted) in [
         ("a", "1", "841", "0"),
         ("b", "1", "842", "0"),
@@ -314,7 +314,7 @@ fn assisted_commands_and_existing_hits_dont_teach_patterns() {
     let mut state = test_state("validation");
     let (conn, _peer) = UnixStream::pair().unwrap();
     let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
-    send(&["hello", "s", "", "", ""]);
+    send(&[crate::PROTOCOL, "s", "", "", ""]);
     for _ in 0..2 {
         send(&["finish", "s", "1", "/", "0", "true start", "0"]);
         send(&["finish", "s", "2", "/", "0", "echo assisted", "1", "echo assisted"]);
@@ -326,6 +326,10 @@ fn assisted_commands_and_existing_hits_dont_teach_patterns() {
     send(&["finish", "s", "6", "/", "0", "cargo list", "0"]);
     send(&["finish", "s", "7", "/", "0", "git switch feature/payment", "0"]);
     send(&["finish", "s", "8", "/", "0", "cargo test payment", "0"]);
+    send(&["capture", "s", "9", r#""NAME\napi\nweb\ndb""#]);
+    send(&["finish", "s", "9", "/", "0", "cargo list", "0"]);
+    send(&["finish", "s", "10", "/", "0", "git switch feature/users", "0"]);
+    send(&["finish", "s", "11", "/", "0", "cargo test users", "0"]);
     let mut choices = vec![];
     state.store.rank(&mut choices, "echo ", "/", Some("true start"), now()).unwrap();
     assert!(choices.is_empty());
@@ -340,7 +344,7 @@ fn refreshed_ties_and_appended_replies_match_explanations() {
     let (conn, peer) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut results = BufReader::new(peer).lines().map(|line| line.unwrap());
-    state.message(&conn, &["hello", "s", "", "", ""]).unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
     state.message(&conn, &["finish", "s", "1", "/", "0", "docker logs old", "0"]).unwrap();
     state.message(&conn, &["finish", "s", "2", "/", "0", "docker ps", "0"]).unwrap();
     state.message(&conn, &["predict", "s", "1", "/", "docker logs "]).unwrap();
@@ -348,7 +352,10 @@ fn refreshed_ties_and_appended_replies_match_explanations() {
     let session = state.sessions.get_mut("s").unwrap();
     session.append_model("docker logs other".into()).unwrap();
     assert!(results.next().unwrap().starts_with("append\t1\t"));
-    assert_eq!(session.explanation.as_ref().unwrap().ranks[1].source, "model");
+    assert_eq!(session.explanation.as_ref().unwrap().ranks[1].source, Source::Model);
+    state.message(&conn, &["capture", "s", "2", r#""NAMES\nold""#]).unwrap();
+    let refresh = results.next().unwrap();
+    assert!(refresh.contains("container") && refresh.contains("docker logs other"), "{refresh}");
     state.message(&conn, &["capture", "s", "2", r#""NAMES\napi\nworker""#]).unwrap();
     let result = results.next().unwrap();
     assert!(result.starts_with("tie\t1\t") && result.contains("docker logs api"));
@@ -361,7 +368,7 @@ fn refreshed_ties_and_appended_replies_match_explanations() {
 fn completed_lookahead_survives_only_compatible_edits() {
     let mut state = test_state("cache");
     let (conn, _peer) = UnixStream::pair().unwrap();
-    state.message(&conn, &["hello", "s", "", "", ""]).unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
     state.message(&conn, &["predict", "s", "1", "/", ""]).unwrap();
     state.sessions.get_mut("s").unwrap().append_model("git status".into()).unwrap();
     let (worker, jobs) = mpsc::channel();
@@ -377,7 +384,7 @@ fn completed_lookahead_survives_only_compatible_edits() {
 fn truncated_tables_cannot_establish_a_unique_match() {
     let mut state = test_state("incomplete");
     let (conn, _peer) = UnixStream::pair().unwrap();
-    state.message(&conn, &["hello", "s", "", "", ""]).unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
     for (seq, value) in [("1", "841"), ("3", "852")] {
         let data = format!("ID NAME\n{value} a\n{}{value} b", "0 other\n".repeat(94));
         state.message(&conn, &["capture", "s", seq, &serde_json::to_string(&data).unwrap()]).unwrap();

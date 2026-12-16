@@ -17,7 +17,10 @@ asset="lmsuggest-linux-$(uname -m)"
 cp "${1:-target/release/lmsuggest}" "$tmp/$asset"
 (cd "$tmp" && sha256sum "$asset" > "$asset.sha256")
 export LMSUGGEST_RELEASE_URL="file://$tmp"
+export LMSUGGEST_HOME="$tmp/state"
+socket=$("${1:-target/release/lmsuggest}" start)
 sh -s < install.sh
+[ ! -S "$socket" ]
 "$CARGO_INSTALL_ROOT/bin/lmsuggest" init zsh > "$tmp/init.zsh"
 cmp src/init.zsh "$tmp/init.zsh"
 

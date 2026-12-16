@@ -119,8 +119,8 @@ main() {
         if [ "${LMSUGGEST_MODEL+x}" != x ]; then
             "$root/bin/lmsuggest" download
         fi
-        "$root/bin/lmsuggest" stop
     fi
+    "$root/bin/lmsuggest" stop
 
     printf '%s\n' 'Add the install directory to PATH, then put this at the top of ~/.zshrc:' \
         'eval "$(lmsuggest init zsh)"' 'Open a new terminal to start using lmsuggest.'

@@ -1,4 +1,4 @@
-use super::{params, Result, Store};
+use super::{params, Result, Source, Store};
 use std::fmt::Write;
 
 // One entry per displayed candidate, kept only until the line is finished.
@@ -11,12 +11,9 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(id: &str, micros: i64) -> Self {
-        // Only stable source identifiers reach the usage table.
-        let source = ["history", "project", "transition", "model", "transfer", "column", "personal"]
-            .into_iter().find(|&key| key == id).unwrap_or("context");
+    pub fn new(source: Source, micros: i64) -> Self {
         Self {
-            source,
+            source: source.id(),
             micros: micros.max(0),
             action: "shown",
             saved: 0,
@@ -38,10 +35,6 @@ impl View {
             self.saved += chars as i64 - 1;
         }
     }
-}
-
-pub fn edited(views: &[View]) -> bool {
-    views.iter().any(|v| v.edited)
 }
 
 impl Store {
@@ -103,14 +96,14 @@ impl Store {
 #[test]
 fn weighted_latency_and_net_keys() {
     let db = Store::open(std::path::Path::new(":memory:")).unwrap();
-    let mut views: Vec<_> = (1..=20).map(|n| View::new("history", n * 1000)).collect();
+    let mut views: Vec<_> = (1..=20).map(|n| View::new(Source::History, n * 1000)).collect();
     views[0].update("cycle", 0);
     views[0].update("full", 8);
     views[0].update("edited", 0);
     views[1].update("partial", 4);
     views[2].update("reject", 0);
     db.record_views(&views).unwrap();
-    db.record_views(&[View::new("model", 300), View::new("model", 300)]).unwrap();
+    db.record_views(&[View::new(Source::Model, 300), View::new(Source::Model, 300)]).unwrap();
     let report = db.stats().unwrap();
     assert!(report.contains("history\t20\t1\t1\t1\t1\t10.0%\t7\t10.500\t19.000"), "{report}");
     assert!(report.contains("model\t2\t0\t0\t0\t0\t0.0%\t0\t0.300\t0.300"));

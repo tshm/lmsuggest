@@ -63,7 +63,7 @@ impl Transfers {
         }
         let line = format!("{prefix} {}", quote(learned?));
         (line.len() > input.len() && line.starts_with(input)).then(|| {
-            Candidate::new(line, "argument reuse · this session · 1 command ago".into(), 100.).sourced("transfer")
+            Candidate::new(line, "argument reuse · this session · 1 command ago".into(), 100.).sourced(crate::store::Source::Transfer)
         })
     }
 }

@@ -8,10 +8,35 @@ use std::path::Path;
 
 pub struct Store(Connection);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Context, History, Project, Transition, Model, Transfer, Column, Personal,
+}
+
+impl Source {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Context => "context",
+            Self::History => "history",
+            Self::Project => "project",
+            Self::Transition => "transition",
+            Self::Model => "model",
+            Self::Transfer => "transfer",
+            Self::Column => "column",
+            Self::Personal => "personal",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        [Self::Context, Self::History, Self::Project, Self::Transition, Self::Model,
+         Self::Transfer, Self::Column, Self::Personal].into_iter().find(|s| s.id() == id)
+    }
+}
+
 // Keep rank evidence separate from command text so it can outlive the request.
 #[derive(Clone, Debug)]
 pub struct Rank {
-    pub source: &'static str,
+    pub source: Source,
     pub reason: String,
     pub score: f64,
     history: Option<History>,
@@ -40,7 +65,7 @@ impl History {
 impl Rank {
     pub fn new(reason: String, score: f64) -> Self {
         Self {
-            source: "context",
+            source: Source::Context,
             reason,
             score,
             history: None,
@@ -50,11 +75,11 @@ impl Rank {
 
     fn history(history: History) -> Self {
         let (source, reason) = if history.transitions >= 2 {
-            ("transition", "project transition")
+            (Source::Transition, "project transition")
         } else if history.local {
-            ("project", "project history")
+            (Source::Project, "project history")
         } else {
-            ("history", "history")
+            (Source::History, "history")
         };
         let score = history
             .points()
