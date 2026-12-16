@@ -185,20 +185,25 @@ fn compare(with_model: bool) {
     println!("fast candidate max {}µs", samples.iter().max().unwrap());
 }
 
-#[test]
-fn tie_cancels_pending_lookahead() {
-    let path = std::env::temp_dir().join(format!("lmsuggest-tie-{}.sock", std::process::id()));
+fn test_state(name: &str) -> State {
+    let path = std::env::temp_dir().join(format!("lmsuggest-{name}-{}.sock", std::process::id()));
     let listener = UnixListener::bind(&path).unwrap();
     fs::remove_file(path).unwrap();
-    let (worker, jobs) = mpsc::channel();
-    let mut state = State {
+    State {
         sessions: HashMap::new(),
         recent: VecDeque::new(),
         transfers: Default::default(),
         store: Store::open(Path::new(":memory:")).unwrap(),
-        worker: Some(worker),
+        worker: None,
         listener,
-    };
+    }
+}
+
+#[test]
+fn tie_cancels_pending_lookahead() {
+    let mut state = test_state("tie");
+    let (worker, jobs) = mpsc::channel();
+    state.worker = Some(worker);
     let (conn, _peer) = UnixStream::pair().unwrap();
     for fields in [
         &["hello", "s", "", "", ""][..],
@@ -216,6 +221,63 @@ fn tie_cancels_pending_lookahead() {
         .unwrap();
     assert!(lookahead.cancel.load(Ordering::Acquire));
     assert!(jobs.try_recv().is_err(), "tie started another inference");
+}
+
+#[test]
+fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
+    let mut state = test_state("columns");
+    let (conn, peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut results = BufReader::new(peer).lines();
+    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    send(&["hello", "a", "", "", ""]);
+    send(&["hello", "b", "", "", ""]);
+    for (sid, seq, value, assisted) in [
+        ("a", "1", "841", "0"),
+        ("b", "1", "842", "0"),
+        ("a", "3", "843", "1"),
+        ("a", "5", "844", "0"),
+    ] {
+        let output = format!(r#""ID NAME\n{value} api""#);
+        send(&["capture", sid, seq, &output]);
+        send(&["finish", sid, seq, "/", "0", "mycli list", "0"]);
+        if seq == "5" {
+            send(&["gap", sid]);
+        }
+        let next = (seq.parse::<u32>().unwrap() + 1).to_string();
+        send(&["finish", sid, &next, "/", "0", &format!("mycli logs {value}"), assisted]);
+    }
+    send(&["capture", "a", "7", r#""ID NAME\n850 before""#]);
+    send(&["finish", "a", "7", "/", "0", "mycli list", "0"]);
+    send(&["predict", "a", "1", "/", "mycli logs "]);
+    let before = results.next().unwrap().unwrap();
+    assert!(before.contains("mycli logs before") && !before.contains("learned column"), "{before}");
+
+    // The second eligible table arrives after both commands have finished.
+    send(&["finish", "a", "8", "/", "0", "mycli list", "0"]);
+    send(&["finish", "a", "9", "/", "0", "mycli logs 852", "0"]);
+    send(&["capture", "a", "8", r#""NAME\tID\nqueue\t852""#]);
+    send(&["finish", "a", "10", "/", "0", "mycli list", "0"]);
+    send(&["predict", "a", "2", "/", "mycli logs "]);
+    send(&["capture", "a", "10", r#""ID NAME\n927 worker\n611 db\ndelete bad\n--force unsafe""#]);
+    let tie = results.next().unwrap().unwrap();
+    assert!(tie.starts_with("tie\t2\t") && tie.contains("mycli logs 927") && tie.contains("mycli logs 611"), "{tie}");
+    assert!(!tie.contains("delete") && !tie.contains("--force") && !tie.contains("worker"));
+    send(&["predict", "a", "3", "/", "mycli logs 6"]);
+    let unique = results.next().unwrap().unwrap();
+    assert!(unique.starts_with("result\t3\t") && unique.contains("mycli logs 611"), "{unique}");
+    send(&["gap", "a"]);
+    send(&["predict", "a", "4", "/", "mycli logs "]);
+    send(&["capture", "a", "11", r#""NAME\nmissing""#]);
+    send(&["finish", "a", "11", "/", "0", "mycli list", "0"]);
+    send(&["predict", "a", "5", "/", "mycli logs "]);
+    send(&["why", "a"]);
+    assert_eq!(results.next().unwrap().unwrap(), "No eligible candidates.");
+    send(&["pause", "a"]);
+    send(&["capture", "a", "12", r#""ID NAME\n980 after""#]);
+    send(&["finish", "a", "12", "/", "0", "mycli list", "0"]);
+    send(&["predict", "a", "6", "/", "mycli logs "]);
+    assert!(results.next().unwrap().unwrap().contains("mycli logs after"));
 }
 
 #[test]

@@ -19,6 +19,7 @@ impl View {
             "project transition" => "transition",
             "local model" => "model",
             "argument reuse" => "transfer",
+            "learned column" => "column",
             _ => "context",
         };
         Self {

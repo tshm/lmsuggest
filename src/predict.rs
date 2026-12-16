@@ -1,3 +1,4 @@
+pub mod columns;
 pub mod transfer;
 
 use crate::{Candidate, Context, Event};
@@ -43,6 +44,13 @@ fn failed_dir(e: &Event) -> Option<String> {
         .then(|| quote(path))
 }
 
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value.len() <= 128
+        && value.chars().all(|c| c.is_alphanumeric() || "_./@:-".contains(c))
+}
+
 // Use the label and the source command to distinguish an ID from e.g. a
 // table heading or an error message. Source and age stay with the event.
 fn entities<'a>(e: &'a Event, words: &[&str]) -> Vec<(&'a str, &'static str)> {
@@ -81,12 +89,7 @@ fn entities<'a>(e: &'a Event, words: &[&str]) -> Vec<(&'a str, &'static str)> {
             let Some(v) = fields.get(names) else { continue };
             v
         };
-        if value.starts_with('-')
-            || value.len() > 128
-            || !value
-                .chars()
-                .all(|c| c.is_alphanumeric() || "_./@:-".contains(c))
-        {
+        if !identifier(value) {
             continue;
         }
         let kind = match words[0] {

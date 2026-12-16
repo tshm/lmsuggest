@@ -79,6 +79,12 @@ After `vim a.py` → `python a.py` and `vim b.py` → `python b.py` succeed in t
 
 The daemon keeps the last 256 eligible pairs in memory. `lmsuggest clear` or stopping the daemon resets them.
 
+### Complete from a table column
+
+If `mycli list` prints `ID NAME` and `841 api`, then you run `mycli logs 841`, repeat this successfully with a different ID in the same shell and project. For a new row `927 worker`, typing `mycli logs ` can now suggest `927`. Columns are matched by name even if reordered. Cycle through multiple matches with `Ctrl+X` then `Ctrl+N`.
+
+This uses the preceding PTY output, with a header and consistent whitespace-separated fields. Ambiguous matches and suggestion-assisted commands do not train the mapping. Missing columns don't fall back to stale values. The producer is never rerun. Mappings are held in memory only and discarded on pause, `clear` or shell exit.
+
 ### Explain the last prediction
 
 Clear the input line with `Ctrl+U` if needed, then run `lmsuggest why` directly in the same Zsh. It distinguishes a tie from no eligible candidates and lists up to three choices in cycling order. History scores show weighted frequency, project match, successful transitions from the previous command, failure penalties and feedback.

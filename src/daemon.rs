@@ -174,6 +174,8 @@ struct Session {
     capture: Option<(String, String)>,
     views: Option<Vec<stats::View>>,
     explanation: Option<Explanation>,
+    columns: predict::columns::Columns,
+    gap: bool,
 }
 impl Session {
     fn invalidate_prediction(&mut self) {
@@ -208,6 +210,7 @@ impl State {
             s.capture = None;
             s.views = None;
             s.explanation = None;
+            s.columns = Default::default();
         }
         self.recent.retain(|e| e.sid != sid);
     }
@@ -228,6 +231,7 @@ impl State {
                     s.capture = None;
                     s.views = None;
                     s.explanation = None;
+                    s.columns = Default::default();
                 }
                 (&*conn).write_all(b"ok\n")?;
             }
@@ -297,13 +301,17 @@ impl State {
                 };
                 let text: String = serde_json::from_str(data)?;
                 let output = clean_output(&text);
-                if let Some(e) = self
-                    .recent
-                    .iter_mut()
-                    .find(|e| e.sid == *sid && e.seq == *seq)
-                {
+                // PTY capture and shell finish travel over different sockets. A
+                // fast consumer may already have finished when its source arrives.
+                let mut events = self.recent.iter_mut().rev().filter(|e| e.sid == *sid);
+                if let Some(e) = events.find(|e| e.seq == *seq) {
                     if !is_ssh(&e.event.command) && !output.is_empty() {
                         e.event.output = output;
+                        if let Some(next) = events.next().filter(|next| {
+                            e.typed && next.typed && e.project == next.project
+                        }) {
+                            s.columns.observe(&e.project, &e.event, &next.event);
+                        }
                         if s.request.is_some() {
                             s.invalidate_prediction();
                             self.predict(sid)?;
@@ -341,10 +349,12 @@ impl State {
                 };
                 let stamp = now();
                 self.store.record(&event, root, previous, stamp, origin)?;
+                s.gap = false;
                 let typed = *assisted == "0";
                 if typed && status == 0 {
                     if let Some(source) = last.filter(|e| e.typed) {
                         self.transfers.observe(root, &source.event.command, line);
+                        s.columns.observe(root, &source.event, &event);
                     }
                 }
                 if let Some(views) = views {
@@ -361,6 +371,9 @@ impl State {
                 self.recent.truncate(256);
             }
             ["gap", sid] | ["finish", sid, ..] => {
+                if let Some(session) = self.sessions.get_mut(*sid) {
+                    session.gap = true;
+                }
                 if let Some(last) = self.recent.iter_mut().find(|e| e.sid == *sid) {
                     last.typed = false;
                 }
@@ -424,7 +437,9 @@ impl State {
             .recent
             .iter()
             .find(|e| e.sid == sid)
-            .filter(|e| e.project == root && e.event.status == 0);
+            .filter(|e| e.project == root);
+        let column = last.and_then(|e| session.columns.candidates(root, &e.event, &r.input));
+        let last = last.filter(|e| e.event.status == 0);
         let previous = last.map(|e| e.event.command.as_str());
         let ctx = Context {
             input: &r.input,
@@ -433,16 +448,22 @@ impl State {
             aliases: &session.aliases,
             commands: &session.commands,
         };
-        let mut choices = predict::candidates(&ctx);
-        if let Some(c) = last.filter(|e| e.typed)
-            .and_then(|e| self.transfers.suggest(root, &e.event.command, &r.input))
-        {
-            choices.push(c);
-        }
-        if let Some(line) = &session.cached {
-            choices.push(llm(line.clone()));
-        }
-        self.store.rank(&mut choices, &r.input, root, previous, now())?;
+        let from_column = column.is_some();
+        let mut choices = if let Some(items) = column {
+            if session.gap { Vec::new() } else { items }
+        } else {
+            let mut items = predict::candidates(&ctx);
+            if let Some(c) = last.filter(|e| e.typed)
+                .and_then(|e| self.transfers.suggest(root, &e.event.command, &r.input))
+            {
+                items.push(c);
+            }
+            if let Some(line) = &session.cached {
+                items.push(llm(line.clone()));
+            }
+            self.store.rank(&mut items, &r.input, root, previous, now())?;
+            items
+        };
         let filtered = select(&mut choices, &r.input);
         let manual = tied(&choices);
         r.has_choices = !choices.is_empty();
@@ -451,7 +472,7 @@ impl State {
             r.send(if manual { "tie" } else { "result" }, &choices)?;
         }
         if let Some(worker) = &self.worker {
-            if !manual
+            if !manual && !from_column
                 && session.running.is_none()
                 && session.cached.is_none()
                 && (!events.is_empty() || !r.input.is_empty())
@@ -476,8 +497,8 @@ impl State {
             why.ranks.clear();
             why.ranks.extend(choices.into_iter().take(3).map(|c| c.rank));
         }
-        if manual {
-            // A lookahead started on the empty line must not pick a winner.
+        if manual || from_column {
+            // Lookahead cannot pick a winner or override the current table.
             session.invalidate_prediction();
         }
         Ok(())
@@ -503,8 +524,11 @@ fn is_ssh(cmd: &str) -> bool {
 fn clean_output(s: &str) -> String {
     static ESC: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07)").unwrap());
-    ESC.replace_all(s, "")
-        .lines()
+    let mut text = ESC.replace_all(s, "");
+    if text.contains('\t') {
+        text = text.replace('\t', " ").into();
+    }
+    text.lines()
         .map(str::trim)
         .filter(|line| !sensitive(line))
         .take(96)

@@ -192,6 +192,20 @@ def check_why(env, root):
             cli(env, 'stop')
 
 
+def check_columns(shell, root):
+    shell.run('mycli list')
+    shell.run('mycli logs 841')
+    shell.run('mycli list')
+    shell.run('mycli logs 852')
+    shell.run('mycli list')
+    shell.type(b'mycli logs ')
+    shell.wait_for(b'927')
+    shell.type(b'\x18\x05')
+    shell.wait_for(b'learned column')
+    shell.run('\x15')
+    assert (root/'list-count').read_text().splitlines() == ['list'] * 3
+
+
 def check_stats(env, root):
     root.mkdir()
     state = root/'state'
@@ -241,18 +255,22 @@ def check_stats(env, root):
         shell.run('echo hidden')
         shell.run('lmsuggest-resume')
         check_ties(shell)
+        check_columns(shell, root)
         shell.close()
         report = cli(env, 'stats').stdout.decode()
         rows = {row[0]: row[1:] for row in (line.split('\t') for line in report.splitlines()[1:])}
         assert rows['history'][:7] == ['6', '2', '1', '2', '1', '50.0%', '9'], report
         assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report
+        assert rows['column'][:4] == ['1', '0', '0', '0'], report
         assert 0 < float(rows['history'][7]) <= float(rows['history'][8]), report
         with sqlite3.connect(state/'history.sqlite3') as db:
             origins = dict(db.execute('select line,origin from history where status is not null'))
             assert origins['echo alpha'] == origins['echo charlie'] == 'accepted', origins
             assert origins['echo bravo2'] == 'edited' and origins['echo further'] == 'typed', origins
             assert 'echo hidden' not in origins and 'echo h secret' not in origins
-            assert 'worker-2' not in '\n'.join(db.iterdump())
+            dump = '\n'.join(db.iterdump())
+            assert 'worker-2' not in dump and 'only-in-output' not in dump
+            assert 'mycli logs 927' not in dump
         cli(env, 'clear')
         assert b'No displays' in cli(env, 'stats').stdout
     finally:
@@ -281,6 +299,16 @@ unsetopt prompt_sp
 PROMPT='AS> '
 [[ -z ${LMSUGGEST_TEST_HIGHLIGHT-} ]] || source "$LMSUGGEST_TEST_HIGHLIGHT"
 function inventory { print -r -- 'NAME'; print -r -- 'worker-8fb9'; }
+typeset -gi list_count=0
+function mycli {
+  [[ $1 == list ]] || return 0
+  print list >> $HOME/list-count
+  case $(( ++list_count )) in
+    1) print -l 'ID NAME' '841 api' ;;
+    2) print -l 'NAME ID' 'queue 852' ;;
+    3) print -l 'ID NAME' '927 only-in-output' ;;
+  esac
+}
 function docker { [[ $1 == ps ]] && print -l NAMES delete api-1 api-1 worker-2; }
 function inspect_line { zle -M "buffer=<$BUFFER> ghost=<$POSTDISPLAY>"; }
 zle -N inspect_line

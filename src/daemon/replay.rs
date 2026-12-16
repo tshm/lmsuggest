@@ -111,6 +111,7 @@ struct Replay {
     recent: Vec<Event>,
     arguments: HashMap<String, HashSet<String>>,
     transfers: predict::transfer::Transfers,
+    columns: predict::columns::Columns,
     stamp: u64,
     model: Option<model::Model>,
     report: Report,
@@ -126,6 +127,7 @@ impl Replay {
             recent: Vec::new(),
             arguments: HashMap::new(),
             transfers: Default::default(),
+            columns: Default::default(),
             stamp: 1,
             model: with_model.then(model::Model::new),
             report: Report::default(),
@@ -155,6 +157,7 @@ impl Replay {
         self.db.record(&event, "", self.previous(), self.stamp, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
             self.transfers.observe("", &last.command, &event.command);
+            self.columns.observe("", last, &event);
         }
         self.recent.truncate(23);
         self.recent.insert(0, event);
@@ -177,11 +180,18 @@ impl Replay {
             None => vec![],
         };
         select(&mut previous, input);
-        let mut fast = predict::candidates(&ctx);
-        if let Some(c) = self.previous().and_then(|cmd| self.transfers.suggest("", cmd, input)) {
-            fast.push(c);
-        }
-        self.db.rank(&mut fast, input, "", self.previous(), self.stamp)?;
+        let column = self.recent.first().and_then(|e| self.columns.candidates("", e, input));
+        let from_column = column.is_some();
+        let mut fast = if let Some(items) = column {
+            items
+        } else {
+            let mut items = predict::candidates(&ctx);
+            if let Some(c) = self.previous().and_then(|cmd| self.transfers.suggest("", cmd, input)) {
+                items.push(c);
+            }
+            self.db.rank(&mut items, input, "", self.previous(), self.stamp)?;
+            items
+        };
         select(&mut fast, input);
         let ambiguous = tied(&fast);
         // A transferred argument is known to the producer but new to the consumer.
@@ -196,7 +206,7 @@ impl Replay {
         ];
         let combined = if let Some(model) = &mut self.model {
             let mut result = baseline[2];
-            if !ambiguous && fast.len() < 3 && (!input.is_empty() || !self.recent.is_empty()) {
+            if !ambiguous && !from_column && fast.len() < 3 && (!input.is_empty() || !self.recent.is_empty()) {
                 let reply = model.generate(prompt(&ctx, &fast), input, &AtomicBool::new(false))?;
                 result = result.with_reply(fast.len(), input, expected, reply);
             }
@@ -253,7 +263,8 @@ impl Replay {
         for (cmd, status, output, input, expected) in [
             ("inventory list", 0, "NAME\nworker-8fb9", "inventory show ", "inventory show worker-8fb9"),
             ("jobsctl list", 0, "ID NAME\n841 api", "jobsctl logs ", "jobsctl logs 841"),
-            ("jobsctl list", 0, "NAME ID\nworker 927", "jobsctl logs ", "jobsctl logs 927"),
+            ("jobsctl list", 0, "NAME ID\nqueue 852", "jobsctl logs ", "jobsctl logs 852"),
+            ("jobsctl list", 0, "ID NAME\n927 worker", "jobsctl logs ", "jobsctl logs 927"),
             ("docker ps", 0, "NAMES\napi-1\nworker-2", "docker logs ", "docker logs worker-2"),
             ("ssh user@staging", 255, "", "ssh-copy-id ", "ssh-copy-id user@staging"),
             ("buildctl check", 1, "Missing package: widget", "pkg info ", "pkg info widget"),
