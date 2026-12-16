@@ -2,6 +2,16 @@
 
 Compare “history search only,” “context without an LLM,” and “context with an LLM” on the same work scenarios. Evaluate improvements over history search separately from the effect of adding an LLM. In particular, report separately on commands whose complete form is absent from history at prediction time.
 
+## Chronological replay
+
+`lmsuggest eval <history-file>` uses an isolated in-memory history. Plain UTF-8 commands are replayed in file order. Extended Zsh records (`: timestamp:duration;command`) are sorted by timestamp, preserving file order on ties. Mixed files must have nondecreasing known times. The duration is not an exit code. Only the prefix is supplied to the predictor; the line is added to history **after** scoring. The prefix ends just before the final shell word, or after the first character for a single word (empty for a single character).
+
+Use a sanitized file. The usual sensitive-line and multiline import filters apply, but the file does not identify paused sessions or custom exclusions. Replay assumes one project and session, successful commands, and no changes in time between undated entries. It does not inspect the current filesystem, aliases or installed commands. `lmsuggest eval --synthetic` separately replays a fixed trace with exit codes, fresh identifiers, changing table columns, tied names and a suppression check. Neither mode executes history lines or prints them.
+
+The three baselines are prefix history (`history`), successful successors of the exact preceding successful command ranked by frequency (`previous`), and history with transition bonuses and recent context (`context`). Add `--llm` to include `context+llm` using the configured local model. It can fill a miss or append an alternative, not resolve a tie or displace a visible result. Replay waits for inference; it does not estimate whether the result would arrive before the next keystroke.
+
+The groups overlap: `unseen-arg` means the last argument has never appeared as an argument, `after-failure` uses the previous exit status, and `ambiguous` means the context method tied for first. `top1` counts correct automatic suggestions; `top3` includes manually reachable choices. Both denominators exclude suppression-only checks. `shown` is automatic displays over all cases, and `wrong` counts incorrect automatic displays, including on suppression checks. `saved_keys` compares estimated savings with remaining characters, charging one key to accept and two per cycle (including revealing a tie). Savings never go below zero because the user could type instead. `llm_only` counts additional top-three matches missed by all three baselines. These are replay matches, not acceptance rates.
+
 ## PoC Measurement Results
 
 Measured on Linux x86_64 with Zsh 5.9.2 in a release build. The evaluation separated 10 fixed examples with expected answers from 3 boundary examples where no suggestion should appear. These results do not estimate real-world accuracy using personal history.

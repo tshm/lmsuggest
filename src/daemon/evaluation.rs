@@ -25,12 +25,6 @@ fn compare(with_model: bool) {
     let mut model_ms = Vec::new();
     let mut eval = |cmd: &str, status: i32, output: &str, input: &str, expected: &str| {
         let db = Store::open(Path::new(":memory:")).unwrap();
-        db.record("echo hello", cwd, cwd, 0, None, None).unwrap();
-        db.record("ssh production", cwd, cwd, 0, None, None).unwrap();
-        for _ in 0..2 {
-            db.record("uv run pytest", cwd, cwd, 0, Some("uv sync"), None)
-                .unwrap();
-        }
         let event = Event {
             command: cmd.into(),
             status,
@@ -39,23 +33,40 @@ fn compare(with_model: bool) {
             same_session: true,
             cwd: cwd.into(),
         };
+        let stamp = now();
+        for (line, previous) in [
+            ("echo hello", None),
+            ("ssh production", None),
+            ("uv run pytest", Some("uv sync")),
+            ("uv run pytest", Some("uv sync")),
+        ] {
+            let seed = Event {
+                command: line.into(),
+                status: 0,
+                output: String::new(),
+                cwd: cwd.into(),
+                age: 0,
+                same_session: true,
+            };
+            db.record(&seed, cwd, previous, stamp, None).unwrap();
+        }
         let ctx = Context {
             input,
-            cwd,
+            cwd: Some(cwd),
             recent: &[event],
             aliases: "",
             commands: "",
         };
         // These scenarios measure automatic suggestions, not manual cycling.
         let mut base = vec![];
-        db.rank(&mut base, input, "", None).unwrap();
+        db.rank(&mut base, input, "", None, stamp).unwrap();
         select(&mut base, input);
         if tied(&base) {
             base.clear();
         }
         let start = Instant::now();
         let mut fast = predict::candidates(&ctx);
-        db.rank(&mut fast, input, cwd, (status == 0).then_some(cmd))
+        db.rank(&mut fast, input, cwd, (status == 0).then_some(cmd), stamp)
             .unwrap();
         select(&mut fast, input);
         let manual = tied(&fast);

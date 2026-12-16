@@ -97,6 +97,16 @@ export LMSUGGEST_LLAMA_SERVER="/absolute/path/to/llama-server"
 eval "$(lmsuggest init zsh)"
 ```
 
+## Compare predictions on a history file
+
+```sh
+lmsuggest eval ./history.zsh
+lmsuggest eval --synthetic
+lmsuggest eval --synthetic --llm
+```
+
+Replay scores each command before learning it. It never executes commands or updates your prediction history or statistics. Use a sanitized Zsh history file: shell-specific exclusions cannot be reconstructed. Use `--synthetic` for examples with output and failures, and add `--llm` to either input to compare the local model. [Replay metrics](docs/poc-evaluation.md#chronological-replay) measure matches, not actual acceptance.
+
 ## Usage statistics (opt-in)
 
 Set `export LMSUGGEST_STATS=1` before `lmsuggest init zsh` in `.zshrc`, open a new shell, then run `lmsuggest stats`. Each source has its own row. Acceptance is full plus partial accepts divided by actual displays. Redraws and revisiting the same choice don't count again. Only Esc counts as rejection.

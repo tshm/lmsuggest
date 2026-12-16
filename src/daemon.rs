@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod evaluation;
+pub mod replay;
 
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -291,10 +292,6 @@ impl State {
                 let status = status.parse()?;
                 let views = s.views.take();
                 let origin = views.as_deref().map(stats::origin);
-                self.store.record(line, cwd, root, status, previous, origin)?;
-                if let Some(views) = views {
-                    self.store.record_views(&views)?;
-                }
                 let event = Event {
                     command: line.to_string(),
                     cwd: cwd.to_string(),
@@ -303,10 +300,15 @@ impl State {
                     age: 0,
                     same_session: true,
                 };
+                let stamp = now();
+                self.store.record(&event, root, previous, stamp, origin)?;
+                if let Some(views) = views {
+                    self.store.record_views(&views)?;
+                }
                 self.recent.push_front(Observed {
                     sid: sid.to_string(),
                     seq: seq.to_string(),
-                    stamp: now(),
+                    stamp,
                     project: root.to_string(),
                     event,
                 });
@@ -374,7 +376,7 @@ impl State {
             .map(|e| e.event.command.as_str());
         let ctx = Context {
             input: &r.input,
-            cwd: &r.cwd,
+            cwd: Some(&r.cwd),
             recent: &events,
             aliases: &session.aliases,
             commands: &session.commands,
@@ -383,7 +385,7 @@ impl State {
         if let Some(line) = &session.cached {
             choices.push(llm(line.clone()));
         }
-        self.store.rank(&mut choices, &r.input, root, previous)?;
+        self.store.rank(&mut choices, &r.input, root, previous, now())?;
         select(&mut choices, &r.input);
         if tied(&choices) {
             r.send("tie", &choices)?;

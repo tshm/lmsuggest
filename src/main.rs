@@ -29,7 +29,7 @@ pub struct Event {
 
 pub struct Context<'a> {
     pub input: &'a str,
-    pub cwd: &'a str,
+    pub cwd: Option<&'a str>,
     pub recent: &'a [Event],
     pub aliases: &'a str,
     pub commands: &'a str,
@@ -164,6 +164,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             private_dir()?;
             model::download()?;
         }
+        Some("eval") => daemon::replay::run(&args[1..])?,
         Some("stats") => {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
@@ -201,7 +202,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | start | stop | clear | stats | download | check-llm");
+            println!("lmsuggest init zsh | start | stop | clear | stats | eval | download | check-llm");
         }
     }
     Ok(0)

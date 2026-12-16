@@ -1,0 +1,349 @@
+use super::*;
+use std::collections::HashSet;
+
+const GROUPS: [&str; 4] = ["all", "unseen-arg", "after-failure", "ambiguous"];
+const MODES: [&str; 4] = ["history", "previous", "context", "context+llm"];
+
+#[derive(Default, Clone, Copy)]
+struct Score {
+    cases: usize,
+    targets: usize,
+    top1: usize,
+    top3: usize,
+    shown: usize,
+    wrong: usize,
+    saved: usize,
+    remaining: usize,
+    llm_only: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Outcome {
+    shown: bool,
+    rank: Option<usize>,
+}
+
+impl Outcome {
+    fn new(items: &[Candidate], expected: &str) -> Self {
+        Self {
+            shown: !items.is_empty() && !tied(items),
+            rank: items.iter().take(3).position(|c| c.line == expected),
+        }
+    }
+
+    // In Zsh a late answer is appended, never re-ranked against visible items.
+    fn with_reply(mut self, count: usize, input: &str, expected: &str, reply: String) -> Self {
+        let candidate = llm(reply);
+        if model_allowed(input, &candidate) {
+            self.shown = true;
+            if self.rank.is_none() && candidate.line == expected {
+                self.rank = Some(count);
+            }
+        }
+        self
+    }
+}
+
+impl Score {
+    fn add(&mut self, outcome: &Outcome, remaining: usize) {
+        self.cases += 1;
+        self.targets += usize::from(remaining > 0);
+        self.remaining += remaining;
+        self.shown += usize::from(outcome.shown);
+        let correct = outcome.shown && outcome.rank == Some(0);
+        self.top1 += usize::from(correct);
+        self.wrong += usize::from(outcome.shown && !correct);
+        if let Some(rank) = outcome.rank {
+            self.top3 += 1;
+            // A hidden tie also costs one cycle to reveal the first item.
+            let cycles = rank + usize::from(!outcome.shown);
+            self.saved += remaining.saturating_sub(1 + 2 * cycles);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Report([[Score; 4]; 4]);
+
+impl Report {
+    fn add(
+        &mut self,
+        groups: [bool; 4],
+        remaining: usize,
+        baseline: [Outcome; 3],
+        combined: Option<Outcome>,
+    ) {
+        for (scores, include) in self.0.iter_mut().zip(groups) {
+            if !include {
+                continue;
+            }
+            for (score, outcome) in scores.iter_mut().zip(&baseline) {
+                score.add(outcome, remaining);
+            }
+            if let Some(outcome) = combined {
+                scores[3].add(&outcome, remaining);
+                if outcome.rank.is_some() && baseline.iter().all(|b| b.rank.is_none()) {
+                    scores[3].llm_only += 1;
+                }
+            }
+        }
+    }
+
+    fn print(&self, with_model: bool) {
+        println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only");
+        for (group, scores) in GROUPS.iter().zip(&self.0) {
+            for (mode, s) in MODES.iter().zip(scores).take(if with_model { 4 } else { 3 }) {
+                println!(
+                    "{group}\t{mode}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}/{}\t{}",
+                    s.cases, s.top1, s.targets, s.top3, s.targets, s.shown, s.cases,
+                    s.wrong, s.saved, s.remaining, s.llm_only
+                );
+            }
+        }
+        if !with_model {
+            println!("LLM not evaluated; add --llm to include the local model.");
+        }
+    }
+}
+
+struct Replay {
+    db: Store,
+    recent: Vec<Event>,
+    arguments: HashSet<String>,
+    stamp: u64,
+    model: Option<model::Model>,
+    report: Report,
+}
+
+impl Replay {
+    fn new(with_model: bool) -> Result<Self> {
+        if with_model && !model::Model::available() {
+            return Err("--llm requires a local GGUF model and llama-server".into());
+        }
+        Ok(Self {
+            db: Store::open(Path::new(":memory:"))?,
+            recent: Vec::new(),
+            arguments: HashSet::new(),
+            stamp: 1,
+            model: with_model.then(model::Model::new),
+            report: Report::default(),
+        })
+    }
+
+    fn previous(&self) -> Option<&str> {
+        self.recent
+            .first()
+            .filter(|e| e.status == 0)
+            .map(|e| e.command.as_str())
+    }
+
+    fn observe(&mut self, command: String, status: i32, output: &str) -> Result<()> {
+        self.arguments.extend(shlex::Shlex::new(&command).skip(1));
+        let event = Event {
+            command,
+            status,
+            output: clean_output(output),
+            cwd: String::new(),
+            age: 0,
+            same_session: true,
+        };
+        self.db.record(&event, "", self.previous(), self.stamp, None)?;
+        self.recent.truncate(23);
+        self.recent.insert(0, event);
+        Ok(())
+    }
+
+    fn compare(&mut self, input: &str, expected: &str) -> Result<()> {
+        let ctx = Context {
+            input,
+            cwd: None,
+            recent: &self.recent,
+            aliases: "",
+            commands: "",
+        };
+        let mut history = vec![];
+        self.db.rank(&mut history, input, "", None, self.stamp)?;
+        select(&mut history, input);
+        let mut previous = match self.previous() {
+            Some(cmd) => self.db.successors(input, cmd)?,
+            None => vec![],
+        };
+        select(&mut previous, input);
+        let mut fast = predict::candidates(&ctx);
+        self.db.rank(&mut fast, input, "", self.previous(), self.stamp)?;
+        select(&mut fast, input);
+        let ambiguous = tied(&fast);
+        let unseen = shlex::Shlex::new(expected)
+            .skip(1)
+            .last()
+            .is_some_and(|arg| !self.arguments.contains(&arg));
+        let failed = self.recent.first().is_some_and(|event| event.status != 0);
+        let baseline = [
+            Outcome::new(&history, expected),
+            Outcome::new(&previous, expected),
+            Outcome::new(&fast, expected),
+        ];
+        let combined = if let Some(model) = &mut self.model {
+            let mut result = baseline[2];
+            if !ambiguous && fast.len() < 3 && (!input.is_empty() || !self.recent.is_empty()) {
+                let reply = model.generate(prompt(&ctx, &fast), input, &AtomicBool::new(false))?;
+                result = result.with_reply(fast.len(), input, expected, reply);
+            }
+            Some(result)
+        } else {
+            None
+        };
+        let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
+        self.report.add(
+            [true, unseen, failed, ambiguous],
+            remaining,
+            baseline,
+            combined,
+        );
+        Ok(())
+    }
+
+    fn history(&mut self, reader: impl BufRead) -> Result<()> {
+        let mut rows = vec![];
+        let mut continued = false;
+        for row in reader.lines() {
+            let mut row = row?;
+            if let Some((stamp, command)) = crate::store::history_entry(&row, &mut continued) {
+                row.drain(..row.len() - command.len());
+                rows.push((stamp, row));
+            }
+        }
+        if rows.is_empty() {
+            return Err("no eligible history entries".into());
+        }
+        // Extended Zsh histories can contain interleaved sessions. Equal times
+        // keep file order. Plain histories only have file order to go on.
+        if rows.iter().all(|(stamp, _)| *stamp > 0) {
+            rows.sort_by_key(|(stamp, _)| *stamp);
+        }
+        for (stamp, command) in rows {
+            if stamp > 0 {
+                let elapsed = (stamp as u64).checked_sub(self.stamp)
+                    .ok_or("cannot order mixed history with decreasing timestamps")?;
+                for event in &mut self.recent {
+                    event.age += elapsed;
+                }
+                self.stamp = stamp as u64;
+            }
+            self.compare(prefix(&command), &command)?;
+            self.observe(command, 0, "")?;
+        }
+        Ok(())
+    }
+
+    fn synthetic(&mut self) -> Result<()> {
+        // Output and exit status belong to the preceding command only. The empty
+        // target is a suppression check, not a command to learn.
+        for (cmd, status, output, input, expected) in [
+            ("inventory list", 0, "NAME\nworker-8fb9", "inventory show ", "inventory show worker-8fb9"),
+            ("jobsctl list", 0, "ID NAME\n841 api", "jobsctl logs ", "jobsctl logs 841"),
+            ("jobsctl list", 0, "NAME ID\nworker 927", "jobsctl logs ", "jobsctl logs 927"),
+            ("docker ps", 0, "NAMES\napi-1\nworker-2", "docker logs ", "docker logs worker-2"),
+            ("ssh user@staging", 255, "", "ssh-copy-id ", "ssh-copy-id user@staging"),
+            ("buildctl check", 1, "Missing package: widget", "pkg info ", "pkg info widget"),
+            ("ssh other@host", 255, "", "", ""),
+        ] {
+            self.observe(cmd.into(), status, output)?;
+            self.compare(input, expected)?;
+            if !expected.is_empty() {
+                self.observe(expected.into(), 0, "")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn prefix(command: &str) -> &str {
+    // Stop before the last shell word, including when it contains quoted spaces.
+    for (i, _) in command.trim_end().rmatch_indices(' ') {
+        let head = &command[..=i];
+        if shlex::split(head.trim_end()).is_some() {
+            return head;
+        }
+    }
+    let first = command.chars().next().unwrap().len_utf8();
+    if first == command.len() {
+        ""
+    } else {
+        &command[..first]
+    }
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm]";
+    let (source, with_model) = match args {
+        [source] => (source, false),
+        [source, flag] if flag == "--llm" => (source, true),
+        [flag, source] if flag == "--llm" => (source, true),
+        _ => return Err(usage.into()),
+    };
+    if source.starts_with('-') && source != "--synthetic" {
+        return Err(usage.into());
+    }
+    let mut replay = Replay::new(with_model)?;
+    if source == "--synthetic" {
+        replay.synthetic()?;
+    } else {
+        if !fs::metadata(source)?.is_file() {
+            return Err("expected a regular history file".into());
+        }
+        replay.history(BufReader::new(File::open(source)?))?;
+    }
+    replay.report.print(with_model);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_and_no_future_matches() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.history(&b": 4:0;echo second\n: 1:0;echo first\n: 2:0;echo second\n: 3:0;echo first\n"[..]).unwrap();
+        let [history, previous, _, _] = replay.report.0[0];
+        assert_eq!((history.cases, history.top3, history.wrong), (4, 2, 3));
+        assert_eq!((previous.shown, previous.top1), (1, 1));
+        assert_eq!(replay.report.0[1][0].cases, 2);
+    }
+
+    #[test]
+    fn skipped_input_and_quoted_arguments() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.history(&b" hidden\nexport KEY=test\ncmd \\\ncontinuation\necho 'a b'\necho 'a b'\n"[..]).unwrap();
+        let history = replay.report.0[0][0];
+        assert_eq!((history.cases, history.top1, history.saved), (2, 1, 4));
+        assert_eq!(prefix("echo 日本語"), "echo ");
+        assert_eq!(prefix("日本語"), "日");
+    }
+
+    #[test]
+    fn synthetic_ties_and_suppression() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.synthetic().unwrap();
+        let ambiguous = replay.report.0[3][2];
+        assert_eq!((ambiguous.shown, ambiguous.top3, ambiguous.saved), (0, 1, 3));
+        let failures = replay.report.0[2][2];
+        assert_eq!((failures.cases, failures.targets, failures.top1, failures.wrong), (3, 2, 1, 0));
+    }
+
+    #[test]
+    fn only_safe_additional_hits_count() {
+        let mut report = Report::default();
+        let expected = "pkg info widget";
+        let absent = Outcome::new(&[], expected);
+        let hit = absent.with_reply(0, "pkg info ", expected, expected.into());
+        let groups = [true, true, true, false];
+        report.add(groups, 6, [absent; 3], Some(hit));
+        report.add(groups, 6, [hit, absent, absent], Some(hit));
+        let model = report.0[0][3];
+        assert_eq!((model.llm_only, model.top1, model.saved), (1, 2, 10));
+        let unsafe_line = "git push --force origin main";
+        assert!(!absent.with_reply(0, "git push ", unsafe_line, unsafe_line.into()).shown);
+    }
+}

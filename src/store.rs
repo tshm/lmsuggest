@@ -1,12 +1,27 @@
 pub mod stats;
 
-use crate::{sensitive, Candidate};
+use crate::{sensitive, Candidate, Event};
 use rusqlite::{params, Connection, Result};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 pub struct Store(Connection);
+
+// Both imports and replay skip the entire continued command, not just its first line.
+pub fn history_entry<'a>(row: &'a str, continued: &mut bool) -> Option<(i64, &'a str)> {
+    let skip = *continued;
+    *continued = row.ends_with('\\');
+    if skip || *continued {
+        return None;
+    }
+    let (stamp, line) = row
+        .strip_prefix(": ")
+        .and_then(|v| v.split_once(';'))
+        .and_then(|(meta, line)| Some((meta.split_once(':')?.0.parse().ok()?, line)))
+        .unwrap_or((0, row));
+    (!sensitive(line)).then_some((stamp, line))
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -53,19 +68,7 @@ impl Store {
                         .lines()
                         .map_while(std::result::Result::ok)
                     {
-                        let skip = continued;
-                        continued = row.ends_with('\\');
-                        if skip || continued {
-                            continue;
-                        }
-                        let (stamp, line) = row
-                            .strip_prefix(": ")
-                            .and_then(|v| v.split_once(';'))
-                            .and_then(|(meta, line)| {
-                                Some((meta.split_once(':')?.0.parse::<i64>().ok()?, line))
-                            })
-                            .unwrap_or((0, row.as_str()));
-                        if !sensitive(line) {
+                        if let Some((stamp, line)) = history_entry(&row, &mut continued) {
                             insert.execute(params![line, stamp])?;
                         }
                     }
@@ -80,17 +83,16 @@ impl Store {
 
     pub fn record(
         &self,
-        line: &str,
-        cwd: &str,
+        event: &Event,
         project: &str,
-        status: i32,
         previous: Option<&str>,
+        stamp: u64,
         origin: Option<&str>,
     ) -> Result<()> {
         self.0.execute(
             "INSERT INTO history(line,project,cwd,status,stamp,previous,origin)
-             VALUES(?,?,?,?,unixepoch(),?,?)",
-            params![line, project, cwd, status, previous, origin],
+             VALUES(?,?,?,?,?,?,?)",
+            params![event.command, project, event.cwd, event.status, stamp, previous, origin],
         )?;
         Ok(())
     }
@@ -106,12 +108,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn successors(&self, input: &str, previous: &str) -> Result<Vec<Candidate>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT line, count(*) FROM history WHERE previous=?1 AND status=0
+             AND line>?2 AND line<?3 GROUP BY line ORDER BY line",
+        )?;
+        let rows = q.query_map(params![previous, input, format!("{input}\u{10ffff}")], |r| {
+            Ok(Candidate {
+                line: r.get(0)?,
+                reason: "previous command".into(),
+                score: r.get(1)?,
+            })
+        })?;
+        rows.collect()
+    }
+
     pub fn rank(
         &self,
         out: &mut Vec<Candidate>,
         input: &str,
         project: &str,
         previous: Option<&str>,
+        now: u64,
     ) -> Result<()> {
         if !input.is_empty() || previous.is_some() {
             let mut q = self.0.prepare_cached(if input.is_empty() {
@@ -125,7 +143,6 @@ impl Store {
                 q.query(params![input, format!("{input}\u{10ffff}")])?
             };
             let mut stats = std::collections::BTreeMap::<String, (f64, usize, bool, bool)>::new();
-            let now = crate::now();
             while let Some(r) = rows.next()? {
                 let line: String = r.get(0)?;
                 let local = r.get::<_, Option<String>>(1)?.as_deref() == Some(project);

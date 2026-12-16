@@ -91,6 +91,18 @@ export LMSUGGEST_LLAMA_SERVER="/absolute/path/to/llama-server"
 eval "$(lmsuggest init zsh)"
 ```
 
+## 履歴で予測を比較する
+
+```sh
+lmsuggest eval ./history.zsh
+lmsuggest eval --synthetic
+lmsuggest eval --synthetic --llm
+```
+
+明示的に指定した Zsh 履歴を時系列で再生し、各行を予測した後にだけメモリ内の履歴に加えます。コマンドは実行せず、普段の履歴 DB や統計は変更しません。シェル側の除外設定は再現できないため、機密情報を除いたファイルを使ってください。`--synthetic` は終了ステータスや一覧出力を含む合成例です。ローカルモデルを比較に含めるには、どちらの入力でも `--llm` を付けます。
+
+`top1` は自動表示の一致、`top3` は手動切替を含む上位3件の一致、`shown` は自動表示率、`wrong` は誤表示数です。`saved_keys` は切替・採用コストを引いた推定削減打鍵数、`llm_only` は他の3方式で正解できなかった追加正解数です。[再生条件と集計方法](docs/poc-evaluation.md#chronological-replay)を参照してください。実際の採用率は `stats` で確認できます。
+
 ## 実利用統計（オプトイン）
 
 `.zshrc` の `lmsuggest init zsh` より前に `export LMSUGGEST_STATS=1` を設定し、新しいシェルで `lmsuggest stats` を実行します。出典別の採用率は、全体採用と部分採用の合計を実際の表示回数で割った値です。再描画や同じ候補への巡回は重複計上せず、Esc だけを却下とします。

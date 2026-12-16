@@ -24,6 +24,6 @@ Two earlier studies suggest experiments, not accuracy targets. [Kayanuma and Hag
 
 ## Evaluation gap
 
-The [PoC evaluation](poc-evaluation.md) reports 10/10 correct with and without the model, including eight lines absent from initial history. The [harness](../src/daemon/evaluation.rs) asserts the fast answer before evaluating the model, so those cases cannot show it rescuing a fast miss. Keep them as regression checks. Add a separate chronological comparison with fresh IDs, reordered columns, multiple rows, unrelated intervening commands, stale results and cases where no suggestion is correct. Use synthetic traces rather than recording personal terminal output.
+The [PoC evaluation](poc-evaluation.md) reports 10/10 correct with and without the model, including eight lines absent from initial history. The [regression checks](../src/daemon/evaluation.rs) require a correct fast answer. Use [chronological replay](poc-evaluation.md#chronological-replay) instead to measure whether the model rescues fast misses. Use synthetic traces rather than recording personal terminal output.
 
 Report exact argument matches for unseen IDs, wrong automatic suggestions, coverage, and net keys saved including cycling. Separate automatic results from manually revealed candidates. Measure actual acceptance only through opt-in interaction, not replay.

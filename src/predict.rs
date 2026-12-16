@@ -113,14 +113,16 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
             });
         }
     };
-    let cwd = Path::new(ctx.cwd);
+    // A replay has no filesystem snapshot. Never substitute today's working tree.
+    let cwd = ctx.cwd.map(Path::new);
     let words: Vec<_> = input.split_whitespace().collect();
     let cmd = words.first().copied().unwrap_or("");
     if input.is_empty() {
+        let Some(cwd) = cwd else { return out };
         if let Some(e) = ctx
             .recent
             .first()
-            .filter(|e| e.same_session && e.cwd == ctx.cwd && e.status == 0)
+            .filter(|e| e.same_session && Some(e.cwd.as_str()) == ctx.cwd && e.status == 0)
         {
             if let Some(parts) = shlex::split(&e.command) {
                 let name = match parts.as_slice() {
@@ -157,12 +159,13 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
         }
     }
     if cmd == "cd" && input.starts_with("cd ") {
+        let Some(cwd) = cwd else { return out };
         let prefix = &input[3..];
         let base = prefix
             .rsplit_once('/')
             .map_or("", |(p, _)| &prefix[..p.len() + 1]);
         let listing = ctx.recent.iter().find(|e| {
-            e.cwd == ctx.cwd
+            Some(e.cwd.as_str()) == ctx.cwd
                 && e.same_session
                 && e.status == 0
                 && e.command.split_whitespace().next() == Some("ls")
@@ -237,7 +240,7 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
                     );
                 }
             }
-            "chmod" if e.same_session && e.cwd == ctx.cwd => {
+            "chmod" if e.same_session && Some(e.cwd.as_str()) == ctx.cwd => {
                 if let Some(dir) = failed_dir(e) {
                     let mode = if input.starts_with("chmod +") {
                         "+x"
@@ -265,7 +268,7 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
     if matches!(words.as_slice(), ["git", "switch" | "checkout", ..])
         && input.matches(' ').count() == 2
     {
-        if let Some(root) = cwd.ancestors().find(|p| p.join(".git").exists()) {
+        if let Some(root) = cwd.and_then(|dir| dir.ancestors().find(|p| p.join(".git").exists())) {
             if let Ok(branches) = root.join(".git/refs/heads").read_dir() {
                 for branch in branches.flatten().take(256).filter(|b| b.path().is_file()) {
                     if let Some(name) = branch.file_name().to_str() {
