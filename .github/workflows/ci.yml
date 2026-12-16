@@ -51,7 +51,7 @@ jobs:
             result=$(lmsuggest check-llm)
             echo "- $run: $result" | tee -a "$GITHUB_STEP_SUMMARY"
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: binary-${{ runner.arch }}
@@ -65,7 +65,7 @@ jobs:
       contents: write
     concurrency: publish-main
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: binary-*
           merge-multiple: true
