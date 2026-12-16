@@ -105,7 +105,7 @@ _as_after() {
   unset LMSUGGEST_SESSION
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
-    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED
+    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED "$_AS_ORIGINAL"
   fi
   _AS_CMD=''
   return 0
@@ -149,7 +149,7 @@ _as_refresh() {
   _as_show
 }
 _as_init() {
-  _AS_ASSISTED=0
+  _AS_ASSISTED=0 _AS_ORIGINAL=''
   [[ -n $_AS_FD ]] || _as_connect || return 0
   if (( _AS_TRACK && !_AS_PAUSED )); then
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
@@ -194,7 +194,11 @@ _as_accept() {
   _AS_ASSISTED=1
   (( _AS_TRACK )) && _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
-  _as_send feedback $_AS_SESSION accept "$BUFFER"
+  _AS_ORIGINAL=''
+  if [[ $_AS_INFO[_AS_POS] != 'personal pattern · '* ]] && _as_allowed "$BUFFER"; then
+    _AS_ORIGINAL=$BUFFER
+    _as_send feedback $_AS_SESSION accept "$BUFFER"
+  fi
   _as_clear
 }
 _as_word() {
@@ -205,6 +209,7 @@ _as_word() {
   [[ $rest != "$word" ]] || { _as_accept; return; }
   word=${POSTDISPLAY%"$rest"}$word
   _AS_ASSISTED=1
+  _AS_ORIGINAL=''
   (( _AS_TRACK )) && _as_taken "$BUFFER$word" partial
   BUFFER+=$word
   CURSOR=${#BUFFER}

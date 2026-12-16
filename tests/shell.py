@@ -138,6 +138,35 @@ def check_transfer(shell):
     shell.run('\x15')
 
 
+def check_patterns(env, root):
+    root.mkdir()
+    env = dict(env, HOME=str(root), LMSUGGEST_HOME=str(root/'state'), LMSUGGEST_STATS='1')
+    try:
+        shell = Shell(env, root)
+        shell.run('true log')
+        for state in (b'pending', b'active'):
+            shell.type(b'true l')
+            shell.wait_for(b'og')
+            shell.type(b'\x1b[C --oneline\r')
+            shell.wait_for(b'AS> ')
+            report = shell.run('lmsuggest patterns')
+            assert state in report and b'true log -> true log --oneline' in report, report
+        shell.type(b'true l')
+        shell.wait_for(b'og --oneline')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'personal pattern')
+        shell.type(b'\x1b[C\r')
+        shell.wait_for(b'AS> ')
+        shell.run('lmsuggest forget-patterns')
+        assert b'true log ->' not in shell.run('lmsuggest patterns')
+        shell.close()
+        report = cli(env, 'stats').stdout
+        assert b'personal\t1\t1\t0\t0\t0\t100.0%' in report, report
+        print(report.decode())
+    finally:
+        cli(env, 'stop')
+
+
 def check_why(env, root):
     root.mkdir()
     state = root/'state'
@@ -372,6 +401,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert ('echo excluded-history-line', 0) not in captured, captured
         assert b'No displays' in cli(env, 'stats').stdout
         check_stats(env, root/'metrics')
+        check_patterns(env, root/'patterns')
         check_why(env, root/'explanations')
         cli(env, 'stop')
         plain = dict(env, LMSUGGEST_NO_PTY='1')

@@ -187,6 +187,15 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             conn.shutdown(std::net::Shutdown::Write)?;
             io::copy(&mut conn, &mut io::stdout())?;
         }
+        Some(cmd @ ("patterns" | "forget-patterns")) => {
+            let cwd = env::current_dir()?;
+            let cwd = cwd.to_str().filter(|s| !s.chars().any(char::is_control)).ok_or("invalid directory")?;
+            let mut conn = UnixStream::connect(socket())?;
+            conn.set_read_timeout(Some(Duration::from_secs(3)))?;
+            writeln!(conn, "{cmd}\t{cwd}")?;
+            conn.shutdown(std::net::Shutdown::Write)?;
+            io::copy(&mut conn, &mut io::stdout())?;
+        }
         Some("stats") => {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
@@ -224,7 +233,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | start | stop | clear | why | stats | eval | download | check-llm");
+            println!("lmsuggest init zsh | start | stop | clear | why | patterns | forget-patterns | stats | eval | download | check-llm");
         }
     }
     Ok(0)

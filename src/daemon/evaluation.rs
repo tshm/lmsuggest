@@ -193,6 +193,7 @@ fn test_state(name: &str) -> State {
         sessions: HashMap::new(),
         recent: VecDeque::new(),
         transfers: Default::default(),
+        patterns: Patterns::default(),
         store: Store::open(Path::new(":memory:")).unwrap(),
         worker: None,
         listener,

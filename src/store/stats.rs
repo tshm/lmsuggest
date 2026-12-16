@@ -20,6 +20,7 @@ impl View {
             "local model" => "model",
             "argument reuse" => "transfer",
             "learned column" => "column",
+            "personal pattern" => "personal",
             _ => "context",
         };
         Self {
@@ -95,14 +96,15 @@ impl Store {
         let mut out = String::new();
         while let Some(row) = rows.next()? {
             if out.is_empty() {
-                out.push_str("source\tshown\tfull\tpartial\trejected\tedited\tacceptance\tsaved\tmedian_ms\tp95_ms\n");
+                out.push_str("source\tshown\tfull\tpartial\trejected\tedited\tacceptance\tsaved\tmedian_ms\tp95_ms\tedit_rate\n");
             }
             let source: String = row.get(0)?;
             let shown: i64 = row.get(1)?;
             let full: i64 = row.get(2)?;
             let partial: i64 = row.get(3)?;
             let rate = 100. * (full + partial) as f64 / shown as f64;
-            writeln!(out, "{source}\t{shown}\t{full}\t{partial}\t{}\t{}\t{rate:.1}%\t{}\t{:.3}\t{:.3}",
+            let edit_rate = 100. * row.get::<_, i64>(5)? as f64 / (full + partial).max(1) as f64;
+            writeln!(out, "{source}\t{shown}\t{full}\t{partial}\t{}\t{}\t{rate:.1}%\t{}\t{:.3}\t{:.3}\t{edit_rate:.1}%",
                 row.get::<_, i64>(4)?, row.get::<_, i64>(5)?, row.get::<_, i64>(6)?,
                 row.get::<_, f64>(7)?, row.get::<_, f64>(8)?).unwrap();
         }

@@ -2,7 +2,7 @@ use super::*;
 use std::collections::HashSet;
 
 const GROUPS: [&str; 4] = ["all", "unseen-arg", "after-failure", "ambiguous"];
-const MODES: [&str; 5] = ["history", "previous", "context", "context+llm", "fallback"];
+const MODES: [&str; 6] = ["history", "previous", "context", "context+llm", "fallback", "personal"];
 
 #[derive(Default, Clone, Copy)]
 struct Score {
@@ -66,7 +66,7 @@ impl Score {
 }
 
 #[derive(Default)]
-struct Report([[Score; 5]; 4], [usize; 2]);
+struct Report([[Score; 6]; 4], [usize; 2]);
 
 impl Report {
     fn add(
@@ -107,7 +107,8 @@ impl Report {
     fn print(&self, with_model: bool, budget: u64) {
         println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only\tcalls\tlate\tmean_ms");
         for (group, scores) in GROUPS.iter().zip(&self.0) {
-            for (mode, s) in MODES.iter().zip(scores).take(if with_model { 5 } else { 3 }) {
+            for (mode, s) in MODES.iter().zip(scores) {
+                if !with_model && matches!(*mode, "context+llm" | "fallback") { continue; }
                 println!(
                     "{group}\t{mode}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}/{}\t{}\t{}\t{}\t{}",
                     s.cases, s.top1, s.targets, s.top3, s.targets, s.shown, s.cases,
@@ -129,6 +130,7 @@ struct Replay {
     arguments: HashMap<String, HashSet<String>>,
     transfers: predict::transfer::Transfers,
     columns: predict::columns::Columns,
+    patterns: Patterns,
     stamp: u64,
     model: Option<model::Model>,
     budget: u64,
@@ -146,6 +148,7 @@ impl Replay {
             arguments: HashMap::new(),
             transfers: Default::default(),
             columns: Default::default(),
+            patterns: Patterns::default(),
             stamp: 1,
             model: with_model.then(model::Model::new),
             budget: 500,
@@ -173,6 +176,13 @@ impl Replay {
             age: 0,
             same_session: true,
         };
+        if status == 0 {
+            let previous = self.recent.first().filter(|e| e.status == 0).map(|e| e.command.as_str());
+            self.patterns.observe("", previous, None, &event.command, self.stamp, |input| {
+                let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
+                baseline_hit(&self.db, &self.transfers, &self.columns, &ctx, "", self.stamp, &event.command)
+            })?;
+        }
         self.db.record(&event, "", self.previous(), self.stamp, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
             self.transfers.observe("", &last.command, &event.command);
@@ -240,8 +250,18 @@ impl Replay {
             None
         };
         let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
+        let groups = [true, unseen, failed, ambiguous];
+        if !from_column {
+            let count = fast.len();
+            self.patterns.suggest("", self.previous(), input, self.stamp, &mut fast);
+            if fast.len() > count { select(&mut fast, input); }
+        }
+        let personal = Outcome::new(&fast, expected);
+        for (scores, include) in self.report.0.iter_mut().zip(groups) {
+            if include { scores[5].add(&personal, remaining); }
+        }
         self.report.add(
-            [true, unseen, failed, ambiguous],
+            groups,
             remaining,
             baseline,
             combined,
@@ -296,6 +316,9 @@ impl Replay {
             ("ssh user@staging", 255, "", "ssh-copy-id ", "ssh-copy-id user@staging"),
             ("buildctl check", 1, "Missing package: widget", "pkg info ", "pkg info widget"),
             ("ssh other@host", 255, "", "", ""),
+            ("git switch feature/login", 0, "", "cargo test ", "cargo test login"),
+            ("git switch feature/payment", 0, "", "cargo test ", "cargo test payment"),
+            ("git switch feature/search", 0, "", "cargo test ", "cargo test search"),
         ] {
             self.observe(cmd.into(), status, output)?;
             self.compare(input, expected)?;
@@ -390,6 +413,14 @@ mod tests {
         assert_eq!((history.top3, previous.top3, context.top1), (0, 0, 1));
         assert_eq!(context.saved, 3);
         assert_eq!(replay.report.0[1][2].top1, 1);
+    }
+
+    #[test]
+    fn chronological_component_validation() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.history(&b"git switch feature/login\ncargo test login\ngit switch feature/payment\ncargo test payment\ngit switch feature/search\ncargo test search\n"[..]).unwrap();
+        let scores = replay.report.0[0];
+        assert_eq!((scores[2].top1, scores[5].top1, scores[5].saved), (0, 1, 5));
     }
 
     #[test]

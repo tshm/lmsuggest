@@ -85,6 +85,12 @@ If `mycli list` prints `ID NAME` and `841 api`, then you run `mycli logs 841`, r
 
 This uses the preceding PTY output, with a header and consistent whitespace-separated fields. Ambiguous matches and suggestion-assisted commands do not train the mapping. Missing columns don't fall back to stale values. The producer is never rerun. Mappings are held in memory only and discarded on pause, `clear` or shell exit.
 
+### Personal patterns
+
+After manually running `git switch feature/login` → `cargo test login` and repeating with `payment`, switching to `feature/search` can suggest `cargo test search`. The second distinct success must beat the previous predictor. A repeated correction to a fully accepted suggestion (adding a long flag such as `git log` → `git log --oneline`, or changing the tool with identical arguments) can also promote the corrected command. Merely displaying or accepting a personal suggestion never confirms a pattern.
+
+Run `lmsuggest patterns` to inspect pending and active patterns in this project, or `lmsuggest forget-patterns` to remove them without deleting history. These rules live only in daemon memory, lose weight with age and expire after 30 days without confirmation. `lmsuggest clear` also removes them. Compare `context` with `personal` in `eval`; plain history cannot reconstruct edits. With statistics enabled, `personal` in `stats` reports real displays and `edit_rate` is edits per acceptance.
+
 ### Explain the last prediction
 
 Clear the input line with `Ctrl+U` if needed, then run `lmsuggest why` directly in the same Zsh. It distinguishes a tie from no eligible candidates and lists up to three choices in cycling order. History scores show weighted frequency, project match, successful transitions from the previous command, failure penalties and feedback.

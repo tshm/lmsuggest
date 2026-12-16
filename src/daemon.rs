@@ -16,6 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod evaluation;
+mod patterns;
+use patterns::Patterns;
 pub mod replay;
 
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
@@ -196,6 +198,7 @@ struct State {
     sessions: HashMap<String, Session>,
     recent: VecDeque<Observed>,
     transfers: predict::transfer::Transfers,
+    patterns: Patterns,
     store: Store,
     worker: Option<mpsc::Sender<Work>>,
     listener: UnixListener,
@@ -220,10 +223,19 @@ impl State {
                     b"LLM disabled: check llama-server and the GGUF model, then restart lmsuggest\n",
                 )?,
             },
+            ["patterns", cwd] => {
+                self.patterns.list(project(cwd), now(), conn)?;
+                conn.shutdown(std::net::Shutdown::Write)?;
+            }
+            ["forget-patterns", cwd] => {
+                self.patterns.forget(project(cwd));
+                (&*conn).write_all(b"ok\n")?;
+            }
             ["clear"] => {
                 self.store.clear()?;
                 self.recent.clear();
                 self.transfers = Default::default();
+                self.patterns = Patterns::default();
                 for s in self.sessions.values_mut() {
                     s.cancel();
                     s.capture = None;
@@ -319,7 +331,7 @@ impl State {
                     s.capture = Some((seq.to_string(), output));
                 }
             }
-            ["finish", sid, seq, cwd, status, line, assisted] if !sensitive(line) => {
+            ["finish", sid, seq, cwd, status, line, assisted, edit @ ..] if !sensitive(line) => {
                 let Some(s) = self.sessions.get_mut(*sid) else {
                     return Ok(());
                 };
@@ -336,6 +348,8 @@ impl State {
                 let previous = last.map(|e| e.event.command.as_str());
                 let status = status.parse()?;
                 let views = s.views.take();
+                let typed = *assisted == "0";
+                let original = edit.first().copied().filter(|old| !typed && old != line && !sensitive(old));
                 let origin = views.as_deref().map(stats::origin);
                 let event = Event {
                     command: line.to_string(),
@@ -346,9 +360,18 @@ impl State {
                     same_session: true,
                 };
                 let stamp = now();
+                if status == 0 && (typed || original.is_some()) {
+                    let source = last.filter(|e| e.typed && !s.gap);
+                    self.patterns.observe(root, source.map(|e| e.event.command.as_str()), original, line, stamp, |input| {
+                        let context = Context {
+                            input, cwd: Some(cwd), recent: source.map_or(&[], |e| std::slice::from_ref(&e.event)),
+                            aliases: &s.aliases, commands: &s.commands,
+                        };
+                        baseline_hit(&self.store, &self.transfers, &s.columns, &context, root, stamp, line)
+                    })?;
+                }
                 self.store.record(&event, root, previous, stamp, origin)?;
                 s.gap = false;
-                let typed = *assisted == "0";
                 if typed && status == 0 {
                     if let Some(source) = last.filter(|e| e.typed) {
                         self.transfers.observe(root, &source.event.command, line);
@@ -453,6 +476,7 @@ impl State {
             {
                 items.push(c);
             }
+            self.patterns.suggest(root, last.filter(|e| e.typed).map(|e| e.event.command.as_str()), &r.input, now(), &mut items);
             self.store.rank(&mut items, &r.input, root, previous, now())?;
             items
         };
@@ -493,6 +517,23 @@ impl State {
         Ok(())
     }
 }
+fn baseline_hit(db: &Store, transfers: &predict::transfer::Transfers, columns: &predict::columns::Columns,
+                ctx: &Context<'_>, root: &str, stamp: u64, expected: &str) -> Result<bool> {
+    let source = &ctx.recent[0];
+    let mut items = if let Some(items) = columns.candidates(root, source, ctx.input) {
+        items
+    } else {
+        let mut items = predict::candidates(ctx);
+        if let Some(c) = transfers.suggest(root, &source.command, ctx.input) {
+            items.push(c);
+        }
+        db.rank(&mut items, ctx.input, root, Some(&source.command), stamp)?;
+        items
+    };
+    select(&mut items, ctx.input);
+    Ok(!tied(&items) && items.first().is_some_and(|c| c.line == expected))
+}
+
 fn debounce(input: &str) -> u64 {
     if input.is_empty() { 0 } else { 150 }
 }
@@ -674,6 +715,7 @@ pub fn serve() -> Result<()> {
         sessions: HashMap::new(),
         recent: VecDeque::new(),
         transfers: Default::default(),
+        patterns: Patterns::default(),
         store,
         worker: enabled.then_some(tx),
         listener: listener.try_clone()?,
