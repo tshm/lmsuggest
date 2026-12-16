@@ -124,12 +124,28 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v4";
+const PROTOCOL: &str = "hello-v5";
+
+fn lock_until_ready(file: &File) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::Error(err)) => return Err(err),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "daemon lock timeout"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
 
 fn start() -> io::Result<()> {
     private_dir()?;
     let lock = File::create(home().join("startup.lock"))?;
-    lock.lock()?;
+    lock_until_ready(&lock)?;
     if let Ok(mut conn) = UnixStream::connect(socket()) {
         conn.set_read_timeout(Some(Duration::from_secs(1)))?;
         writeln!(conn, "protocol")?;
@@ -148,7 +164,7 @@ fn start() -> io::Result<()> {
         if reply != "ok\n" {
             return Err(io::Error::other("cannot stop incompatible daemon"));
         }
-        File::open(home().join("daemon.lock"))?.lock()?;
+        lock_until_ready(&File::open(home().join("daemon.lock"))?)?;
     }
     let mut child = Command::new(env::current_exe()?)
         .arg("daemon")
@@ -174,7 +190,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("init") if args.get(1).map(String::as_str) == Some("zsh") => {
-            print!("{}", include_str!("init.zsh"))
+            let (before, after) = include_str!("init.zsh").split_once("@PROTOCOL@").unwrap();
+            print!("{before}{PROTOCOL}{after}")
         }
         Some("wrap") => {
             return Ok(pty::run().unwrap_or_else(|err| {
@@ -239,13 +256,14 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             print!("{response}");
         }
         Some(cmd @ ("clear" | "stop")) => {
-            if cmd == "stop" && !socket().exists() {
-                return Ok(0);
-            }
             if cmd == "clear" {
                 start()?;
             }
-            let mut conn = UnixStream::connect(socket())?;
+            let mut conn = match UnixStream::connect(socket()) {
+                Err(err) if cmd == "stop" && matches!(err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(0),
+                result => result?,
+            };
             conn.set_read_timeout(Some(Duration::from_secs(3)))?;
             writeln!(conn, "{cmd}")?;
             let mut response = String::new();

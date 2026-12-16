@@ -15,7 +15,8 @@ fi
 typeset -g _AS_SOCKET _AS_FD _AS_SESSION="$$-$RANDOM-$RANDOM" _AS_CMD='' _AS_CWD='' _AS_PREFIX='' _AS_READ=''
 typeset -gi _AS_ID=0 _AS_SEQ=0 _AS_PAUSED=0 _AS_WINDOW=0 _AS_POS=0 _AS_DIRTY=1
 typeset -ga _AS_LINES _AS_INFO _AS_SOURCE _AS_VIEWS
-typeset -gi _AS_TRACK=0 _AS_COUNT=0 _AS_ABANDON=0 _AS_ASSISTED=0
+typeset -gi _AS_TRACK=0 _AS_COUNT=0 _AS_ABANDON=0
+typeset -g _AS_ORIGIN=typed
 typeset -g _AS_STARTED='' _AS_ACCEPTED='' _AS_ACCEPT_ID='' _AS_KIND=''
 if [[ ${LMSUGGEST_STATS-0} == 1 ]] && zmodload zsh/datetime; then _AS_TRACK=1; fi
 _AS_SOCKET=$(command lmsuggest start 2>/dev/null) || return 0
@@ -41,7 +42,7 @@ _as_connect() {
   [[ -z ${HISTORY_IGNORE-}${LMSUGGEST_PRIVATE_COMMANDS-} && $h != *[[:cntrl:]]* ]] || h=''
   a=${(j: :)${(k)aliases}}
   c=${(j: :)${(k)commands}}
-  _as_send hello-v4 $_AS_SESSION "$h" "${${a[1,4096]}//[[:cntrl:]]/ }" "${${c[1,32768]}//[[:cntrl:]]/ }"
+  _as_send @PROTOCOL@ $_AS_SESSION "$h" "${${a[1,4096]}//[[:cntrl:]]/ }" "${${c[1,32768]}//[[:cntrl:]]/ }"
   zle -Fw $_AS_FD .lmsuggest-read
 }
 _as_allowed() {
@@ -63,14 +64,14 @@ _as_check_edit() {
   [[ -n $_AS_ACCEPTED ]] || return 0
   # Finishing a partially accepted command is not a correction to its prefix.
   if [[ $1 != "$_AS_ACCEPTED" && ( $_AS_KIND == full || $1 != "$_AS_ACCEPTED"* ) ]]; then
-    _AS_ASSISTED=2
+    _AS_ORIGIN=edited
     [[ -z $_AS_ACCEPT_ID ]] || _as_send action $_AS_SESSION $_AS_ACCEPT_ID edited 0
   fi
   _AS_ACCEPT_ID='' _AS_ACCEPTED=''
 }
 _as_taken() {
   _as_check_edit "$BUFFER"
-  (( _AS_ASSISTED )) || _AS_ASSISTED=1
+  [[ $_AS_ORIGIN == edited ]] || _AS_ORIGIN=accepted
   _AS_ACCEPTED=$1 _AS_KIND=$2
   _AS_ACCEPT_ID=${_AS_VIEWS[_AS_POS]-}
   [[ -n $_AS_ACCEPT_ID ]] || return 0
@@ -108,14 +109,14 @@ _as_after() {
   unset LMSUGGEST_SESSION
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
-    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED "$_AS_ORIGINAL" "$_AS_BASELINE" "$_AS_EDIT_PREFIX"
+    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ORIGIN "$_AS_ORIGINAL" "$_AS_BASELINE" "$_AS_EDIT_PREFIX"
   fi
   _AS_CMD=''
   return 0
 }
 _as_clear() {
   (( ++_AS_ID ))
-  _AS_MANUAL=0
+  _AS_MANUAL=0 _AS_REVISION=0
   _as_reset_choices
 }
 _as_reset_choices() {
@@ -156,7 +157,7 @@ _as_refresh() {
   _as_show
 }
 _as_init() {
-  _AS_ASSISTED=0 _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX='' _AS_ACCEPT_ID='' _AS_ACCEPTED=''
+  _AS_ORIGIN=typed _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX='' _AS_ACCEPT_ID='' _AS_ACCEPTED=''
   [[ -n $_AS_FD ]] || _as_connect || return 0
   if (( _AS_TRACK && !_AS_PAUSED )); then
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
@@ -186,6 +187,9 @@ _as_read() {
     line=${_AS_READ%%$'\n'*} _AS_READ=${_AS_READ#*$'\n'}
     f=("${(@ps:\t:)line}")
     [[ $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
+    # A batch sent before our latest cycle is superseded by the reconciled list.
+    [[ $f[4] == $_AS_MANUAL ]] || continue
+    _AS_REVISION=$f[5]
     case $f[1] in
       result|tie|clear)
         selected=${_AS_LINES[_AS_POS]-}
@@ -198,7 +202,7 @@ _as_read() {
       append) ;;
       *) continue ;;
     esac
-    for (( j=4; j+2 <= $#f && $#_AS_LINES < 3; j+=3 )); do
+    for (( j=6; j+2 <= $#f && $#_AS_LINES < 3; j+=3 )); do
       value=$f[j]
       [[ $value == "$BUFFER"?* ]] || continue
       (( ${_AS_LINES[(Ie)$value]} )) && continue
@@ -267,7 +271,8 @@ _as_more() {
 _as_cycle() {
   (( $#_AS_LINES )) || return 0
   _AS_POS=$(( _AS_POS % $#_AS_LINES + 1 ))
-  _AS_MANUAL=1
+  (( ++_AS_MANUAL ))
+  _as_send select $_AS_SESSION $_AS_ID $_AS_REVISION "$_AS_LINES[_AS_POS]"
   (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME
   _as_show
   if (( _AS_TRACK )) && [[ -n ${_AS_VIEWS[_AS_POS]-} ]]; then

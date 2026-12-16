@@ -117,6 +117,8 @@ struct Job {
     ready: Instant,
     cancel: Arc<AtomicBool>,
 }
+const CHOICE_LIMIT: usize = 3;
+
 struct Request {
     id: String,
     input: String,
@@ -125,17 +127,41 @@ struct Request {
     stream: UnixStream,
     lines: Vec<String>,
     alternatives: Vec<String>,
+    selected: Option<String>,
+    revision: usize,
+    cycles: usize,
+    more_pending: bool,
     tied: bool,
     deferred: bool,
 }
+
+fn refresh_choices(choices: &mut Vec<Candidate>, alternatives: &[String], selected: &mut Option<String>) {
+    for line in alternatives {
+        if !choices.iter().any(|c| c.line == *line) {
+            choices.push(llm(line.clone()));
+        }
+    }
+    // Only pin a manual choice that is still valid in the refreshed context.
+    if let Some(line) = selected.as_ref() {
+        match choices.iter().position(|c| c.line == *line) {
+            Some(i) if i >= CHOICE_LIMIT => choices.swap(CHOICE_LIMIT - 1, i),
+            None => *selected = None,
+            _ => (),
+        }
+    }
+    choices.truncate(CHOICE_LIMIT);
+}
+
 impl Request {
     fn inspecting(&self) -> bool {
         self.input.len() > 1 && "lmsuggest why".starts_with(&self.input)
     }
 
-    fn send(&self, kind: &str, items: &[Candidate]) -> io::Result<()> {
-        let mut result = format!("{kind}\t{}\t{}", self.id, self.began.elapsed().as_micros());
-        for c in items.iter().take(3) {
+    fn send(&mut self, kind: &str, items: &[Candidate]) -> io::Result<()> {
+        self.revision += 1;
+        let mut result = format!("{kind}\t{}\t{}\t{}\t{}", self.id, self.began.elapsed().as_micros(),
+                                 self.cycles, self.revision);
+        for c in items.iter().take(CHOICE_LIMIT) {
             result.push_str(&format!("\t{}\t{}\t{}", c.line, c.rank.reason, c.rank.source.id()));
         }
         result.push('\n');
@@ -190,7 +216,7 @@ impl Session {
     fn append_model(&mut self, line: String) -> io::Result<()> {
         let Some(r) = &mut self.request else { return Ok(()) };
         let candidate = llm(line);
-        if r.lines.len() >= 3 || r.lines.contains(&candidate.line) || !model_allowed(&r.input, &candidate) {
+        if r.lines.len() >= CHOICE_LIMIT || r.lines.contains(&candidate.line) || !model_allowed(&r.input, &candidate) {
             return Ok(());
         }
         r.send("append", std::slice::from_ref(&candidate))?;
@@ -203,6 +229,8 @@ impl Session {
         if r.input.is_empty() {
             self.lookahead = Some(candidate.line.clone());
         }
+        // Keep overflow replies through a racing selection, not across new replies.
+        r.alternatives.retain(|line| r.lines.contains(line));
         r.alternatives.push(candidate.line.clone());
         r.lines.push(candidate.line);
         Ok(())
@@ -376,7 +404,7 @@ impl State {
                     s.capture = Some((seq.to_string(), (output, incomplete)));
                 }
             }
-            ["finish", sid, seq, cwd, status, line, assisted, edit @ ..] if !sensitive(line) => {
+            ["finish", sid, seq, cwd, status, line, origin @ ("typed" | "accepted" | "edited"), edit @ ..] if !sensitive(line) => {
                 let Some(s) = self.sessions.get_mut(*sid) else {
                     return Ok(());
                 };
@@ -393,15 +421,9 @@ impl State {
                 let previous = last.map(|e| e.event.command.as_str());
                 let status = status.parse()?;
                 let views = s.views.take();
-                let typed = *assisted == "0";
-                let original = edit.first().copied().filter(|old| !typed && old != line && !sensitive(old));
-                let origin = if typed {
-                    "typed"
-                } else if original.is_some() || *assisted == "2" {
-                    "edited"
-                } else {
-                    "accepted"
-                };
+                let origin = *origin;
+                let typed = origin == "typed";
+                let original = edit.first().copied().filter(|old| origin == "edited" && old != line && !sensitive(old));
                 let event = Event {
                     command: line.to_string(),
                     cwd: cwd.to_string(),
@@ -414,9 +436,9 @@ impl State {
                 let stamp = now();
                 if status == 0 && (typed || original.is_some()) {
                     let source = last.filter(|e| e.typed && !s.gap);
-                    self.patterns.observe(root, source.map(|e| e.event.command.as_str()), original, line, stamp, |input| {
+                    self.patterns.observe(root, source.map(|e| e.event.command.as_str()), original, line, stamp, |patterns, input| {
                         let input = if original.is_some() {
-                            if edit.get(1) == Some(line) { return Ok(true); }
+                            if edit.get(1) == Some(line) { return Ok(false); }
                             // A tool change cannot replace an already typed prefix.
                             edit.get(2).copied().filter(|p| !p.is_empty() && line.starts_with(p))
                                 .unwrap_or(&line[..1])
@@ -429,7 +451,7 @@ impl State {
                             db: &self.store, transfers: &self.transfers, columns: &s.columns, root, stamp,
                             source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: s.gap,
                         };
-                        Ok(!fast.improves(&context, line)?)
+                        fast.improves(&context, patterns, line)
                     })?;
                 }
                 if status == 0 && origin == "accepted" && edit.first() == Some(line) {
@@ -467,6 +489,23 @@ impl State {
             }
             ["feedback", _, "reject", line] if !sensitive(line) => {
                 self.store.feedback(line, false)?
+            }
+            ["select", sid, id, revision, line] => {
+                let Some(r) = self.sessions.get_mut(*sid).and_then(|s| s.request.as_mut())
+                    .filter(|r| r.id == *id) else { return Ok(()) };
+                // Capture and ZLE use different sockets. Reconcile a choice made on
+                // an older batch against the current safe candidates, never raw input.
+                let stale = revision.parse::<usize>()? != r.revision;
+                r.selected = Some(line.to_string());
+                r.cycles += 1;
+                if stale {
+                    if r.lines.is_empty() {
+                        r.selected = None;
+                        r.send("clear", &[])?;
+                    } else {
+                        self.predict(sid, false)?;
+                    }
+                }
             }
             ["defer", sid, id] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
@@ -518,6 +557,10 @@ impl State {
                     stream: conn.try_clone()?,
                     lines: Vec::new(),
                     alternatives: Vec::new(),
+                    selected: None,
+                    revision: 0,
+                    cycles: 0,
+                    more_pending: false,
                     tied: false,
                     deferred: false,
                 });
@@ -552,33 +595,23 @@ impl State {
         };
         let (mut choices, filtered, from_column) = fast.rank(&ctx, Some(&self.patterns))?;
         let manual = tied(&choices);
-        let eligible = can_infer(&ctx, &choices, filtered, from_column);
+        let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
         if !explicit {
-            if eligible {
-                for line in &r.alternatives {
-                    if choices.len() < 3 && !choices.iter().any(|c| c.line == *line) {
-                        choices.push(llm(line.clone()));
-                    }
-                }
-            } else {
+            if !eligible {
                 r.alternatives.clear();
             }
-            // Even identical lines may now have a different explanation or source.
-            if !choices.is_empty() || !r.lines.is_empty() {
-                r.deferred = !manual && !choices.is_empty() && !r.lines.is_empty()
-                    && (r.deferred || r.tied || r.lines[0] != choices[0].line);
-                r.tied = manual;
-                let kind = if manual || r.deferred { "tie" } else if choices.is_empty() { "clear" } else { "result" };
-                r.send(kind, &choices)?;
-                r.lines = choices.iter().take(3).map(|c| c.line.clone()).collect();
-            }
+            refresh_choices(&mut choices, &r.alternatives, &mut r.selected);
         }
-        let allowed = eligible && (choices.is_empty() || explicit);
-        let reuse = allowed && !explicit && session.lookahead.is_some();
+        // A refresh may invalidate the old prompt, not the user's request for more.
+        let more = explicit || r.more_pending;
+        let room = choices.len() < CHOICE_LIMIT && (!explicit || r.lines.len() < CHOICE_LIMIT);
+        let allowed = eligible && room && (more || choices.is_empty());
+        let reuse = allowed && !more && session.lookahead.is_some();
+        r.more_pending = allowed && more && self.worker.is_some();
         if let Some(worker) = &self.worker {
             if allowed && !reuse && session.running.is_none() {
                 let cancel = Arc::new(AtomicBool::new(false));
-                let delay = if explicit { 0 } else { debounce(&r.input) };
+                let delay = if more { 0 } else { debounce(&r.input) };
                 worker.send(Work::Predict(Job {
                     sid: sid.into(),
                     input: r.input.clone(),
@@ -589,6 +622,15 @@ impl State {
                 session.running = Some(cancel);
             }
         }
+        // Even identical lines may now have a different explanation or source.
+        if !explicit && (!choices.is_empty() || !r.lines.is_empty()) {
+            r.deferred = !manual && !choices.is_empty() && !r.lines.is_empty()
+                && (r.deferred || r.tied || r.lines[0] != choices[0].line);
+            r.tied = manual;
+            let kind = if manual || r.deferred { "tie" } else if choices.is_empty() { "clear" } else { "result" };
+            r.send(kind, &choices)?;
+            r.lines = choices.iter().map(|c| c.line.clone()).collect();
+        }
         // An idle blank prompt or typing the inspection command isn't a new decision.
         if !explicit && !r.inspecting() && (!r.input.is_empty() || !r.lines.is_empty()) {
             let why = session.explanation.get_or_insert_with(Explanation::default);
@@ -596,7 +638,7 @@ impl State {
             why.deferred = r.deferred;
             why.filtered = filtered;
             why.ranks.clear();
-            why.ranks.extend(choices.into_iter().take(3).map(|c| c.rank));
+            why.ranks.extend(choices.into_iter().map(|c| c.rank));
         }
         if !allowed {
             session.invalidate_prediction();
@@ -660,11 +702,11 @@ impl Fast<'_> {
         Ok((items, filtered, from_column))
     }
 
-    fn improves(&self, ctx: &Context<'_>, expected: &str) -> Result<bool> {
+    fn improves(&self, ctx: &Context<'_>, patterns: &Patterns, expected: &str) -> Result<bool> {
         let hit = |items: &[Candidate]| !tied(items) && items.first().is_some_and(|c| c.line == expected);
-        let (before, _, column) = self.rank(ctx, None)?;
+        let (before, _, column) = self.rank(ctx, Some(patterns))?;
         if column || hit(&before) { return Ok(false); }
-        let (after, ..) = self.rank_with(ctx, None, Some(expected))?;
+        let (after, ..) = self.rank_with(ctx, Some(patterns), Some(expected))?;
         Ok(hit(&after))
     }
 }
@@ -673,8 +715,8 @@ fn debounce(input: &str) -> u64 {
     if input.is_empty() { 0 } else { 150 }
 }
 
-fn can_infer(ctx: &Context<'_>, choices: &[Candidate], filtered: usize, column: bool) -> bool {
-    !column && filtered == 0 && !tied(choices) && choices.len() < 3
+fn model_allowed_in_context(ctx: &Context<'_>, tied: bool, filtered: usize, column: bool) -> bool {
+    !column && filtered == 0 && !tied
         && (!ctx.input.is_empty() || !ctx.recent.is_empty())
         && !ctx.input.contains(crate::SHELL_OPERATORS)
         && !ctx.input.starts_with("cd ")
@@ -732,7 +774,7 @@ fn prompt(ctx: &Context<'_>, choices: &[Candidate]) -> String {
         .collect();
     let hints: Vec<_> = choices
         .iter()
-        .take(3)
+        .take(CHOICE_LIMIT)
         .map(|c| c.line.chars().take(100).collect::<String>())
         .collect();
     // Keep the stable context before the changing input for llama.cpp's KV cache.
@@ -803,6 +845,9 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
             continue;
         };
         s.running = None;
+        if let Some(request) = &mut s.request {
+            request.more_pending = false;
+        }
         if let Ok(line) = result {
             let _ = s.append_model(line);
         }

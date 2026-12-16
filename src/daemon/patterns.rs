@@ -39,7 +39,7 @@ pub(super) fn candidate(line: String, age: u64, reason: &str) -> Candidate {
 
 impl Patterns {
     pub(super) fn observe(&mut self, project: &str, previous: Option<&str>, original: Option<&str>,
-                          line: &str, stamp: u64, baseline: impl FnOnce(&str) -> Result<bool>) -> Result<()> {
+                          line: &str, stamp: u64, improves: impl FnOnce(&Self, &str) -> Result<bool>) -> Result<()> {
         self.0.retain(|r| stamp.saturating_sub(r.stamp) < MONTH &&
             !(r.project == project && r.sample.is_none() && (r.from == line ||
                 (Some(r.from.as_str()) == original && r.to != line))));
@@ -62,9 +62,15 @@ impl Patterns {
             }
             (from, to, Some(value))
         };
-        if let Some(rule) = self.0.iter_mut().find(|r| r.project == project && r.from == from && r.to == to) {
-            // Score the frozen first example before adding this observation to history.
-            if (sample.is_none() || rule.sample.as_deref() != sample) && !baseline(to)? {
+        if let Some(index) = self.0.iter().position(|r| r.project == project && r.from == from && r.to == to) {
+            let rule = &self.0[index];
+            if sample.is_some() && rule.sample.as_deref() == sample { return Ok(()); }
+            // Revalidate against all other active rules, never against itself.
+            let active = std::mem::take(&mut self.0[index].validated);
+            let result = improves(self, to);
+            let rule = &mut self.0[index];
+            rule.validated = active;
+            if result? {
                 rule.validated = true;
                 rule.stamp = stamp;
             }
@@ -123,7 +129,7 @@ mod tests {
         let mut patterns = Patterns::default();
         for (old, new) in [("git log", "git log --oneline"), ("grep foo", "rg foo")] {
             for expected in [false, true] {
-                patterns.observe("p", None, Some(old), new, 1, |_| Ok(false)).unwrap();
+                patterns.observe("p", None, Some(old), new, 1, |_, _| Ok(true)).unwrap();
                 let mut choices = vec![];
                 patterns.suggest("p", None, &new[..1], 2, &mut choices);
                 assert_eq!(choices.iter().any(|c| c.line == new), expected);
@@ -135,9 +141,9 @@ mod tests {
             assert!(choices.is_empty());
         }
         for (old, new) in [("git push", "git push --force"), ("git log", "git log --token")] {
-            patterns.observe("p", None, Some(old), new, 2, |_| unreachable!()).unwrap();
+            patterns.observe("p", None, Some(old), new, 2, |_, _| unreachable!()).unwrap();
         }
-        patterns.observe("p", None, None, "git log", 3, |_| unreachable!()).unwrap();
+        patterns.observe("p", None, None, "git log", 3, |_, _| unreachable!()).unwrap();
         let mut choices = vec![];
         patterns.suggest("p", None, "git ", 4, &mut choices);
         assert!(choices.is_empty());
@@ -148,7 +154,7 @@ mod tests {
         let mut patterns = Patterns::default();
         for (arg, hit) in [("a", false), ("a", false), ("b", true), ("c", false)] {
             patterns.observe("p", Some(&format!("switch feature/{arg}")), None,
-                &format!("test {arg}"), 1, |_| Ok(hit)).unwrap();
+                &format!("test {arg}"), 1, |_, _| Ok(!hit)).unwrap();
             let mut choices = vec![];
             patterns.suggest("p", Some("switch feature/next"), "test ", 2, &mut choices);
             assert_eq!(choices.first().map(|c| c.line.as_str()), (arg == "c").then_some("test next"));

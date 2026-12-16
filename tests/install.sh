@@ -22,7 +22,9 @@ socket=$("${1:-target/release/lmsuggest}" start)
 sh -s < install.sh
 [ ! -S "$socket" ]
 "$CARGO_INSTALL_ROOT/bin/lmsuggest" init zsh > "$tmp/init.zsh"
-cmp src/init.zsh "$tmp/init.zsh"
+zsh -n "$tmp/init.zsh"
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$socket"
+sh -s < install.sh
 
 # An existing model skips the download; the installer stops the old daemon.
 export LMSUGGEST_HOME="$tmp/state" LMSUGGEST_MODEL="$tmp/model.gguf"
@@ -54,5 +56,5 @@ cmp "${1:-target/release/lmsuggest}" "$bin"
 
 tar -czf "$tmp/source.tar.gz" --transform 's,^,lmsuggest/,' Cargo.toml Cargo.lock src
 CARGO_INSTALL_ROOT="$tmp/source" sh install.sh "file://$tmp/source.tar.gz"
-"$tmp/source/bin/lmsuggest" init zsh > "$tmp/init.zsh"
-cmp src/init.zsh "$tmp/init.zsh"
+"$tmp/source/bin/lmsuggest" init zsh > "$tmp/source.zsh"
+cmp "$tmp/init.zsh" "$tmp/source.zsh"

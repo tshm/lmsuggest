@@ -1,4 +1,5 @@
 """Exercise real interactive Zsh in an isolated PTY. Run after cargo build."""
+import fcntl
 import os
 import pty
 import re
@@ -153,6 +154,14 @@ function initial_rows {
   zle -M 'rows sent'
 }
 function extra_row { _as_send capture $_AS_SESSION 1 '"NAMES\ngamma"'; }
+function inspect_line { zle -M "buffer=<$BUFFER> ghost=<$POSTDISPLAY> choices=<$#_AS_LINES>"; }
+function racing_cycle {
+  # Queue the refresh before the selection without letting ZLE read it first.
+  _as_send capture $_AS_SESSION 1 '"NAMES\ngamma"'
+  _as_cycle
+}
+zle -N racing_cycle
+bindkey '^X4' racing_cycle
 function remove_row { _as_send capture $_AS_SESSION 2 '"NAMES\ndelta"'; }
 zle -N initial_rows
 zle -N extra_row
@@ -181,6 +190,19 @@ bindkey '^X3' remove_row
         shell.close()
         report = cli(env, 'stats').stdout
         assert b'context\t2\t' in report, report
+        untracked = Shell(dict(env, LMSUGGEST_STATS='0'), root)
+        for _ in range(3):
+            untracked.run('docker ps')
+        untracked.type(b'\x181')
+        untracked.wait_for(b'rows sent')
+        untracked.type(b'docker logs ')
+        untracked.wait_for(b'ghost=<alpha>')
+        untracked.type(b'\x184')
+        untracked.wait_for(b'ghost=<beta> choices=<3>')
+        untracked.type(b'\x18\x0e')
+        untracked.wait_for(b'gamma')
+        untracked.run('\x15')
+        untracked.close()
     finally:
         cli(env, 'stop')
 
@@ -381,6 +403,11 @@ def main(root):
     env.pop('LMSUGGEST_NO_PTY', None)
     env.pop('LMSUGGEST_PTY', None)
     env.pop('LMSUGGEST_STATS', None)
+    state.mkdir(mode=0o700)
+    with (state/'startup.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        blocked = subprocess.run([BIN, 'start'], env=env, timeout=3, capture_output=True)
+        assert blocked.returncode and b'daemon lock timeout' in blocked.stderr, blocked
     # Skip system-wide compinit prompts in both the outer and PTY shells.
     (root/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
     (root/'history').write_text(': 1734567890:0;echo preexisting argument\n')
@@ -428,7 +455,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))

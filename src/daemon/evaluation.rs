@@ -211,7 +211,7 @@ fn tie_cancels_pending_lookahead() {
     for fields in [
         &[crate::PROTOCOL, "s", "", "", ""][..],
         &["capture", "s", "1", r#""NAMES\napi\nworker""#],
-        &["finish", "s", "1", "/", "0", "docker ps", "0"],
+        &["finish", "s", "1", "/", "0", "docker ps", "typed"],
         &["predict", "s", "1", "/", ""],
     ] {
         state.message(&conn, fields).unwrap();
@@ -235,7 +235,7 @@ fn inference_requires_a_miss_or_explicit_request_and_respects_cancellation() {
     let (conn, _peer) = UnixStream::pair().unwrap();
     let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
     send(&[crate::PROTOCOL, "s", "", "", ""]);
-    send(&["finish", "s", "1", "/", "0", "echo hello", "0"]);
+    send(&["finish", "s", "1", "/", "0", "echo hello", "typed"]);
     send(&["predict", "s", "1", "/", "echo h"]);
     send(&["more", "s", "0"]);
     assert!(jobs.try_recv().is_err());
@@ -246,7 +246,7 @@ fn inference_requires_a_miss_or_explicit_request_and_respects_cancellation() {
     let Work::Predict(miss) = jobs.try_recv().unwrap() else { panic!() };
     send(&["pause", "s"]);
     assert!(miss.cancel.load(Ordering::Acquire));
-    send(&["finish", "s", "2", "/", "0", "git push --force origin main", "0"]);
+    send(&["finish", "s", "2", "/", "0", "git push --force origin main", "typed"]);
     send(&["predict", "s", "3", "/", "git push "]);
     send(&["more", "s", "3"]);
     assert!(jobs.try_recv().is_err());
@@ -261,32 +261,32 @@ fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
     let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
     send(&[crate::PROTOCOL, "a", "", "", ""]);
     send(&[crate::PROTOCOL, "b", "", "", ""]);
-    for (sid, seq, value, assisted) in [
-        ("a", "1", "841", "0"),
-        ("b", "1", "842", "0"),
-        ("a", "3", "843", "1"),
-        ("a", "5", "844", "0"),
+    for (sid, seq, value, origin) in [
+        ("a", "1", "841", "typed"),
+        ("b", "1", "842", "typed"),
+        ("a", "3", "843", "accepted"),
+        ("a", "5", "844", "typed"),
     ] {
         let output = format!(r#""ID NAME\n{value} api""#);
         send(&["capture", sid, seq, &output]);
-        send(&["finish", sid, seq, "/", "0", "mycli list", "0"]);
+        send(&["finish", sid, seq, "/", "0", "mycli list", "typed"]);
         if seq == "5" {
             send(&["gap", sid]);
         }
         let next = (seq.parse::<u32>().unwrap() + 1).to_string();
-        send(&["finish", sid, &next, "/", "0", &format!("mycli logs {value}"), assisted]);
+        send(&["finish", sid, &next, "/", "0", &format!("mycli logs {value}"), origin]);
     }
     send(&["capture", "a", "7", r#""ID NAME\n850 before""#]);
-    send(&["finish", "a", "7", "/", "0", "mycli list", "0"]);
+    send(&["finish", "a", "7", "/", "0", "mycli list", "typed"]);
     send(&["predict", "a", "1", "/", "mycli logs "]);
     let before = results.next().unwrap().unwrap();
     assert!(before.contains("mycli logs before") && !before.contains("learned column"), "{before}");
 
     // The second eligible table arrives after both commands have finished.
-    send(&["finish", "a", "8", "/", "0", "mycli list", "0"]);
-    send(&["finish", "a", "9", "/", "0", "mycli logs 852", "0"]);
+    send(&["finish", "a", "8", "/", "0", "mycli list", "typed"]);
+    send(&["finish", "a", "9", "/", "0", "mycli logs 852", "typed"]);
     send(&["capture", "a", "8", r#""NAME\tID\nqueue\t852""#]);
-    send(&["finish", "a", "10", "/", "0", "mycli list", "0"]);
+    send(&["finish", "a", "10", "/", "0", "mycli list", "typed"]);
     send(&["predict", "a", "2", "/", "mycli logs "]);
     send(&["capture", "a", "10", r#""ID NAME\n927 worker\n611 db\ndelete bad\n--force unsafe""#]);
     let tie = results.next().unwrap().unwrap();
@@ -298,13 +298,13 @@ fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
     send(&["gap", "a"]);
     send(&["predict", "a", "4", "/", "mycli logs "]);
     send(&["capture", "a", "11", r#""NAME\nmissing""#]);
-    send(&["finish", "a", "11", "/", "0", "mycli list", "0"]);
+    send(&["finish", "a", "11", "/", "0", "mycli list", "typed"]);
     send(&["predict", "a", "5", "/", "mycli logs "]);
     send(&["why", "a"]);
     assert_eq!(results.next().unwrap().unwrap(), "No eligible candidates.");
     send(&["pause", "a"]);
     send(&["capture", "a", "12", r#""ID NAME\n980 after""#]);
-    send(&["finish", "a", "12", "/", "0", "mycli list", "0"]);
+    send(&["finish", "a", "12", "/", "0", "mycli list", "typed"]);
     send(&["predict", "a", "6", "/", "mycli logs "]);
     assert!(results.next().unwrap().unwrap().contains("mycli logs after"));
 }
@@ -316,20 +316,20 @@ fn assisted_commands_and_existing_hits_dont_teach_patterns() {
     let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
     send(&[crate::PROTOCOL, "s", "", "", ""]);
     for _ in 0..2 {
-        send(&["finish", "s", "1", "/", "0", "true start", "0"]);
-        send(&["finish", "s", "2", "/", "0", "echo assisted", "1", "echo assisted"]);
-        send(&["finish", "s", "3", "/", "0", "git log --oneline", "1", "git log", "git log --oneline"]);
+        send(&["finish", "s", "1", "/", "0", "true start", "typed"]);
+        send(&["finish", "s", "2", "/", "0", "echo assisted", "accepted", "echo assisted"]);
+        send(&["finish", "s", "3", "/", "0", "git log --oneline", "edited", "git log", "git log --oneline"]);
     }
-    send(&["finish", "s", "4", "/", "0", "git switch feature/login", "0"]);
-    send(&["finish", "s", "5", "/", "0", "cargo test login", "0"]);
+    send(&["finish", "s", "4", "/", "0", "git switch feature/login", "typed"]);
+    send(&["finish", "s", "5", "/", "0", "cargo test login", "typed"]);
     send(&["capture", "s", "6", r#""NAME\npayment""#]);
-    send(&["finish", "s", "6", "/", "0", "cargo list", "0"]);
-    send(&["finish", "s", "7", "/", "0", "git switch feature/payment", "0"]);
-    send(&["finish", "s", "8", "/", "0", "cargo test payment", "0"]);
+    send(&["finish", "s", "6", "/", "0", "cargo list", "typed"]);
+    send(&["finish", "s", "7", "/", "0", "git switch feature/payment", "typed"]);
+    send(&["finish", "s", "8", "/", "0", "cargo test payment", "typed"]);
     send(&["capture", "s", "9", r#""NAME\napi\nweb\ndb""#]);
-    send(&["finish", "s", "9", "/", "0", "cargo list", "0"]);
-    send(&["finish", "s", "10", "/", "0", "git switch feature/users", "0"]);
-    send(&["finish", "s", "11", "/", "0", "cargo test users", "0"]);
+    send(&["finish", "s", "9", "/", "0", "cargo list", "typed"]);
+    send(&["finish", "s", "10", "/", "0", "git switch feature/users", "typed"]);
+    send(&["finish", "s", "11", "/", "0", "cargo test users", "typed"]);
     let mut choices = vec![];
     state.store.rank(&mut choices, "echo ", "/", Some("true start"), now()).unwrap();
     assert!(choices.is_empty());
@@ -345,8 +345,8 @@ fn refreshed_ties_and_appended_replies_match_explanations() {
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut results = BufReader::new(peer).lines().map(|line| line.unwrap());
     state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
-    state.message(&conn, &["finish", "s", "1", "/", "0", "docker logs old", "0"]).unwrap();
-    state.message(&conn, &["finish", "s", "2", "/", "0", "docker ps", "0"]).unwrap();
+    state.message(&conn, &["finish", "s", "1", "/", "0", "docker logs old", "typed"]).unwrap();
+    state.message(&conn, &["finish", "s", "2", "/", "0", "docker ps", "typed"]).unwrap();
     state.message(&conn, &["predict", "s", "1", "/", "docker logs "]).unwrap();
     assert!(results.next().unwrap().contains("docker logs old"));
     let session = state.sessions.get_mut("s").unwrap();
@@ -356,12 +356,86 @@ fn refreshed_ties_and_appended_replies_match_explanations() {
     state.message(&conn, &["capture", "s", "2", r#""NAMES\nold""#]).unwrap();
     let refresh = results.next().unwrap();
     assert!(refresh.contains("container") && refresh.contains("docker logs other"), "{refresh}");
+    state.message(&conn, &["select", "s", "1", "3", "docker logs other"]).unwrap();
+    // Two history results and a new container would otherwise evict the model reply.
+    state.message(&conn, &[crate::PROTOCOL, "other", "", "", ""]).unwrap();
+    state.message(&conn, &["finish", "other", "1", "/", "0", "docker logs backup", "typed"]).unwrap();
+    state.message(&conn, &["capture", "s", "2", r#""NAMES\nnew""#]).unwrap();
+    let full = results.next().unwrap();
+    assert_eq!(full.split('\t').nth(3), Some("1"));
+    assert!(full.contains("docker logs new") && full.contains("docker logs other"), "{full}");
+    assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines.len(), 3);
     state.message(&conn, &["capture", "s", "2", r#""NAMES\napi\nworker""#]).unwrap();
     let result = results.next().unwrap();
     assert!(result.starts_with("tie\t1\t") && result.contains("docker logs api"));
     assert!(state.sessions["s"].explanation.as_ref().unwrap().tied);
     state.message(&conn, &["predict", "s", "2", "/", "l"]).unwrap();
     assert!(!state.sessions["s"].explanation.as_ref().unwrap().tied);
+}
+
+fn history_and_model(state: &mut State, conn: &UnixStream) {
+    state.message(conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    for (seq, command) in [("1", "docker logs old"), ("2", "docker logs old"),
+                           ("3", "docker logs backup"), ("4", "docker ps")] {
+        state.message(conn, &["finish", "s", seq, "/", "0", command, "typed"]).unwrap();
+    }
+    state.message(conn, &["predict", "s", "1", "/", "docker logs "]).unwrap();
+    state.sessions.get_mut("s").unwrap().append_model("docker logs other".into()).unwrap();
+    assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines,
+               ["docker logs old", "docker logs backup", "docker logs other"]);
+}
+
+#[test]
+fn explicit_inference_survives_crossed_refresh_and_selection() {
+    let mut state = test_state("pending-more");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let (worker, jobs) = mpsc::channel();
+    state.worker = Some(worker);
+    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    send(&[crate::PROTOCOL, "s", "", "", ""]);
+    send(&["finish", "s", "1", "/", "0", "docker logs old", "typed"]);
+    send(&["finish", "s", "2", "/", "0", "docker ps", "typed"]);
+    send(&["predict", "s", "1", "/", "docker logs "]);
+    send(&["capture", "s", "2", r#""NAMES\nnew""#]);
+    send(&["more", "s", "1"]);
+    let Work::Predict(first) = jobs.try_recv().unwrap() else { panic!() };
+    send(&["select", "s", "1", "1", "docker logs old"]);
+    assert!(!first.cancel.load(Ordering::Acquire));
+    assert!(jobs.try_recv().is_err());
+    send(&["capture", "s", "2", r#""NAMES\nfresh""#]);
+    assert!(first.cancel.load(Ordering::Acquire));
+    let Work::Predict(updated) = jobs.try_recv().unwrap() else { panic!() };
+    assert!(updated.prompt.contains("fresh"));
+    send(&["capture", "s", "2", r#""NAMES\napi\nworker""#]);
+    assert!(updated.cancel.load(Ordering::Acquire));
+    assert!(jobs.try_recv().is_err());
+}
+
+#[test]
+fn late_selection_reconciles_overflow_but_not_a_suppressed_model() {
+    let mut state = test_state("late-selection");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    history_and_model(&mut state, &conn);
+    state.message(&conn, &["capture", "s", "4", r#""NAMES\nnew""#]).unwrap();
+    let select = ["select", "s", "1", "2", "docker logs other"];
+    state.message(&conn, &select).unwrap();
+    assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines,
+               ["docker logs new", "docker logs old", "docker logs other"]);
+    state.message(&conn, &["capture", "s", "4", r#""NAMES\napi\nworker""#]).unwrap();
+    state.message(&conn, &select).unwrap();
+    let r = state.sessions["s"].request.as_ref().unwrap();
+    assert!(r.tied && !r.lines.iter().any(|line| line == "docker logs other"));
+}
+
+#[test]
+fn selected_history_beats_unselected_model_on_refresh() {
+    let mut state = test_state("selected-history");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    history_and_model(&mut state, &conn);
+    state.message(&conn, &["select", "s", "1", "2", "docker logs backup"]).unwrap();
+    state.message(&conn, &["capture", "s", "4", r#""NAMES\nnew""#]).unwrap();
+    let request = state.sessions["s"].request.as_ref().unwrap();
+    assert_eq!(request.lines, ["docker logs new", "docker logs old", "docker logs backup"]);
 }
 
 #[test]
@@ -388,8 +462,8 @@ fn truncated_tables_cannot_establish_a_unique_match() {
     for (seq, value) in [("1", "841"), ("3", "852")] {
         let data = format!("ID NAME\n{value} a\n{}{value} b", "0 other\n".repeat(94));
         state.message(&conn, &["capture", "s", seq, &serde_json::to_string(&data).unwrap()]).unwrap();
-        state.message(&conn, &["finish", "s", seq, "/", "0", "tool list", "0"]).unwrap();
-        state.message(&conn, &["finish", "s", "next", "/", "0", &format!("tool logs {value}"), "0"]).unwrap();
+        state.message(&conn, &["finish", "s", seq, "/", "0", "tool list", "typed"]).unwrap();
+        state.message(&conn, &["finish", "s", "next", "/", "0", &format!("tool logs {value}"), "typed"]).unwrap();
     }
     let src = &state.recent[1].event;
     assert!(src.incomplete && state.sessions["s"].columns.candidates("/", src, "tool logs ").is_none());

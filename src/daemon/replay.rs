@@ -30,7 +30,7 @@ impl Outcome {
     fn new(items: &[Candidate], expected: &str) -> Self {
         Self {
             shown: !items.is_empty() && !tied(items),
-            rank: items.iter().take(3).position(|c| c.line == expected),
+            rank: items.iter().take(CHOICE_LIMIT).position(|c| c.line == expected),
         }
     }
 
@@ -39,7 +39,7 @@ impl Outcome {
         let candidate = llm(reply);
         if model_allowed(input, &candidate) {
             self.shown = true;
-            if count < 3 && self.rank.is_none() && candidate.line == expected {
+            if count < CHOICE_LIMIT && self.rank.is_none() && candidate.line == expected {
                 self.rank = Some(count);
             }
         }
@@ -140,12 +140,16 @@ impl Report {
     }
 }
 
-struct Replay {
+struct ReplayHistory {
     db: Store,
-    recent: Vec<Event>,
-    arguments: HashMap<String, HashSet<String>>,
     transfers: predict::transfer::Transfers,
     columns: predict::columns::Columns,
+}
+
+struct Replay {
+    history: ReplayHistory,
+    recent: Vec<Event>,
+    arguments: HashMap<String, HashSet<String>>,
     patterns: Patterns,
     stamp: u64,
     model: Option<BufReader<UnixStream>>,
@@ -153,10 +157,12 @@ struct Replay {
     report: Report,
 }
 
-impl<'a> Fast<'a> {
-    fn replay(db: &'a Store, transfers: &'a predict::transfer::Transfers,
-              columns: &'a predict::columns::Columns, recent: &'a [Event], stamp: u64) -> Self {
-        Self { db, transfers, columns, root: "", stamp, source: recent.first(), typed: true, gap: false }
+impl ReplayHistory {
+    fn predictor<'a>(&'a self, recent: &'a [Event], stamp: u64) -> Fast<'a> {
+        Fast {
+            db: &self.db, transfers: &self.transfers, columns: &self.columns,
+            root: "", stamp, source: recent.first(), typed: true, gap: false,
+        }
     }
 }
 
@@ -178,11 +184,13 @@ impl Replay {
             None
         };
         Ok(Self {
-            db: Store::open(Path::new(":memory:"))?,
+            history: ReplayHistory {
+                db: Store::open(Path::new(":memory:"))?,
+                transfers: Default::default(),
+                columns: Default::default(),
+            },
             recent: Vec::new(),
             arguments: HashMap::new(),
-            transfers: Default::default(),
-            columns: Default::default(),
             patterns: Patterns::default(),
             stamp: 1,
             model,
@@ -215,16 +223,16 @@ impl Replay {
         };
         if status == 0 {
             let previous = self.recent.first().filter(|e| e.status == 0).map(|e| e.command.as_str());
-            self.patterns.observe("", previous, None, &event.command, self.stamp, |input| {
+            self.patterns.observe("", previous, None, &event.command, self.stamp, |patterns, input| {
                 let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
-                let fast = Fast::replay(&self.db, &self.transfers, &self.columns, &self.recent, self.stamp);
-                Ok(!fast.improves(&ctx, &event.command)?)
+                let fast = self.history.predictor(&self.recent, self.stamp);
+                fast.improves(&ctx, patterns, &event.command)
             })?;
         }
-        self.db.record(&event, "", self.previous(), self.stamp, None)?;
+        self.history.db.record(&event, "", self.previous(), self.stamp, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
-            self.transfers.observe("", &last.command, &event.command);
-            self.columns.observe("", last, &event);
+            self.history.transfers.observe("", &last.command, &event.command);
+            self.history.columns.observe("", last, &event);
         }
         self.recent.truncate(23);
         self.recent.insert(0, event);
@@ -244,14 +252,14 @@ impl Replay {
             commands: "",
         };
         let mut history = vec![];
-        self.db.rank(&mut history, input, "", None, self.stamp)?;
+        self.history.db.rank(&mut history, input, "", None, self.stamp)?;
         select(&mut history, input);
         let mut previous = match self.previous() {
-            Some(cmd) => self.db.successors(input, cmd)?,
+            Some(cmd) => self.history.db.successors(input, cmd)?,
             None => vec![],
         };
         select(&mut previous, input);
-        let predictor = Fast::replay(&self.db, &self.transfers, &self.columns, &self.recent, self.stamp);
+        let predictor = self.history.predictor(&self.recent, self.stamp);
         let (fast, filtered, from_column) = predictor.rank(&ctx, None)?;
         let ambiguous = tied(&fast);
         // A transferred argument is known to the producer but new to the consumer.
@@ -268,7 +276,7 @@ impl Replay {
         let legacy = !ambiguous && !from_column && delay < self.budget
             && (!input.is_empty() || !self.recent.is_empty())
             && !input.contains(crate::SHELL_OPERATORS);
-        let allowed = can_infer(&ctx, &fast, filtered, from_column);
+        let allowed = fast.len() < CHOICE_LIMIT && model_allowed_in_context(&ctx, ambiguous, filtered, from_column);
         let fallback = legacy && fast.is_empty() && allowed;
         let explicit = request && allowed && !fast.is_empty() && self.budget > 0;
         self.report.legacy_calls += usize::from(legacy);
@@ -466,6 +474,22 @@ mod tests {
         assert_eq!((history.top3, previous.top3, context.top1), (0, 0, 1));
         assert_eq!(context.saved, 3);
         assert_eq!(replay.report.scores[1][2].top1, 1);
+    }
+
+    #[test]
+    fn competing_personal_rule_prevents_validation_on_a_tie() {
+        let mut replay = Replay::new(false).unwrap();
+        for _ in 0..2 {
+            replay.patterns.observe("", None, Some("cargo test"), "cargo test --quiet", 1,
+                |_, _| Ok(true)).unwrap();
+        }
+        for value in ["login", "payment"] {
+            replay.observe(format!("git switch feature/{value}"), 0, "").unwrap();
+            replay.observe(format!("cargo test {value}"), 0, "").unwrap();
+        }
+        let mut choices = vec![];
+        replay.patterns.suggest("", Some("git switch feature/search"), "cargo test ", 1, &mut choices);
+        assert_eq!(choices.iter().map(|c| c.line.as_str()).collect::<Vec<_>>(), ["cargo test --quiet"]);
     }
 
     #[test]
