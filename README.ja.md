@@ -47,6 +47,10 @@ curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 cargo install --path . --locked
 ```
 
+### 更新
+
+`lmsuggest update` で、実行したバイナリを `main` の最新のLinux版に更新します。ソースからビルドした場合も、SHA-256を検証した配布バイナリに置き換わります。すでに最新版ならデーモンは停止しません。更新した場合はデーモンが停止するので、新しいターミナルを開いてください。モデルと `llama-server` は変更しません。
+
 ### Zshで有効にする
 
 `lmsuggest` のインストール先（通常は `$HOME/.cargo/bin`）を `PATH` に追加します。`zsh-autosuggestions` を使っている場合は無効にし、`~/.zshrc` の先頭に次の行を追加してください。

@@ -8,6 +8,12 @@ usage() {
     echo "Default: Linux binary from $release"
 }
 
+make_tmp() {
+    tmp=$(mktemp -d "$@")
+    trap 'rm -rf -- "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+}
+
 download() {
     curl -q -fsSL --proto '=https,file' --proto-redir '=https' --retry 3 --connect-timeout 15 \
         -o "$tmp/$1" "$2"
@@ -20,18 +26,27 @@ install_binary() {
         *) echo "No Linux binary for $arch. Build from source with Cargo." >&2; exit 1 ;;
     esac
     asset="lmsuggest-linux-$arch"
+    download "$asset.sha256" "$release/$asset.sha256"
+    expected=$(cat "$tmp/$asset.sha256")
+    if [ "${2-}" = update ]; then
+        current=$(sha256sum < "$1")
+        if [ "${current%% *}  $asset" = "$expected" ]; then
+            echo 'lmsuggest is already up to date.'
+            exit 0
+        fi
+    fi
     echo "Downloading $asset..." >&2
     download "$asset" "$release/$asset"
-    download "$asset.sha256" "$release/$asset.sha256"
     actual=$(cd "$tmp" && sha256sum "$asset")
-    expected=$(cat "$tmp/$asset.sha256")
     if [ "$actual" != "$expected" ]; then
         echo 'lmsuggest checksum mismatch.' >&2
         exit 1
     fi
-    mkdir -p "$root/bin"
     chmod 755 "$tmp/$asset"
-    mv -fT -- "$tmp/$asset" "$root/bin/lmsuggest"
+    if [ "${2-}" = update ]; then
+        "$1" stop
+    fi
+    mv -fT -- "$tmp/$asset" "$1"
 }
 
 install_llama_server() {
@@ -62,6 +77,14 @@ install_llama_server() {
 }
 
 main() {
+    # The embedded installer receives the running executable's absolute path.
+    if [ "${1-}" = --update ] && [ "$#" -eq 2 ]; then
+        make_tmp "${2%/*}/.lmsuggest.XXXXXXXX"
+        install_binary "$2" update
+        echo 'Updated lmsuggest. Open a new terminal to use it.'
+        return
+    fi
+
     with_llm=0
     if [ "${1-}" = --with-llm ]; then
         with_llm=1
@@ -99,11 +122,10 @@ main() {
         fi
     fi
 
-    tmp=$(mktemp -d)
-    trap 'rm -rf -- "$tmp"' EXIT
-    trap 'exit 1' HUP INT TERM
+    make_tmp
     if [ "$#" -eq 0 ]; then
-        install_binary
+        mkdir -p "$root/bin"
+        install_binary "$root/bin/lmsuggest"
     else
         echo 'Downloading lmsuggest source...' >&2
         download source.tar.gz "$1"

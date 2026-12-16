@@ -207,6 +207,16 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             private_dir()?;
             daemon::serve()?;
         }
+        Some("update") => {
+            if args.len() != 1 {
+                return Err("usage: lmsuggest update".into());
+            }
+            return Err(Command::new("sh")
+                .args(["-c", include_str!("../install.sh"), "lmsuggest", "--update"])
+                .arg(env::current_exe()?)
+                .exec()
+                .into());
+        }
         Some("download") => {
             private_dir()?;
             model::download()?;
@@ -273,7 +283,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | start | stop | clear | why | patterns | forget-patterns | stats | eval | download | check-llm");
+            println!("lmsuggest init zsh | start | stop | clear | why | patterns | forget-patterns | stats | eval | download | check-llm | update");
         }
     }
     Ok(0)

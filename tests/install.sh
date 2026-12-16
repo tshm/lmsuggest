@@ -46,15 +46,45 @@ grep -q 'LLM inference failed' "$tmp/probe"
 [ ! -S "$socket" ]
 [ ! -e "$CARGO_INSTALL_ROOT/bin/llama-server" ]
 
-echo corrupt > "$tmp/$asset"
-if ./install.sh 2>"$tmp/error"; then
-    echo 'Installed a corrupt binary' >&2
+# A file in place of the state directory makes stop fail. Keep the old build for retry.
+printf 'old build' >> "$bin"
+cp "$bin" "$tmp/old"
+socket=$("$bin" start)
+if LMSUGGEST_HOME="$tmp/old" "$bin" update; then
+    echo 'Updated despite a failed daemon stop' >&2
     exit 1
 fi
-grep -q 'checksum mismatch' "$tmp/error"
-cmp "${1:-target/release/lmsuggest}" "$bin"
+cmp "$tmp/old" "$bin"
+[ -S "$socket" ]
 
-tar -czf "$tmp/source.tar.gz" --transform 's,^,lmsuggest/,' Cargo.toml Cargo.lock src
+# Retry against the real daemon, updating the invoked binary, not a different Cargo root.
+CARGO_INSTALL_ROOT="$tmp/other" "$bin" update
+cmp "$tmp/$asset" "$bin"
+[ ! -S "$socket" ]
+socket=$("$bin" start)
+mv "$tmp/$asset" "$tmp/offline"
+"$bin" update
+[ -S "$socket" ]
+
+expect_checksum_failure() {
+    if "$@" 2>"$tmp/error"; then
+        echo "Accepted a corrupt binary: $*" >&2
+        exit 1
+    fi
+    grep -q 'checksum mismatch' "$tmp/error"
+    cmp "$tmp/offline" "$bin"
+    [ -S "$socket" ]
+}
+
+echo corrupt > "$tmp/$asset"
+expect_checksum_failure ./install.sh
+
+(cd "$tmp" && sha256sum "$asset" > "$asset.sha256")
+echo tampered >> "$tmp/$asset"
+expect_checksum_failure "$bin" update
+"$bin" stop
+
+tar -czf "$tmp/source.tar.gz" --transform 's,^,lmsuggest/,' Cargo.toml Cargo.lock src install.sh
 CARGO_INSTALL_ROOT="$tmp/source" sh install.sh "file://$tmp/source.tar.gz"
 "$tmp/source/bin/lmsuggest" init zsh > "$tmp/source.zsh"
 cmp "$tmp/init.zsh" "$tmp/source.zsh"

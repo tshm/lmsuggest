@@ -47,6 +47,10 @@ Run this from the repository root:
 cargo install --path . --locked
 ```
 
+### Update
+
+Run `lmsuggest update` to replace the executable you invoked with the latest SHA-256-verified Linux binary from `main`, even if you originally built it from source. If it's already current, the daemon keeps running. Otherwise, the update stops the daemon. Open a new terminal to use the new build. The model and `llama-server` are unchanged.
+
 ## Enable in Zsh
 
 Make sure the installation directory (usually `$HOME/.cargo/bin`) is on your `PATH`. Disable `zsh-autosuggestions` if you use it. Both plugins display suggestions in the same place, and lmsuggest warns at startup if it detects a conflict.
