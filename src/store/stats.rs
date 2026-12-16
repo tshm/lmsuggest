@@ -18,6 +18,7 @@ impl View {
             "project history" => "project",
             "project transition" => "transition",
             "local model" => "model",
+            "argument reuse" => "transfer",
             _ => "context",
         };
         Self {

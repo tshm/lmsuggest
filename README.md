@@ -73,6 +73,12 @@ Open a new terminal. Zsh starts the background service and a pseudoterminal (PTY
 
 When the top suggestions tie, nothing appears automatically. Type more to narrow the choices or use the cycle shortcut. Tab completion is unchanged.
 
+### Reuse an argument from the previous command
+
+After `vim a.py` → `python a.py` and `vim b.py` → `python b.py` succeed in the same project, typing `python ` after `vim c.py` can suggest `c.py`. The same positions must match for at least two distinct values without conflicting examples. Neither accepted nor edited suggestions teach a rule. No model or statistics opt-in is needed.
+
+The daemon keeps the last 256 eligible pairs in memory. `lmsuggest clear` or stopping the daemon resets them.
+
 ### Explain the last prediction
 
 Clear the input line with `Ctrl+U` if needed, then run `lmsuggest why` directly in the same Zsh. It distinguishes a tie from no eligible candidates and lists up to three choices in cycling order. History scores show weighted frequency, project match, successful transitions from the previous command, failure penalties and feedback.

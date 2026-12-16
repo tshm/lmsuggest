@@ -1,3 +1,5 @@
+pub mod transfer;
+
 use crate::{Candidate, Context, Event};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;

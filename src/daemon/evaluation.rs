@@ -194,6 +194,7 @@ fn tie_cancels_pending_lookahead() {
     let mut state = State {
         sessions: HashMap::new(),
         recent: VecDeque::new(),
+        transfers: Default::default(),
         store: Store::open(Path::new(":memory:")).unwrap(),
         worker: Some(worker),
         listener,
@@ -202,7 +203,7 @@ fn tie_cancels_pending_lookahead() {
     for fields in [
         &["hello", "s", "", "", ""][..],
         &["capture", "s", "1", r#""NAMES\napi\nworker""#],
-        &["finish", "s", "1", "/", "0", "docker ps"],
+        &["finish", "s", "1", "/", "0", "docker ps", "0"],
         &["predict", "s", "1", "/", ""],
     ] {
         state.message(&conn, fields).unwrap();

@@ -106,6 +106,7 @@ struct Observed {
     stamp: u64,
     project: String,
     event: Event,
+    typed: bool,
 }
 struct Job {
     sid: String,
@@ -194,6 +195,7 @@ enum Work {
 struct State {
     sessions: HashMap<String, Session>,
     recent: VecDeque<Observed>,
+    transfers: predict::transfer::Transfers,
     store: Store,
     worker: Option<mpsc::Sender<Work>>,
     listener: UnixListener,
@@ -220,6 +222,7 @@ impl State {
             ["clear"] => {
                 self.store.clear()?;
                 self.recent.clear();
+                self.transfers = Default::default();
                 for s in self.sessions.values_mut() {
                     s.cancel();
                     s.capture = None;
@@ -310,7 +313,7 @@ impl State {
                     s.capture = Some((seq.to_string(), output));
                 }
             }
-            ["finish", sid, seq, cwd, status, line] if !sensitive(line) => {
+            ["finish", sid, seq, cwd, status, line, assisted] if !sensitive(line) => {
                 let Some(s) = self.sessions.get_mut(*sid) else {
                     return Ok(());
                 };
@@ -322,12 +325,9 @@ impl State {
                     .map(|(_, v)| v)
                     .unwrap_or_default();
                 let root = project(cwd);
-                let previous = self
-                    .recent
-                    .iter()
-                    .find(|e| e.sid == *sid)
-                    .filter(|e| e.project == root && e.event.status == 0)
-                    .map(|e| e.event.command.as_str());
+                let last = self.recent.iter().find(|e| e.sid == *sid)
+                    .filter(|e| e.project == root && e.event.status == 0);
+                let previous = last.map(|e| e.event.command.as_str());
                 let status = status.parse()?;
                 let views = s.views.take();
                 let origin = views.as_deref().map(stats::origin);
@@ -341,6 +341,12 @@ impl State {
                 };
                 let stamp = now();
                 self.store.record(&event, root, previous, stamp, origin)?;
+                let typed = *assisted == "0";
+                if typed && status == 0 {
+                    if let Some(source) = last.filter(|e| e.typed) {
+                        self.transfers.observe(root, &source.event.command, line);
+                    }
+                }
                 if let Some(views) = views {
                     self.store.record_views(&views)?;
                 }
@@ -350,8 +356,14 @@ impl State {
                     stamp,
                     project: root.to_string(),
                     event,
+                    typed,
                 });
                 self.recent.truncate(256);
+            }
+            ["gap", sid] | ["finish", sid, ..] => {
+                if let Some(last) = self.recent.iter_mut().find(|e| e.sid == *sid) {
+                    last.typed = false;
+                }
             }
             ["feedback", _, action, line] if !sensitive(line) => {
                 self.store.feedback(line, *action == "accept")?
@@ -408,12 +420,12 @@ impl State {
                 events.push(event);
             }
         }
-        let previous = self
+        let last = self
             .recent
             .iter()
             .find(|e| e.sid == sid)
-            .filter(|e| e.project == root && e.event.status == 0)
-            .map(|e| e.event.command.as_str());
+            .filter(|e| e.project == root && e.event.status == 0);
+        let previous = last.map(|e| e.event.command.as_str());
         let ctx = Context {
             input: &r.input,
             cwd: Some(&r.cwd),
@@ -422,6 +434,11 @@ impl State {
             commands: &session.commands,
         };
         let mut choices = predict::candidates(&ctx);
+        if let Some(c) = last.filter(|e| e.typed)
+            .and_then(|e| self.transfers.suggest(root, &e.event.command, &r.input))
+        {
+            choices.push(c);
+        }
         if let Some(line) = &session.cached {
             choices.push(llm(line.clone()));
         }
@@ -635,6 +652,7 @@ pub fn serve() -> Result<()> {
     let state = Arc::new(Mutex::new(State {
         sessions: HashMap::new(),
         recent: VecDeque::new(),
+        transfers: Default::default(),
         store,
         worker: enabled.then_some(tx),
         listener: listener.try_clone()?,

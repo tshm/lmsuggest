@@ -15,7 +15,7 @@ fi
 typeset -g _AS_SOCKET _AS_FD _AS_SESSION="$$-$RANDOM-$RANDOM" _AS_CMD='' _AS_CWD='' _AS_PREFIX='' _AS_READ=''
 typeset -gi _AS_ID=0 _AS_SEQ=0 _AS_PAUSED=0 _AS_WINDOW=0 _AS_POS=0 _AS_DIRTY=1
 typeset -ga _AS_LINES _AS_INFO _AS_VIEWS
-typeset -gi _AS_TRACK=0 _AS_COUNT=0 _AS_ABANDON=0
+typeset -gi _AS_TRACK=0 _AS_COUNT=0 _AS_ABANDON=0 _AS_ASSISTED=0
 typeset -g _AS_STARTED='' _AS_ACCEPTED='' _AS_ACCEPT_ID='' _AS_KIND=''
 if [[ ${LMSUGGEST_STATS-0} == 1 ]] && zmodload zsh/datetime; then _AS_TRACK=1; fi
 _AS_SOCKET=$(command lmsuggest start 2>/dev/null) || return 0
@@ -81,7 +81,11 @@ _as_before() {
     export LMSUGGEST_SESSION=$_AS_SESSION
     return 0
   fi
-  [[ -n $_AS_FD && -n $1 ]] && _as_allowed "$1" && _as_allowed "$3" || return 0
+  [[ -n $_AS_FD && -n $1 ]] || return 0
+  if ! _as_allowed "$1" || ! _as_allowed "$3"; then
+    (( _AS_PAUSED )) || _as_send gap $_AS_SESSION
+    return 0
+  fi
   (( _AS_TRACK )) && _as_check_edit "$1"
   _AS_CMD=$1 _AS_CWD=$PWD
   (( ++_AS_SEQ ))
@@ -101,7 +105,7 @@ _as_after() {
   unset LMSUGGEST_SESSION
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
-    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD"
+    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ASSISTED
   fi
   _AS_CMD=''
   return 0
@@ -145,6 +149,7 @@ _as_refresh() {
   _as_show
 }
 _as_init() {
+  _AS_ASSISTED=0
   [[ -n $_AS_FD ]] || _as_connect || return 0
   if (( _AS_TRACK && !_AS_PAUSED )); then
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
@@ -186,6 +191,7 @@ _as_read() {
 }
 _as_accept() {
   (( _AS_POS )) || { zle .forward-char; return; }
+  _AS_ASSISTED=1
   (( _AS_TRACK )) && _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
   _as_send feedback $_AS_SESSION accept "$BUFFER"
@@ -198,6 +204,7 @@ _as_word() {
   word=${rest%%[[:space:]]*}
   [[ $rest != "$word" ]] || { _as_accept; return; }
   word=${POSTDISPLAY%"$rest"}$word
+  _AS_ASSISTED=1
   (( _AS_TRACK )) && _as_taken "$BUFFER$word" partial
   BUFFER+=$word
   CURSOR=${#BUFFER}

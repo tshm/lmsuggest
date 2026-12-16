@@ -111,6 +111,31 @@ def check_ties(shell):
     shell.run('\x15')
 
 
+def check_transfer(shell):
+    shell.run('true a.py')
+    shell.run(': a.py')
+    shell.run('true b.py')
+    shell.type(b': ')
+    shell.wait_for(b'a.py')  # One example: fall back to history.
+    shell.type(b'\x1b[C\x15: b.py\r')
+    shell.wait_for(b'AS> ')
+    shell.run('true c.py')
+    shell.type(b': ')
+    shell.wait_for(b'a.py')  # Edited acceptance must not reinforce the rule.
+    shell.run('\x15: c.py')
+    shell.run("true 'new name.py'")
+    shell.type(b': ')
+    shell.wait_for(b"'new name.py'")
+    shell.type(b'\x18\x05')
+    shell.wait_for(b'argument reuse')
+    shell.run('\x15')
+    shell.run('true gap.py')
+    shell.run(' echo skip')
+    shell.type(b': ')
+    shell.wait_for(b'a.py')
+    shell.run('\x15')
+
+
 def check_why(env, root):
     root.mkdir()
     state = root/'state'
@@ -287,6 +312,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         shell.type(b'\x1b[C\r')
         shell.wait_for(b'AS> ')
         check_ties(shell)
+        check_transfer(shell)
         shell.run('ssh user@staging')
         shell.type(b'ssh-copy-id ')
         screen = shell.wait_for(b'user@staging')

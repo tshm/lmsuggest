@@ -109,7 +109,8 @@ impl Report {
 struct Replay {
     db: Store,
     recent: Vec<Event>,
-    arguments: HashSet<String>,
+    arguments: HashMap<String, HashSet<String>>,
+    transfers: predict::transfer::Transfers,
     stamp: u64,
     model: Option<model::Model>,
     report: Report,
@@ -123,7 +124,8 @@ impl Replay {
         Ok(Self {
             db: Store::open(Path::new(":memory:"))?,
             recent: Vec::new(),
-            arguments: HashSet::new(),
+            arguments: HashMap::new(),
+            transfers: Default::default(),
             stamp: 1,
             model: with_model.then(model::Model::new),
             report: Report::default(),
@@ -138,7 +140,10 @@ impl Replay {
     }
 
     fn observe(&mut self, command: String, status: i32, output: &str) -> Result<()> {
-        self.arguments.extend(shlex::Shlex::new(&command).skip(1));
+        let mut words = shlex::Shlex::new(&command);
+        if let Some(cmd) = words.next() {
+            self.arguments.entry(cmd).or_default().extend(words);
+        }
         let event = Event {
             command,
             status,
@@ -148,6 +153,9 @@ impl Replay {
             same_session: true,
         };
         self.db.record(&event, "", self.previous(), self.stamp, None)?;
+        if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
+            self.transfers.observe("", &last.command, &event.command);
+        }
         self.recent.truncate(23);
         self.recent.insert(0, event);
         Ok(())
@@ -170,13 +178,16 @@ impl Replay {
         };
         select(&mut previous, input);
         let mut fast = predict::candidates(&ctx);
+        if let Some(c) = self.previous().and_then(|cmd| self.transfers.suggest("", cmd, input)) {
+            fast.push(c);
+        }
         self.db.rank(&mut fast, input, "", self.previous(), self.stamp)?;
         select(&mut fast, input);
         let ambiguous = tied(&fast);
-        let unseen = shlex::Shlex::new(expected)
-            .skip(1)
-            .last()
-            .is_some_and(|arg| !self.arguments.contains(&arg));
+        // A transferred argument is known to the producer but new to the consumer.
+        let mut words = shlex::Shlex::new(expected);
+        let seen = words.next().and_then(|cmd| self.arguments.get(&cmd));
+        let unseen = words.last().is_some_and(|arg| !seen.is_some_and(|args| args.contains(&arg)));
         let failed = self.recent.first().is_some_and(|event| event.status != 0);
         let baseline = [
             Outcome::new(&history, expected),
@@ -320,6 +331,30 @@ mod tests {
         assert_eq!((history.cases, history.top1, history.saved), (2, 1, 4));
         assert_eq!(prefix("echo 日本語"), "echo ");
         assert_eq!(prefix("日本語"), "日");
+    }
+
+    #[test]
+    fn transfer_beats_history_only_after_two_successful_pairs() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.history(&b"vim a.py\npython a.py\nvim b.py\npython b.py\nvim c.py\npython c.py\n"[..]).unwrap();
+        let [history, previous, context, _] = replay.report.0[0];
+        assert_eq!((history.top3, previous.top3, context.top1), (0, 0, 1));
+        assert_eq!(context.saved, 3);
+        assert_eq!(replay.report.0[1][2].top1, 1);
+    }
+
+    #[test]
+    fn failed_pairs_do_not_teach_a_rule() {
+        for (from, to) in [(1, 0), (0, 1)] {
+            let mut replay = Replay::new(false).unwrap();
+            replay.observe("edit a".into(), 0, "").unwrap();
+            replay.observe("run a".into(), 0, "").unwrap();
+            replay.observe("edit b".into(), from, "").unwrap();
+            replay.observe("run b".into(), to, "").unwrap();
+            replay.observe("edit c".into(), 0, "").unwrap();
+            replay.compare("run ", "run c").unwrap();
+            assert_eq!(replay.report.0[0][2].top3, 0);
+        }
     }
 
     #[test]
