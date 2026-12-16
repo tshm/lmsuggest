@@ -97,15 +97,6 @@ fn permitted(input: &str, c: &Candidate) -> bool {
     }
 }
 
-fn send(mut stream: &UnixStream, id: &str, began: Instant, items: &[Candidate]) -> io::Result<()> {
-    let mut result = format!("result\t{id}\t{}", began.elapsed().as_micros());
-    for c in items.iter().take(3) {
-        result.push_str(&format!("\t{}\t{}", c.line, c.reason));
-    }
-    result.push('\n');
-    stream.write_all(result.as_bytes())
-}
-
 struct Observed {
     sid: String,
     seq: String,
@@ -126,6 +117,16 @@ struct Request {
     cwd: String,
     began: Instant,
     stream: UnixStream,
+}
+impl Request {
+    fn send(&self, kind: &str, items: &[Candidate]) -> io::Result<()> {
+        let mut result = format!("{kind}\t{}\t{}", self.id, self.began.elapsed().as_micros());
+        for c in items.iter().take(3) {
+            result.push_str(&format!("\t{}\t{}", c.line, c.reason));
+        }
+        result.push('\n');
+        (&self.stream).write_all(result.as_bytes())
+    }
 }
 #[derive(Default)]
 struct Session {
@@ -352,10 +353,16 @@ impl State {
         }
         self.store.rank(&mut choices, &r.input, root, previous)?;
         select(&mut choices, &r.input);
+        if tied(&choices) {
+            r.send("tie", &choices)?;
+            // A lookahead started on the empty line must not pick a winner.
+            session.invalidate_prediction();
+            return Ok(());
+        }
         // ZLE already clears the suffix on edits. An empty notification would
         // only trigger another redraw (and every installed highlighting hook).
         if !choices.is_empty() {
-            send(&r.stream, &r.id, r.began, &choices)?;
+            r.send("result", &choices)?;
         }
         if let Some(worker) = &self.worker {
             if session.running.is_none()
@@ -382,9 +389,10 @@ fn select(choices: &mut Vec<Candidate>, input: &str) {
     choices.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut unique = std::collections::HashSet::new();
     choices.retain(|c| unique.insert(c.line.clone()));
-    if choices.len() >= 2 && choices[0].score == choices[1].score {
-        choices.clear();
-    }
+}
+
+fn tied(choices: &[Candidate]) -> bool {
+    matches!(choices, [first, second, ..] if first.score == second.score)
 }
 fn is_ssh(cmd: &str) -> bool {
     cmd.split_whitespace()
@@ -488,7 +496,7 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
             let candidate = llm(line);
             if model_allowed(&r.input, &candidate) {
                 s.cached = Some(candidate.line.clone());
-                let _ = send(&r.stream, &r.id, r.began, &[candidate]);
+                let _ = r.send("result", &[candidate]);
             } else if job.input.is_empty() && !r.input.is_empty() {
                 // Typing overtook the speculative result. Ask about the actual prefix.
                 let _ = guard.predict(&job.sid);

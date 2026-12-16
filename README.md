@@ -67,9 +67,11 @@ Open a new terminal. Zsh starts the background service and a pseudoterminal (PTY
 |---|---|
 | `→` | Accept the entire suggestion |
 | `Ctrl+→` | Accept the next word |
-| `Ctrl+X` then `Ctrl+N` | Cycle to the next suggestion |
+| `Ctrl+X` then `Ctrl+N` | Reveal the first suggestion in a tie, or cycle to the next suggestion |
 | `Esc` | Dismiss the suggestion |
 | `Ctrl+X` then `Ctrl+E` | Show the suggestion's source and processing time |
+
+When the top suggestions tie, nothing appears automatically. Type more to narrow the choices or use the cycle shortcut. Tab completion is unchanged.
 
 ## Use a local LLM (optional)
 

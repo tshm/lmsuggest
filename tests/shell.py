@@ -1,6 +1,7 @@
 """Exercise real interactive Zsh in an isolated PTY. Run after cargo build."""
 import os
 import pty
+import re
 import select
 import shutil
 import signal
@@ -27,7 +28,8 @@ class Shell:
 
     def wait_for(self, needle, timeout=4):
         end = time.monotonic() + timeout
-        while needle not in self.screen:
+        # Zsh may repeat the color code between individual redrawn characters.
+        while needle not in re.sub(rb'\x1b\[[0-9;]*m', b'', self.screen):
             ready, _, _ = select.select([self.fd], [], [], max(0, end-time.monotonic()))
             if not ready:
                 raise AssertionError((needle, self.screen[-1200:]))
@@ -76,6 +78,39 @@ def measure_suggestion(shell, repeat):
     assert p95 <= 30, f'ghost text p95 exceeded 30 ms: {p95:.2f} ms'
 
 
+def check_ties(shell):
+    cycle = b'\x18\x0e'
+    inspect = b'\x18\x02'
+    shell.run('docker ps')
+    shell.type(b'docker logs ')
+    shell.wait_for(b'buffer=<docker logs > ghost=<>')
+    for name in (b'api-1', b'worker-2', b'api-1'):
+        shell.type(cycle)
+        shell.wait_for(name)
+    shell.type(b'w')
+    shell.wait_for(b'buffer=<docker logs w> ghost=<orker-2>')
+    shell.type(b'\x7f')
+    shell.wait_for(b'buffer=<docker logs > ghost=<>')
+    shell.type(cycle)
+    shell.wait_for(b'api-1')
+    shell.type(b'\x1b')
+    assert select.select([shell.fd], [], [], 4)[0], 'Esc did not redraw'
+    shell.type(inspect)
+    shell.wait_for(b'buffer=<docker logs > ghost=<>')
+
+    shell.type(b'\x15docker inspect ')
+    shell.wait_for(b'buffer=<docker inspect > ghost=<>')
+    shell.type(cycle)
+    shell.wait_for(b'api-1')
+    shell.type(inspect)
+    shell.wait_for(b'buffer=<docker inspect > ghost=<api-1>')
+    shell.type(b'\x1b[C')
+    assert select.select([shell.fd], [], [], 4)[0], 'accept did not redraw'
+    shell.type(inspect)
+    shell.wait_for(b'buffer=<docker inspect api-1> ghost=<>')
+    shell.run('\x15')
+
+
 def main(root):
     state = root/'state'
     env = dict(os.environ, HOME=str(root), ZDOTDIR=str(root), TERM='xterm-256color',
@@ -96,6 +131,16 @@ unsetopt prompt_sp
 PROMPT='AS> '
 [[ -z ${LMSUGGEST_TEST_HIGHLIGHT-} ]] || source "$LMSUGGEST_TEST_HIGHLIGHT"
 function inventory { print -r -- 'NAME'; print -r -- 'worker-8fb9'; }
+function docker { [[ $1 == ps ]] && print -l NAMES delete api-1 api-1 worker-2; }
+function inspect_line { zle -M "buffer=<$BUFFER> ghost=<$POSTDISPLAY>"; }
+zle -N inspect_line
+bindkey '^X^B' inspect_line
+# Observe a completed response without sleeping or pressing a key to reveal it.
+function inspect_docker {
+  _as_read "$@"
+  if [[ $BUFFER == 'docker '* && $#_AS_LINES -gt 0 ]]; then inspect_line; fi
+}
+zle -N .lmsuggest-read inspect_docker
 function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
 ''')
     dbfile = state/'history.sqlite3'
@@ -116,6 +161,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         measure_suggestion(shell, '--latency' in sys.argv)
         shell.type(b'\x1b[C\r')
         shell.wait_for(b'AS> ')
+        check_ties(shell)
         shell.run('ssh user@staging')
         shell.type(b'ssh-copy-id ')
         screen = shell.wait_for(b'user@staging')
@@ -138,6 +184,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         captured = rows()
         assert ('false', 1) in captured and ('ssh user@staging', 255) in captured, captured
         assert ('inventory show worker-8fb9', 0) in captured, captured
+        assert [line for line, _ in captured if line.startswith('docker ')] == ['docker ps'], captured
         assert ('echo preexisting argument', 0) in captured, captured
         assert ('echo excluded-history-line', 0) not in captured, captured
         cli(env, 'stop')

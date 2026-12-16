@@ -46,14 +46,22 @@ fn compare(with_model: bool) {
             aliases: "",
             commands: "",
         };
+        // These scenarios measure automatic suggestions, not manual cycling.
         let mut base = vec![];
         db.rank(&mut base, input, "", None).unwrap();
         select(&mut base, input);
+        if tied(&base) {
+            base.clear();
+        }
         let start = Instant::now();
         let mut fast = predict::candidates(&ctx);
         db.rank(&mut fast, input, cwd, (status == 0).then_some(cmd))
             .unwrap();
         select(&mut fast, input);
+        let manual = tied(&fast);
+        if manual {
+            fast.clear();
+        }
         samples.push(start.elapsed().as_micros());
         assert_eq!(
             fast.first().map_or("", |c| c.line.as_str()),
@@ -61,7 +69,7 @@ fn compare(with_model: bool) {
             "{cmd} -> {input}"
         );
         let mut combined = fast.clone();
-        if with_model {
+        if with_model && !manual {
             let start = Instant::now();
             let reply = model
                 .generate(prompt(&ctx, &fast), input, &AtomicBool::new(false))
@@ -164,6 +172,38 @@ fn compare(with_model: bool) {
         );
     }
     println!("fast candidate max {}µs", samples.iter().max().unwrap());
+}
+
+#[test]
+fn tie_cancels_pending_lookahead() {
+    let path = std::env::temp_dir().join(format!("lmsuggest-tie-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    let (worker, jobs) = mpsc::channel();
+    let mut state = State {
+        sessions: HashMap::new(),
+        recent: VecDeque::new(),
+        store: Store::open(Path::new(":memory:")).unwrap(),
+        worker: Some(worker),
+        listener,
+    };
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    for fields in [
+        &["hello", "s", "", "", ""][..],
+        &["capture", "s", "1", r#""NAMES\napi\nworker""#],
+        &["finish", "s", "1", "/", "0", "docker ps"],
+        &["predict", "s", "1", "/", ""],
+    ] {
+        state.message(&conn, fields).unwrap();
+    }
+    let Work::Predict(lookahead) = jobs.try_recv().unwrap() else {
+        panic!("expected lookahead");
+    };
+    state
+        .message(&conn, &["predict", "s", "2", "/", "docker logs "])
+        .unwrap();
+    assert!(lookahead.cancel.load(Ordering::Acquire));
+    assert!(jobs.try_recv().is_err(), "tie started another inference");
 }
 
 #[test]

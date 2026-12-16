@@ -127,14 +127,15 @@ _as_read() {
   while [[ $_AS_READ == *$'\n'* ]]; do
     line=${_AS_READ%%$'\n'*} _AS_READ=${_AS_READ#*$'\n'}
     f=("${(@ps:\t:)line}")
-    [[ $f[1] == result && $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
+    [[ ( $f[1] == result || $f[1] == tie ) && $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
     for (( j=4; j < $#f && $#_AS_LINES < 3; j+=2 )); do
       value=$f[j]
       [[ $value == "$BUFFER"?* ]] || continue
       (( ${_AS_LINES[(Ie)$value]} )) && continue
+      # Only the first response can start automatic display. Ties wait for cycling.
+      if (( ! $#_AS_LINES )) && [[ $f[1] == result ]]; then _AS_POS=1; fi
       _AS_LINES+=("$value") _AS_INFO+=("$f[j+1] · $f[3] µs")
     done
-    (( _AS_POS || ! $#_AS_LINES )) || _AS_POS=1
   done
   _as_show
   zle -R
