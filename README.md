@@ -61,7 +61,9 @@ Add this line at the top of `~/.zshrc`:
 eval "$(lmsuggest init zsh)"
 ```
 
-Open a new terminal. Zsh starts the background service and a pseudoterminal (PTY) that captures command output.
+Open a new terminal. Zsh starts the background service and checks once for native pane access in tmux, Herdr, Kitty and WezTerm. This keeps automatic titles and foreground process detection working without a nested pseudoterminal (PTY). Other terminals use the PTY wrapper by default.
+
+Native capture requires `timeout` and the terminal's CLI. Kitty needs an existing local remote-control socket with permission to read text; WezTerm needs its local Unix socket. lmsuggest doesn't change permissions, titles or existing tmux pipes. If access is unavailable, suggestions continue without terminal output.
 
 **Try it:** In a directory with exactly one subdirectory, run `ls`. Then type `cd` followed by a space. You should see the subdirectory name after the cursor.
 
@@ -87,7 +89,7 @@ The daemon keeps the last 256 eligible pairs in memory. `lmsuggest clear` or sto
 
 If `mycli list` prints `ID NAME` and `841 api`, then you run `mycli logs 841`, repeat this successfully with a different ID in the same shell and project. For a new row `927 worker`, typing `mycli logs ` can now suggest `927`. Columns are matched by name even if reordered. Cycle through multiple matches with `Ctrl+X` then `Ctrl+N`.
 
-This uses the preceding PTY output, with a header and consistent whitespace-separated fields. Ambiguous matches and suggestion-assisted commands do not train the mapping. Missing columns don't fall back to stale values. The producer is never rerun. Mappings are held in memory only and discarded on pause, `clear` or shell exit.
+This uses the preceding terminal output, with a header and consistent whitespace-separated fields. Ambiguous matches and suggestion-assisted commands do not train the mapping. Missing columns don't fall back to stale values. The producer is never rerun. Mappings are held in memory only and discarded on pause, `clear` or shell exit.
 
 ### Personal patterns
 
@@ -155,7 +157,9 @@ Predictions run locally. By default, lmsuggest imports your Zsh history on the f
 | `lmsuggest clear` | Delete prediction history and statistics without changing Zsh history |
 | `lmsuggest stop` | Stop the background service shared by your shells |
 
-To disable terminal output capture, add `export LMSUGGEST_NO_PTY=1` before the initialization line in `~/.zshrc`.
+Native capture reads a snapshot of the pane locally before and after eligible commands. These snapshots can include earlier text. Only a fingerprint of the command boundary is kept between reads. Only new rows after a unique matching boundary are sent to the predictor. Cleared, scrolled or repeated commands may yield no output.
+
+To disable all output capture, add `export LMSUGGEST_NO_PTY=1` before initialization in `~/.zshrc`. Set it to `0` to force the PTY wrapper instead, which can hide the foreground command and working directory from automatic titles. Leave it unset for automatic selection.
 
 ## Performance and testing
 

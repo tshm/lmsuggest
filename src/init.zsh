@@ -4,12 +4,32 @@ typeset -g _AS_LOADED=1 _AS_TOKEN=${LMSUGGEST_PTY-}
 unset LMSUGGEST_PTY
 zmodload zsh/net/socket && zmodload zsh/system && zmodload zsh/parameter || return 0
 autoload -Uz add-zle-hook-widget
-if [[ -z $_AS_TOKEN && ${LMSUGGEST_NO_PTY-0} != 1 && -t 0 && -t 1 && -z ${ZSH_EXECUTION_STRING-} ]]; then
+# Never hide a native pane's foreground job behind a second PTY on probe failure.
+typeset -g _AS_PANE='' _AS_BOUNDARY=''
+if [[ -z $_AS_TOKEN && -t 0 && -t 1 && -z ${ZSH_EXECUTION_STRING-} && ${LMSUGGEST_NO_PTY-} != 1 ]]; then
+  if [[ ${LMSUGGEST_NO_PTY-} == 0 ]]; then
+    _AS_PANE=wrap
+  elif [[ -n ${TMUX-} ]]; then
+    _AS_PANE=tmux
+  elif [[ ${HERDR_ENV-} == 1 ]]; then
+    _AS_PANE=herdr
+  elif [[ -n ${KITTY_WINDOW_ID-} || $TERM == xterm-kitty ]]; then
+    _AS_PANE=kitty
+  elif [[ -n ${WEZTERM_PANE-} || ${TERM_PROGRAM-} == WezTerm ]]; then
+    _AS_PANE=wezterm
+  else
+    _AS_PANE=wrap
+  fi
+fi
+if [[ $_AS_PANE == wrap ]]; then
+  _AS_PANE=''
   typeset -g _as_login=0
   [[ -o login ]] && _as_login=1
   LMSUGGEST_LOGIN=$_as_login LMSUGGEST_ZSH=$commands[zsh] command lmsuggest wrap
   _as_exit=$?
   (( _as_exit == 125 )) || exit $_as_exit
+elif [[ -n $_AS_PANE ]]; then
+  command lmsuggest pane "$_AS_PANE" 2>/dev/null || _AS_PANE=''
 fi
 
 typeset -g _AS_SOCKET _AS_FD _AS_SESSION="$$-$RANDOM-$RANDOM" _AS_CMD='' _AS_CWD='' _AS_PREFIX='' _AS_READ=''
@@ -60,6 +80,11 @@ _as_allowed() {
   return 0
 }
 _as_marker() { printf '\e]777;%s;%s;%s;%s\a' "$_AS_TOKEN" "$1" "$_AS_SESSION" "$_AS_SEQ" > /dev/tty; }
+_as_snapshot() {
+  # Don't make a capture helper the pane's foreground job, even briefly.
+  setopt localoptions nomonitor
+  command lmsuggest pane "$_AS_PANE" "$@" 2>/dev/null
+}
 _as_check_edit() {
   [[ -n $_AS_ACCEPTED ]] || return 0
   # Finishing a partially accepted command is not a correction to its prefix.
@@ -78,7 +103,7 @@ _as_taken() {
   _as_send action $_AS_SESSION $_AS_ACCEPT_ID "$2" "$(( ${#1} - ${#BUFFER} ))"
 }
 _as_before() {
-  _AS_CMD='' _AS_ABANDON=0
+  _AS_CMD='' _AS_ABANDON=0 _AS_BOUNDARY=''
   # Only the inspector needs the session handle. Never capture its own output.
   if [[ $3 == 'lmsuggest why' ]]; then
     (( _AS_TRACK && !_AS_PAUSED )) && _as_send abandon $_AS_SESSION
@@ -93,7 +118,7 @@ _as_before() {
   _as_check_edit "$1"
   _AS_CMD=$1 _AS_CWD=$PWD
   (( ++_AS_SEQ ))
-  [[ -n $_AS_TOKEN ]] || return 0
+  [[ -n $_AS_TOKEN || -n $_AS_PANE ]] || return 0
   # Exclude interactive, nested, compound and sensitive commands, including aliases.
   local word
   for word in ${(z)3}; do
@@ -101,7 +126,11 @@ _as_before() {
       ssh|ssh-copy-id|mosh|scp|sftp|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault|*'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 0;;
     esac
   done
-  _as_marker start && _AS_WINDOW=1
+  if [[ -n $_AS_PANE ]]; then
+    _AS_BOUNDARY=$(_as_snapshot begin <<< "$_AS_CMD")
+  else
+    _as_marker start && _AS_WINDOW=1
+  fi
   return 0
 }
 _as_after() {
@@ -109,9 +138,12 @@ _as_after() {
   unset LMSUGGEST_SESSION
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
+    if [[ -n $_AS_BOUNDARY ]]; then
+      _as_snapshot end "$_AS_BOUNDARY" "$_AS_SESSION" "$_AS_SEQ"
+    fi
     _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ORIGIN "$_AS_ORIGINAL" "$_AS_BASELINE" "$_AS_EDIT_PREFIX"
   fi
-  _AS_CMD=''
+  _AS_CMD='' _AS_BOUNDARY=''
   return 0
 }
 _as_clear() {

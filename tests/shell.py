@@ -395,11 +395,55 @@ def check_stats(env, root):
             cli(env, 'stop')
 
 
+def check_tmux(env, root):
+    if not shutil.which('tmux'):
+        return
+    root.mkdir()
+    env = dict(env, HOME=str(root), ZDOTDIR=str(root), LMSUGGEST_HOME=str(root/'state'))
+    (root/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
+    (root/'.zshrc').write_text(r'''eval "$(lmsuggest init zsh)"
+PROMPT='AS> '
+function inventory { print -l NAME worker-8fb9; }
+function ready { tmux wait-for -S ready; }
+precmd_functions+=(ready)
+function observe {
+  _as_read "$@"
+  if [[ $BUFFER == 'inventory show ' && $POSTDISPLAY == worker-8fb9 ]]; then
+    tmux wait-for -S suggested
+  fi
+}
+zle -N .lmsuggest-read observe
+''')
+
+    def tmux(*args):
+        return subprocess.check_output(['tmux', '-S', str(root/'mux'), '-f', '/dev/null', *args],
+                                       cwd=root, env=env, text=True, timeout=4).strip()
+
+    tmux('new-session', '-d', ZSH, '-i')
+    try:
+        tmux('wait-for', 'ready')
+        tmux('pipe-pane', 'cat >/dev/null')
+        tmux('send-keys', 'cd ..', 'Enter')
+        tmux('wait-for', 'ready')
+        tmux('send-keys', 'inventory list', 'Enter')
+        tmux('wait-for', 'ready')
+        tmux('send-keys', 'inventory show ')
+        tmux('wait-for', 'suggested')
+        assert tmux('display-message', '-p', '#{pane_current_path}:#{pane_pipe}') == f'{root.parent}:1'
+    finally:
+        tmux('kill-server')
+        if (root/'state/daemon.sock').exists():
+            cli(env, 'stop')
+
+
 def main(root):
     state = root/'state'
     env = dict(os.environ, HOME=str(root), ZDOTDIR=str(root), TERM='xterm-256color',
                LMSUGGEST_HOME=str(state), LMSUGGEST_MODEL=str(root/'absent'),
                PATH=f'{BIN.parent}:{os.environ["PATH"]}')
+    for key in ('TMUX', 'TMUX_PANE', 'HERDR_ENV', 'HERDR_PANE_ID', 'KITTY_WINDOW_ID',
+                'WEZTERM_PANE', 'TERM_PROGRAM'):
+        env.pop(key, None)
     env.pop('LMSUGGEST_NO_PTY', None)
     env.pop('LMSUGGEST_PTY', None)
     env.pop('LMSUGGEST_STATS', None)
@@ -508,6 +552,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         check_refresh(env, root/'refresh')
         check_patterns(env, root/'patterns')
         check_why(env, root/'explanations')
+        check_tmux(env, root/'native')
         cli(env, 'stop')
         plain = dict(env, LMSUGGEST_NO_PTY='1')
         # An existing redraw hook must still run when lmsuggest joins it.
@@ -544,12 +589,33 @@ zle -N zle-line-pre-redraw track_redraw
         shell.close()
         assert not any('preexisting' in line for line,_ in rows())
         # A wrapper setup error must still yield an interactive, usable shell.
-        (root/'.zshrc').write_text('hash zsh=/nonexistent/lmsuggest-test-zsh\n'+(root/'.zshrc').read_text())
+        startup = (root/'.zshrc').read_text()
+        (root/'.zshrc').write_text('hash zsh=/nonexistent/lmsuggest-test-zsh\n'+startup)
         shell = Shell(env,root)
         shell.run('true')
         shell.close()
         assert (root/'initializations').read_text().count('init') == 4
-        print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear and fallback: PASS')
+
+        # Multiplexers derive automatic titles from the outer PTY's foreground job.
+        (root/'.zshrc').write_text(startup)
+        for mux in ({'TMUX': '/tmp/tmux-test,1,0'}, {'HERDR_ENV': '1'},
+                    {'TERM': 'xterm-kitty'}, {'TERM_PROGRAM': 'WezTerm'}):
+            shell = Shell(dict(env, **mux), root)
+            try:
+                shell.run('cd ..')
+                foreground = Path(f'/proc/{os.tcgetpgrp(shell.fd)}')
+                assert (foreground/'cwd').resolve() == root.parent, mux
+                shell.run('echo mux-history')
+                shell.type(b'echo mux-')
+                shell.wait_for(b'history')
+            finally:
+                shell.close()
+        shell = Shell(dict(env, TMUX='/tmp/tmux-test,1,0', LMSUGGEST_NO_PTY='0'), root)
+        try:
+            measure_suggestion(shell, False)
+        finally:
+            shell.close()
+        print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:
         if (state/'daemon.sock').exists():
             cli(env, 'stop')

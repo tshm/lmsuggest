@@ -1,5 +1,6 @@
 mod daemon;
 mod model;
+mod pane;
 mod predict;
 mod pty;
 mod store;
@@ -112,7 +113,7 @@ fn sensitive(line: &str) -> bool {
         || SECRET.is_match(line)
 }
 
-// The PTY owns the output channel, not the ZLE input socket.
+// Both capture paths send output separately from the ZLE input socket.
 fn capture(sid: &str, seq: &str, text: &str) {
     if let Ok(mut stream) = UnixStream::connect(socket()) {
         let _ = stream.set_write_timeout(Some(Duration::from_millis(20)));
@@ -193,6 +194,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             let (before, after) = include_str!("init.zsh").split_once("@PROTOCOL@").unwrap();
             print!("{before}{PROTOCOL}{after}")
         }
+        Some("pane") => pane::run(&args[1..])?,
         Some("wrap") => {
             return Ok(pty::run().unwrap_or_else(|err| {
                 eprintln!("lmsuggest: {err}");

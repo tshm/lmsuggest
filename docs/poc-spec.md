@@ -17,11 +17,11 @@ eval "$(lmsuggest init zsh)"
 ```
 
 - Rust handles the per-user daemon, PTY relay, prediction, and SQLite access. Zsh handles startup, notifications before and after commands, input capture, display, and key bindings.
-- The daemon and PTY start automatically. The interactive Zsh running inside the PTY also [reads `.zshrc` at startup](https://zsh.sourceforge.io/Doc/Release/Files.html#Startup_002fShutdown-Files). Initialization must prevent recursive wrapping and run the user configuration after the initialization line exactly once.
-- The PTY is optional. Without it, predictions use all available signals except terminal output. If startup fails, the user can continue in a normal Zsh session. Failures must not block typing or command execution.
+- The daemon starts automatically. In tmux, Herdr, Kitty and WezTerm, check for native pane access at startup. Do not wrap these shells by default: wrapping hides the foreground command and working directory from automatic titles. Only use output after a unique command boundary verified against the pre-execution snapshot. If access fails, keep predicting without terminal output.
+- Other terminals use a PTY by default. Set `LMSUGGEST_NO_PTY=0` before initialization to force wrapping. The interactive Zsh running inside the PTY also [reads `.zshrc` at startup](https://zsh.sourceforge.io/Doc/Release/Files.html#Startup_002fShutdown-Files). Initialization must prevent recursive wrapping and run the user configuration after the initialization line exactly once. If startup fails, the user can continue in a normal Zsh session.
 - lmsuggest replaces `zsh-autosuggestions`. Standard Tab completion, `zsh-syntax-highlighting`, and existing prompt themes should keep working.
 
-Set `LMSUGGEST_NO_PTY=1` before initialization to skip shell wrapping. Prediction data defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. To change it, export `LMSUGGEST_HOME` with the absolute path to a directory private to your user account.
+Set `LMSUGGEST_NO_PTY=1` before initialization to disable all terminal output capture. Prediction data defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. To change it, export `LMSUGGEST_HOME` with the absolute path to a directory private to your user account.
 
 ## Controls
 

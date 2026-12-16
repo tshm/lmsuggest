@@ -16,10 +16,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install Zsh and musl
+      - name: Install Zsh, tmux and musl
         run: |
           sudo apt-get update
-          sudo apt-get install -y zsh musl-tools
+          sudo apt-get install -y zsh tmux musl-tools
           rustup target add "$(uname -m)-unknown-linux-musl"
       - name: Test Rust
         run: cargo test --locked --release
