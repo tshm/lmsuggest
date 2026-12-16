@@ -170,7 +170,6 @@ struct Session {
     commands: String,
     request: Option<Request>,
     running: Option<Arc<AtomicBool>>,
-    cached: Option<String>,
     capture: Option<(String, String)>,
     views: Option<Vec<stats::View>>,
     explanation: Option<Explanation>,
@@ -182,7 +181,6 @@ impl Session {
         if let Some(token) = self.running.take() {
             token.store(true, Ordering::Release);
         }
-        self.cached = None;
     }
     fn cancel(&mut self) {
         self.invalidate_prediction();
@@ -314,7 +312,7 @@ impl State {
                         }
                         if s.request.is_some() {
                             s.invalidate_prediction();
-                            self.predict(sid)?;
+                            self.predict(sid, false)?;
                         }
                     }
                 } else {
@@ -381,6 +379,13 @@ impl State {
             ["feedback", _, action, line] if !sensitive(line) => {
                 self.store.feedback(line, *action == "accept")?
             }
+            ["more", sid, id] => {
+                if self.sessions.get(*sid).and_then(|s| s.request.as_ref())
+                    .is_some_and(|r| r.id == *id)
+                {
+                    self.predict(sid, true)?;
+                }
+            }
             ["predict", sid, id, cwd, input] => {
                 let Some(s) = self.sessions.get_mut(*sid) else {
                     return Ok(());
@@ -389,17 +394,7 @@ impl State {
                     s.cancel();
                     return Ok(());
                 }
-                let compatible = s.request.as_ref().is_some_and(|r| {
-                    r.cwd == *cwd
-                        && input.starts_with(&r.input)
-                        && ((r.input.is_empty() && s.running.is_some())
-                            || s.cached
-                                .as_ref()
-                                .is_some_and(|c| c.len() > input.len() && c.starts_with(input)))
-                });
-                if !compatible {
-                    s.cancel();
-                }
+                s.cancel();
                 s.request = Some(Request {
                     id: id.to_string(),
                     input: input.to_string(),
@@ -408,14 +403,14 @@ impl State {
                     stream: conn.try_clone()?,
                     has_choices: false,
                 });
-                self.predict(sid)?;
+                self.predict(sid, false)?;
             }
             _ => (),
         }
         Ok(())
     }
 
-    fn predict(&mut self, sid: &str) -> Result<()> {
+    fn predict(&mut self, sid: &str, explicit: bool) -> Result<()> {
         let session = self.sessions.get_mut(sid).unwrap();
         let r = session.request.as_mut().unwrap();
         let root = project(&r.cwd);
@@ -458,9 +453,6 @@ impl State {
             {
                 items.push(c);
             }
-            if let Some(line) = &session.cached {
-                items.push(llm(line.clone()));
-            }
             self.store.rank(&mut items, &r.input, root, previous, now())?;
             items
         };
@@ -468,21 +460,19 @@ impl State {
         let manual = tied(&choices);
         r.has_choices = !choices.is_empty();
         // ZLE already clears the suffix on edits; don't force an empty redraw.
-        if r.has_choices {
+        if r.has_choices && !explicit {
             r.send(if manual { "tie" } else { "result" }, &choices)?;
         }
+        let allowed = can_infer(&ctx, &choices, filtered, from_column)
+            && (choices.is_empty() || explicit);
         if let Some(worker) = &self.worker {
-            if !manual && !from_column
-                && session.running.is_none()
-                && session.cached.is_none()
-                && (!events.is_empty() || !r.input.is_empty())
-            {
+            if allowed && session.running.is_none() {
                 let cancel = Arc::new(AtomicBool::new(false));
-                let delay = if r.input.is_empty() { 0 } else { 150 };
+                let delay = if explicit { 0 } else { debounce(&r.input) };
                 worker.send(Work::Predict(Job {
                     sid: sid.into(),
                     input: r.input.clone(),
-                    prompt: prompt(&ctx, &choices),
+                    prompt: prompt(&ctx, &[]),
                     ready: Instant::now() + Duration::from_millis(delay),
                     cancel: cancel.clone(),
                 }))?;
@@ -497,13 +487,24 @@ impl State {
             why.ranks.clear();
             why.ranks.extend(choices.into_iter().take(3).map(|c| c.rank));
         }
-        if manual || from_column {
-            // Lookahead cannot pick a winner or override the current table.
+        if !allowed {
             session.invalidate_prediction();
         }
         Ok(())
     }
 }
+fn debounce(input: &str) -> u64 {
+    if input.is_empty() { 0 } else { 150 }
+}
+
+fn can_infer(ctx: &Context<'_>, choices: &[Candidate], filtered: usize, column: bool) -> bool {
+    !column && filtered == 0 && !tied(choices) && choices.len() < 3
+        && (!ctx.input.is_empty() || !ctx.recent.is_empty())
+        && !ctx.input.contains(crate::SHELL_OPERATORS)
+        && !ctx.input.starts_with("cd ")
+        && !(ctx.input.is_empty() && ctx.recent.first().is_some_and(|e| is_ssh(&e.command)))
+}
+
 fn select(choices: &mut Vec<Candidate>, input: &str) -> usize {
     let before = choices.len();
     choices.retain(|c| c.rank.score > 0. && permitted(input, c));
@@ -617,7 +618,6 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
         if let Ok(line) = result {
             let candidate = llm(line);
             if model_allowed(&r.input, &candidate) {
-                s.cached = Some(candidate.line.clone());
                 let _ = r.send("result", std::slice::from_ref(&candidate));
                 // Late alternatives never change the ranking already shown by ZLE.
                 if !r.has_choices && !r.inspecting() {
@@ -626,9 +626,6 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
                         ..Default::default()
                     });
                 }
-            } else if job.input.is_empty() && !r.input.is_empty() {
-                // Typing overtook the speculative result. Ask about the actual prefix.
-                let _ = guard.predict(&job.sid);
             }
         }
     }

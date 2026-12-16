@@ -220,7 +220,33 @@ fn tie_cancels_pending_lookahead() {
         .message(&conn, &["predict", "s", "2", "/", "docker logs "])
         .unwrap();
     assert!(lookahead.cancel.load(Ordering::Acquire));
+    state.message(&conn, &["more", "s", "2"]).unwrap();
     assert!(jobs.try_recv().is_err(), "tie started another inference");
+}
+
+#[test]
+fn inference_requires_a_miss_or_explicit_request_and_respects_cancellation() {
+    let mut state = test_state("fallback");
+    let (worker, jobs) = mpsc::channel();
+    state.worker = Some(worker);
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    send(&["hello", "s", "", "", ""]);
+    send(&["finish", "s", "1", "/", "0", "echo hello", "0"]);
+    send(&["predict", "s", "1", "/", "echo h"]);
+    send(&["more", "s", "0"]);
+    assert!(jobs.try_recv().is_err());
+    send(&["more", "s", "1"]);
+    let Work::Predict(extra) = jobs.try_recv().unwrap() else { panic!() };
+    send(&["predict", "s", "2", "/", "pkg info "]);
+    assert!(extra.cancel.load(Ordering::Acquire));
+    let Work::Predict(miss) = jobs.try_recv().unwrap() else { panic!() };
+    send(&["pause", "s"]);
+    assert!(miss.cancel.load(Ordering::Acquire));
+    send(&["finish", "s", "2", "/", "0", "git push --force origin main", "0"]);
+    send(&["predict", "s", "3", "/", "git push "]);
+    send(&["more", "s", "3"]);
+    assert!(jobs.try_recv().is_err());
 }
 
 #[test]

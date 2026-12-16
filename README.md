@@ -95,7 +95,7 @@ Explanations use numbers instead of command text and never include terminal outp
 
 Run `lmsuggest check-llm` to test inference through the shared daemon. It starts the daemon and loads the model if needed, reports inference time, and exits nonzero if no completion arrives. The fixed test prompt doesn't use or change your history.
 
-lmsuggest shows history and rule-based suggestions first. A local model can generate additional suggestions in the background. They never replace the suggestion you're looking at. Use `Ctrl+X` then `Ctrl+N` to cycle through them.
+Automatic inference runs only when history and rules have no suggestion. Press `Ctrl+X` then `Ctrl+L` to request an alternative, then `Ctrl+X` then `Ctrl+N` to cycle. A reply never replaces a visible suggestion. Ties, safety filters and learned columns cannot be overridden. Editing or pausing cancels pending inference.
 
 The default [model download](https://huggingface.co/arxhr007/lxask) is a quantized GGUF version of [lxask](https://github.com/arxhr007/lxask).
 

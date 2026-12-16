@@ -218,6 +218,12 @@ _as_reject() {
   [[ $KEYMAP == viins ]] && zle .vi-cmd-mode
   return 0
 }
+_as_more() {
+  (( ! _AS_PAUSED && CURSOR == ${#BUFFER} && $#_AS_LINES < 3 )) &&
+    [[ $BUFFER == $_AS_PREFIX ]] && _as_allowed "$BUFFER" &&
+    _as_send more $_AS_SESSION $_AS_ID
+  return 0
+}
 _as_cycle() {
   (( $#_AS_LINES )) || return 0
   _AS_POS=$(( _AS_POS % $#_AS_LINES + 1 ))
@@ -259,7 +265,7 @@ preexec_functions+=(_as_before)
 precmd_functions=(_as_after _as_install_redraw $precmd_functions)
 zshexit_functions+=(_as_exit_hook)
 zle -N .lmsuggest-read _as_read
-for _as_fn in _as_accept _as_word _as_reject _as_cycle lmsuggest-explain; do zle -N $_as_fn; done
+for _as_fn in _as_accept _as_word _as_reject _as_cycle _as_more lmsuggest-explain; do zle -N $_as_fn; done
 unset _as_fn
 add-zle-hook-widget line-init _as_init
 add-zle-hook-widget line-finish _as_end_line
@@ -268,4 +274,5 @@ bindkey '^[OC' _as_accept
 bindkey '^[[1;5C' _as_word
 bindkey '^[' _as_reject
 bindkey '^X^N' _as_cycle
+bindkey '^X^L' _as_more
 bindkey '^X^E' lmsuggest-explain

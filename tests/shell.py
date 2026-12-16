@@ -89,6 +89,8 @@ def check_ties(shell):
         shell.wait_for(name)
     shell.type(b'w')
     shell.wait_for(b'buffer=<docker logs w> ghost=<orker-2>')
+    shell.type(b'\x18\x0c')
+    shell.wait_for(b'buffer=<docker logs w> ghost=<orker-2>')
     shell.type(b'\x7f')
     shell.wait_for(b'buffer=<docker logs > ghost=<>')
     shell.type(cycle)
@@ -313,6 +315,8 @@ function docker { [[ $1 == ps ]] && print -l NAMES delete api-1 api-1 worker-2; 
 function inspect_line { zle -M "buffer=<$BUFFER> ghost=<$POSTDISPLAY>"; }
 zle -N inspect_line
 bindkey '^X^B' inspect_line
+function inspect_more { _as_more; inspect_line; }
+zle -N _as_more inspect_more
 # Observe a completed response without sleeping or pressing a key to reveal it.
 function inspect_docker {
   _as_read "$@"
