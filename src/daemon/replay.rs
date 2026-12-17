@@ -663,6 +663,14 @@ impl Replay {
             self.observe("inspect ready.o".into(), 0, "")?;
             self.observe("compile -unsafe.c".into(), 0, "")?;
             self.compare("inspect ", "")?;
+            for name in ["login", "billing", "search"] {
+                self.observe(format!("edit src/{name}.py"), 0, "")?;
+                let target = format!("pytest tests/test_{name}__unit.py");
+                self.compare("pytest tests/test_", &target)?;
+                self.observe(target, 0, "")?;
+            }
+            self.observe("edit other/search.py".into(), 0, "")?;
+            self.compare("pytest tests/test_", "")?;
         }
         if self.work.mode == "task" {
             self.compare("git co", "")?;

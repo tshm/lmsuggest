@@ -80,6 +80,8 @@ class Handler(BaseHTTPRequestHandler):
             text = "EXT c o"
             if "slow.c" in prompt:
                 time.sleep(.25)
+        if "Reply PATH" in prompt:
+            text = "PATH tests/test_{}__unit.py"
         if "1-based index" in prompt:
             text = "2"
         if prompt.endswith("<|cmd|>"):
@@ -228,9 +230,18 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         assert b'active' in shell.run('\x15lmsuggest patterns')
         shell.run('lmsuggest forget-patterns')
         assert b'<name>' not in shell.run('lmsuggest patterns')
+        for name in ['login', 'billing']:
+            shell.run('true src/'+name+'.py')
+            shell.run('print tests/test_'+name+'__unit.py')
+            cli(rules_env, 'check-llm')
+        shell.run('true src/search.py')
+        shell.type(b'print tests/test_s')
+        shell.wait_for(b'earch__unit.py')
+        assert b'tests/test_' in shell.run('\x15lmsuggest patterns')
+        shell.run('lmsuggest forget-patterns')
         report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'rules', '--llm'],
                                          env=rules_env, timeout=10)
-        assert b'gained=1 ' in report, report
+        assert b'gained=2 ' in report, report
         for action in ['forget-patterns', 'clear']:
             shell.run('true slow.c')
             shell.run('print slow.o')

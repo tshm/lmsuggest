@@ -107,6 +107,8 @@ LLM 関連の行では、現在の環境のファイルと、稼働中のデー�
 
 ## 個人の作業パターン
 
+`rules` では `src/login.py` から `tests/test_login.py` へのような、相対ディレクトリ・固定接頭辞・接尾辞を組み合わせた変換にも対応します。元の名前を一意に特定できない例や、絶対パス・親への移動は使いません。
+
 `LMSUGGEST_WORK=rules` は手入力で成功した操作からローカルChatMLモデルに拡張子置換を推定させます。別の例で高速予測を改善した規則だけを使い、セッション終了時に破棄します。`patterns` で確認、`forget-patterns` で削除、`eval --synthetic --work rules --llm` で比較できます。
 
 `LMSUGGEST_WORK=task` は同じシェル内で成功した `git add` 後、`pwd`・`date`・`whoami` を2回まで挟んでも `git co` に `git commit` を提案します。失敗・別の作業・一時停止で解除します。`eval --synthetic --work task` で比較できます。
