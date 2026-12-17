@@ -416,6 +416,8 @@ impl Replay {
         if self.selection {
             let reference = original.before(personal_ms, self.budget);
             let decision = if reference.shown && (self.lookahead_ms.is_some() || personal_ms + u128::from(delay) < u128::from(self.budget))
+                && (self.lookahead_ms.is_none() || (input.ends_with(' ')
+                    && !self.recent.first().is_some_and(|e| is_ssh(&e.command))))
                 && model_allowed_in_context(&ctx, tied(&personal), removed, from_column)
             {
                 self.model.as_mut().map(|conn| {
@@ -424,7 +426,7 @@ impl Replay {
                     let elapsed = start.elapsed().as_millis();
                     self.report.record_latency(elapsed);
                     (answer, self.lookahead_ms.map_or(personal_ms + u128::from(delay) + elapsed,
-                        |idle| if elapsed < u128::from(idle) { personal_ms } else { self.budget.into() }))
+                        |idle| if elapsed + u128::from(delay) < u128::from(idle) { personal_ms } else { self.budget.into() }))
                 })
             } else { None };
             // Replies have no request ID. A timed-out stream can never be reused safely.

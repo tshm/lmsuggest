@@ -162,7 +162,10 @@ impl Request {
         let mut result = format!("{kind}\t{}\t{}\t{}\t{}", self.id, self.began.elapsed().as_micros(),
                                  self.cycles, self.revision);
         for c in items.iter().take(CHOICE_LIMIT) {
-            result.push_str(&format!("\t{}\t{}\t{}", c.line, c.rank.reason, c.rank.source.id()));
+            let source = if c.rank.reason.ends_with(" · model selection") {
+                format!("selected:{}", c.rank.source.id())
+            } else { c.rank.source.id().into() };
+            result.push_str(&format!("\t{}\t{}\t{}", c.line, c.rank.reason, source));
         }
         result.push('\n');
         (&self.stream).write_all(result.as_bytes())
@@ -179,7 +182,9 @@ struct Explanation {
 
 impl Explanation {
     fn write(&self, mut out: &UnixStream) -> io::Result<()> {
-        if self.tied {
+        if self.ranks.first().is_some_and(|r| r.reason.ends_with(" · model abstained")) {
+            writeln!(out, "Model abstained; use Ctrl+X Ctrl+N to reveal candidates.")?;
+        } else if self.tied {
             writeln!(out, "Top score tied; automatic display suppressed. Use Ctrl+X Ctrl+N.")?;
         } else if self.deferred {
             writeln!(out, "Candidates changed; use Ctrl+X Ctrl+N to reveal the new ranking.")?;
@@ -645,7 +650,6 @@ impl State {
                     replay::Decision::Pick(i) => {
                         choices[..=i].rotate_right(1);
                         choices[0].rank.reason.push_str(" · model selection");
-                        choices[0].rank.source = Source::Selected;
                     }
                     replay::Decision::Abstain => {
                         manual = true;
@@ -748,7 +752,7 @@ impl State {
         let key = replay::selection_prompt(&ctx, &items);
         let cancel = Arc::new(AtomicBool::new(false));
         worker.send(Work::Predict(Job { sid: sid.into(), prompt: key.clone(), input: String::new(),
-            ready: Instant::now(), cancel: cancel.clone() }))?;
+            ready: Instant::now() + Duration::from_millis(debounce(input)), cancel: cancel.clone() }))?;
         s.selecting = Some(key);
         s.speculative = true;
         s.running = Some(cancel);

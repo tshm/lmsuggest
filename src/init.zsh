@@ -180,7 +180,7 @@ _as_show() {
     _AS_VIEWS[_AS_POS]=$_AS_COUNT
     (( ++_AS_COUNT ))
     local -i elapsed=$(( (EPOCHREALTIME - _AS_STARTED) * 1000000 ))
-    _as_send shown $_AS_SESSION "$_AS_SOURCE[_AS_POS]" "$elapsed"
+    _as_send shown $_AS_SESSION "${_AS_SOURCE[_AS_POS]%%:*}" "$elapsed"
   fi
 }
 _as_refresh() {
@@ -287,7 +287,7 @@ _as_accept() {
   _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
   _AS_ORIGINAL=''
-  if [[ $_AS_SOURCE[_AS_POS] != personal ]] && _as_allowed "$BUFFER"; then
+  if [[ ${_AS_SOURCE[_AS_POS]##*:} != personal ]] && _as_allowed "$BUFFER"; then
     _AS_ORIGINAL=$BUFFER _AS_BASELINE=$_AS_AUTO _AS_EDIT_PREFIX=$_AS_PREFIX
   fi
   _as_clear

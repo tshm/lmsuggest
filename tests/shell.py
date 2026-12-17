@@ -169,7 +169,8 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
 
     model = root/'chat.gguf'
     model.touch()
-    env.update(LMSUGGEST_MODEL=str(model), LMSUGGEST_SELECT='1', LMSUGGEST_LOOKAHEAD='0')
+    env.update(LMSUGGEST_MODEL=str(model), LMSUGGEST_SELECT='1', LMSUGGEST_LOOKAHEAD='0',
+               LMSUGGEST_HOME=str(root/'select-state'))
     shell = Shell(env, root)
     try:
         for line in ['print second word', 'print first word', 'print first word']:
@@ -184,7 +185,34 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         shell.type(b'\x1b[C')
         shell.wait_for(b'second word')
         inspect(shell, b'buffer=<print second word>')
+        shell.type(b'\x15print')
+        shell.wait_for(b'first word')
+        cli(env, 'check-llm')
+        shell.type(b' ')
+        shell.wait_for(b'second word')
+        shell.type(b'\x1b[1;5C')
+        inspect(shell, b'buffer=<print second>')
+        shell.type(b'\x15print')
+        shell.wait_for(b'first word')
+        cli(env, 'check-llm')
+        shell.type(b' ')
+        shell.wait_for(b'second word')
+        shell.type(b'\x1b')
+        shell.wait_for(b'\x1b[11D')
+        inspect(shell, b'ghost=<>')
         shell.run('\x15unset LMSUGGEST_SELECT')
+        shell.type(b'print ')
+        shell.wait_for(b'first word')
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
+    model.unlink()
+    env.update(LMSUGGEST_HOME=str(root/'no-model-state'))
+    shell = Shell(env, root)
+    try:
+        shell.run('print first word')
         shell.type(b'print ')
         shell.wait_for(b'first word')
     finally:

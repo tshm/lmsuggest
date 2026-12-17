@@ -100,7 +100,9 @@ impl Rank {
 impl std::fmt::Display for Rank {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let source = if self.reason.contains(" · same project · ") {
-            "same project context"
+            if self.reason.ends_with(" · model selection") { "same project context · model selection" }
+            else if self.reason.ends_with(" · model abstained") { "same project context · model abstained" }
+            else { "same project context" }
         } else {
             &self.reason
         };
