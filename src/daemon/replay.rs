@@ -360,6 +360,7 @@ impl Replay {
         if let Some(prev) = self.recent.first().filter(|_| status == 0) {
             self.work.observe("", prev, &event.command);
         }
+        self.work.advance(&self.project, &event, true);
         self.history.db.record(&event, "", self.previous(), self.stamp, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
             self.history.transfers.observe("", &last.command, &event.command);
@@ -629,6 +630,14 @@ impl Replay {
             self.compare("jobsctl logs ", "")?;
             self.observe("ci verify feature/other".into(), 0, "")?;
             self.compare("ci diagnose ", "")?;
+        }
+        if self.work.mode == "task" {
+            self.compare("git co", "")?;
+            for (next, status, expected) in [("pwd", 0, "git commit"), ("git switch other", 0, ""), ("pwd", 1, "")] {
+                self.observe("git add .".into(), 0, "")?;
+                self.observe(next.into(), status, "")?;
+                self.compare("git co", expected)?;
+            }
         }
         // A deliberate Ctrl+X Ctrl+L after a wrong, unique history result.
         self.observe("buildctl diagnose".into(), 0, "Missing package: adapter")?;
@@ -975,6 +984,15 @@ mod tests {
             replay.compare("run ", "run c").unwrap();
             assert_eq!(replay.report.scores[0][2].top3, 0);
         }
+    }
+
+    #[test]
+    fn task_resumes_after_inspection_only() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.work.mode = "task".into();
+        replay.synthetic().unwrap();
+        assert_eq!((replay.work_score.gained, replay.work_score.lost), (1, 0));
+        assert!(replay.work_score.wrong <= replay.report.scores[0][PERSONAL].wrong);
     }
 
     #[test]

@@ -271,6 +271,31 @@ def check_work(env, root):
         cli(env, 'stop')
 
 
+    env.update(LMSUGGEST_WORK='task', LMSUGGEST_HOME=str(root/'task-state'))
+    shell = Shell(env, root)
+    other = Shell(env, root)
+    try:
+        shell.run('function git { return 0; }')
+        shell.run('git add .')
+        shell.run('pwd')
+        shell.type(b'git co')
+        shell.wait_for(b'mmit')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'resume commit')
+        for s, action in [(other, 'pwd'), (shell, '\x15lmsuggest-pause'),
+                          (shell, 'lmsuggest-resume'), (shell, 'cd /')]:
+            s.run(action)
+            s.type(b'git co')
+            s.wait_for(b'git co')
+            s.type(b'\x18\x02')
+            s.wait_for(b'ghost=<>')
+            s.type(b'\x15')
+    finally:
+        other.close()
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_doctor(env, root):
     state = root/'doctor-state'
     model = root/'local.gguf'

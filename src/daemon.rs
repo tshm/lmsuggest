@@ -504,6 +504,7 @@ impl State {
                 }
                 let previous = previous.filter(|_| !s.gap && last.is_some_and(|e| e.typed));
                 self.store.record(&event, root, previous, stamp, Some(origin))?;
+                s.work.advance(root, &event, typed);
                 s.gap = false;
                 if typed && status == 0 {
                     if let Some(e) = prior.filter(|e| e.typed) {
@@ -531,6 +532,10 @@ impl State {
                 if let Some(session) = self.sessions.get_mut(*sid) {
                     session.cancel();
                     session.gap = true;
+                    if session.work.mode == "task" {
+                        session.work = Workflows::default();
+                        session.work.mode = "task".into();
+                    }
                 }
                 if let Some(last) = self.recent.iter_mut().find(|e| e.sid == *sid) {
                     last.typed = false;

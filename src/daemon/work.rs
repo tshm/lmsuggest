@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Workflows {
     pub mode: String,
+    staged: Option<(String, u8)>,
     examples: VecDeque<Example>,
 }
 
@@ -67,11 +68,24 @@ fn shape(line: &str) -> Option<(String, &str)> {
 
 impl Workflows {
     pub fn supported(mode: &str) -> bool {
-        matches!(mode, "structure" | "embedding" | "both")
+        matches!(mode, "structure" | "embedding" | "both" | "task")
+    }
+
+    pub fn advance(&mut self, project: &str, event: &Event, typed: bool) {
+        if self.mode != "task" { return; }
+        self.staged = match event.command.as_str() {
+            _ if !typed || event.status != 0 => None,
+            "pwd" | "date" | "whoami" => self.staged.take()
+                .filter(|(root, n)| root == project && *n < 2).map(|(root, n)| (root, n+1)),
+            cmd if cmd.starts_with("git add ") && !cmd.contains(crate::SHELL_OPERATORS)
+                && cmd[8..].split_whitespace().any(|s| !s.starts_with('-')) => Some((project.into(), 0)),
+            _ => None,
+        };
     }
 
     pub fn observe(&mut self, project: &str, source: &Event, next: &str) {
         if !Self::supported(&self.mode) { return; }
+        if self.mode == "task" { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
         let Some((target, arg)) = next.rsplit_once(' ') else { return };
         if arg != value || target.contains(crate::SHELL_OPERATORS) || is_ssh(next) { return; }
@@ -82,6 +96,15 @@ impl Workflows {
 
     pub(super) fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
         if !Self::supported(&self.mode) { return; }
+        if self.mode == "task" {
+            if self.staged.as_ref().is_some_and(|(root, n)| root == project && *n > 0)
+                && input.starts_with("git ") && "git commit".starts_with(input) && input != "git commit"
+                && items.is_empty()
+            {
+                items.push(Candidate::new("git commit".into(), "task · resume commit preparation".into(), 78.).sourced(Source::Personal));
+            }
+            return;
+        }
         let Some((shape, value)) = shape(&source.command) else { return };
         let Some((head, _)) = input.rsplit_once(' ') else { return };
         let mut first = None;

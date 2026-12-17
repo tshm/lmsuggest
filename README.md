@@ -138,6 +138,8 @@ eval "$(lmsuggest init zsh)"
 ```
 
 ## Compare predictions on a history file
+`LMSUGGEST_WORK=task` resumes commit preparation after a successful `git add` and up to two incidental `pwd`, `date` or `whoami` commands. Type `git co` to see the suggestion. Failures, switching tasks or pausing end the task. Compare with `eval --synthetic --work task`.
+
 
 For `LMSUGGEST_WORK=embedding` or `both`, set `LMSUGGEST_VECTORS` before daemon startup to a local UTF-8 file (≤16 MiB, one verb followed by equal-width space-separated floating point coordinates per line, no header). Compare using `eval --synthetic --work embedding` or `both`. Unknown verbs or missing vectors fall back to structure. No download or persistent index.
 
