@@ -143,9 +143,12 @@ eval "$(lmsuggest init zsh)"
 lmsuggest eval ./history.zsh
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
+lmsuggest eval --synthetic --select
 ```
 
 `--llm` は起動済みの互換デーモンにのみ接続します。停止中なら評価前に `lmsuggest start` を実行してください。評価自体はデーモンの起動・更新を行いません。
+
+`--select` は `--llm` とは別の非表示実験です。選択指示に対応するローカルChatMLモデルを指定した状態で、同じデーモンに接続してください。`personal` の安全な上位候補から番号で選んだ結果を `select` として比較します。`ABSTAIN` は自動表示のみ抑制します。生成専用の terllm、停止中、無効な回答、期限切れでは元の順位を維持します。実際のシェル表示には反映しません。
 
 `--llm` では高速予測 `personal` に対する `personal+llm` の追加正解 `gained` と失った正解 `lost` を入力ごとに数えます。履歴の末尾 N 件だけを評価するには `--holdout N`。次の編集までの時間は既定で仮の500msです。`--edit-ms-file FILE` で時系列順の全対象イベントに1行ずつミリ秒を指定できます。`NA` は未測定、`pending` は導入判断保留です。
 

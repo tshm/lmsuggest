@@ -143,9 +143,12 @@ eval "$(lmsuggest init zsh)"
 lmsuggest eval ./history.zsh
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
+lmsuggest eval --synthetic --select
 ```
 
 `--llm` only connects to a compatible running daemon. If stopped, run `lmsuggest start` separately. Replay never starts or upgrades the daemon.
+
+Use `--select` instead of `--llm` to evaluate an instruction-following ChatML model on the same running daemon. Compare `select` with `personal`: only a safe candidate number or `ABSTAIN` (hide automatic display, keep manual choices) is valid. Generation-only terllm, unavailable models, invalid and late replies retain the original ranking. This never changes live suggestions.
 
 Compare `personal+llm` with `personal` using `gained` and `lost` for event-level top-one changes. For history, `--holdout N` scores the last N eligible events. `--edit-ms-file FILE` supplies one next-edit interval in milliseconds per eligible event in chronological order instead of simulating 500 ms. `NA` means unavailable; `pending` is not rollout approval.
 
