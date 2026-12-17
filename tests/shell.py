@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
         if "Reply PATH" in prompt:
             text = "PATH tests/test_{}__unit.py"
         if "1-based index" in prompt:
-            text = "2"
+            text = "99" if "builds explain" in prompt else "2"
         if prompt.endswith("<|cmd|>"):
             if "slow-check" in prompt:
                 time.sleep(.25)
@@ -242,6 +242,9 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'rules', '--llm'],
                                          env=rules_env, timeout=10)
         assert b'gained=2 ' in report, report
+        corpus = subprocess.check_output([BIN, 'eval', '--corpus', '--llm'], env=rules_env, timeout=5)
+        assert any(b'llm task=select n=2' in line and b'invalid=1' in line for line in corpus.splitlines()), corpus
+        assert b'llm task=abstain n=2' in corpus, corpus
         for action in ['forget-patterns', 'clear']:
             shell.run('true slow.c')
             shell.run('print slow.o')

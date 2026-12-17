@@ -1,7 +1,6 @@
 use super::*;
 
-// One workflow per split/tool. The last field is the independently authored oracle:
-// completion, second/first candidate, or neither. Never use it as model input.
+// Split, producer, prefix, completion value, selection value, missing value.
 const FLOWS: [(&str, &str, &str, &str, &str, &str); 6] = [
     ("train", "pods list", "pods logs ", "amber", "ochre", "plum"),
     ("train", "tasks queue", "tasks show ", "elm", "oak", "pine"),
@@ -41,12 +40,16 @@ impl Example {
             && self.choices.iter().all(|c| permitted(self.prefix, c))
     }
 
-    fn infer(&self, conn: &mut BufReader<UnixStream>) -> Result<String> {
-        if self.choices.is_empty() { return generate(conn, &self.context(), &[]); }
+    fn infer(&self, conn: &mut BufReader<UnixStream>) -> Result<Option<String>> {
+        if self.choices.is_empty() {
+            let reply = llm(generate(conn, &self.context(), &[])?);
+            return Ok(model_allowed(self.prefix, &reply).then_some(reply.line));
+        }
         match choose(conn, &self.context(), &self.choices) {
-            Decision::Pick(i) => Ok(self.choices[i].line.clone()),
-            Decision::Abstain => Ok(String::new()),
-            _ => Err("invalid or failed selection".into()),
+            Decision::Pick(i) => Ok(Some(self.choices[i].line.clone())),
+            Decision::Abstain => Ok(Some(String::new())),
+            Decision::Invalid => Ok(None),
+            Decision::Failed => Err("selection transport failed".into()),
         }
     }
 }
@@ -95,8 +98,8 @@ impl Metrics {
         let s = &self.score;
         if s.cases == 0 { println!("{name} task={task} NA"); return; }
         let warm = self.warm.checked_div((s.cases - 1) as u128).map_or("NA".into(), |n| n.to_string());
-        println!("{name} task={task} n={} correct={} shown={} wrong={} net_keys={} abstain={} gained={} lost={} first_ns={} subsequent_mean_ns={warm}",
-            s.cases, s.top1, s.shown, s.wrong, s.saved, s.abstained, s.gained, s.lost, self.first);
+        println!("{name} task={task} n={} correct={} shown={} wrong={} net_keys={} abstain={} invalid={} gained={} lost={} first_ns={} subsequent_mean_ns={warm}",
+            s.cases, s.top1, s.shown, s.wrong, s.saved, s.abstained, s.invalid, s.gained, s.lost, self.first);
     }
 }
 
@@ -123,8 +126,17 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             fast.record(row, baseline, baseline, start.elapsed().as_nanos());
             if let Some(conn) = replay.model.as_mut().filter(|_| task == "complete" || !model::terllm()) {
                 let start = Instant::now();
-                let answer = row.infer(conn)?;
-                current.record(row, &answer, baseline, start.elapsed().as_nanos());
+                match row.infer(conn) {
+                    Ok(Some(answer)) => current.record(row, &answer, baseline, start.elapsed().as_nanos()),
+                    Ok(None) => {
+                        current.score.invalid += 1;
+                        current.record(row, baseline, baseline, start.elapsed().as_nanos());
+                    }
+                    Err(err) => {
+                        eprintln!("LLM unavailable: {err}; retaining fast predictions");
+                        replay.model = None;
+                    }
+                }
             }
         }
         fast.print("fast", task);
