@@ -48,7 +48,7 @@ Hide explanations by default. On request, show the suggestion's source, how it r
 
 ## Model and data handling
 
-The LLM is optional. Put a build of llama.cpp's `llama-server` with Unix domain socket support on `PATH`, or set `LMSUGGEST_LLAMA_SERVER` to the executable's absolute path. The following command downloads the [lxask GGUF](https://huggingface.co/arxhr007/lxask) (about 986 MB) and verifies its SHA-256 checksum:
+The LLM is optional. Put a build of llama.cpp's `llama-server` with Unix domain socket and token logprob support on `PATH`, or set `LMSUGGEST_LLAMA_SERVER` to the executable's absolute path. The following command downloads the [terllm v5 GGUF](https://huggingface.co/partum/terllm/tree/main/v5) (about 105 MB) and verifies its SHA-256 checksum:
 
 ```sh
 lmsuggest download

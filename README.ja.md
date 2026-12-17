@@ -113,14 +113,16 @@ LLM 関連の行では、現在の環境のファイルと、稼働中のデー�
 
 ## ローカルLLMを使う（任意）
 
-[後続入力の予測に使うモデル](https://huggingface.co/arxhr007/lxask)は [lxask](https://github.com/arxhr007/lxask) の量子化済みGGUFです。履歴やルールで候補がない場合だけ自動推論します。`Ctrl+X` → `Ctrl+L` で追加候補を要求し、`Ctrl+X` → `Ctrl+N` で切り替えられます。表示中の候補を上書きせず、同点・安全上の抑制・学習済みの列指定を迂回しません。入力変更や一時停止で推論をキャンセルします。
+既定の [terllm v5 Q4_K_M](https://huggingface.co/partum/terllm/tree/main/v5) は入力途中で履歴やルールに候補がないときに自動推論し、各トークンの確信度が0.8以上の部分を単語単位で提案します。空行では高速予測のみを使います。`Ctrl+X` → `Ctrl+L` で追加候補を要求し、`Ctrl+X` → `Ctrl+N` で切り替えられます。表示中の候補を上書きせず、同点・安全上の抑制・学習済みの列指定を迂回しません。入力変更や一時停止で推論をキャンセルします。
+
+lxask から移行するには `lmsuggest download` を実行してデーモンを再起動します。`LMSUGGEST_MODEL` を指定した場合はそちらが優先され、ファイル名が `terllm-` で始まれば専用形式、それ以外は従来の ChatML 形式を使います。
 
 `lmsuggest eval --synthetic --llm --next-ms 500` でモデルなし・従来方式・候補なし時のみの方式を比較できます。次のキー入力までの時間は仮定値で、既定は500ミリ秒です。
 
 `lmsuggest check-llm` で共有デーモンを通して実際に推論し、所要時間を表示します。必要ならデーモンを起動し、モデルを読み込みます。応答が得られない場合は終了コードが非ゼロになります。固定のテスト入力を使い、履歴は参照・変更しません。
 
 1. Unixドメインソケット対応の [llama.cpp](https://github.com/ggml-org/llama.cpp) の `llama-server` を `PATH` に置きます。CPUで使う場合は[実行環境に合わせたビルド手順](docs/poc-spec.md#model-and-data-handling)を推奨します。
-2. 次のコマンドでモデル（約986 MB）をダウンロードし、SHA-256を検証します。既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` にファイルの絶対パスを指定します。
+2. 次のコマンドでモデル（約105 MB）をダウンロードし、SHA-256を検証します。既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` にファイルの絶対パスを指定します。
 
    ```sh
    lmsuggest download
@@ -198,6 +200,7 @@ Ryzen 7 PRO 8840U（WSL2、CPUのみ）で、同じモデルを使った13例の
 ## Inspired by
 
 - [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) — 入力中のコマンドの右側に候補を薄く表示し、`→` で採用する操作に着想を得ました。
-- [lxask](https://github.com/arxhr007/lxask) — シェルコマンドの生成にローカルLLMを使う発想を取り入れました。lmsuggestでLLM補完を有効にすると、既定でlxaskのGGUFモデルを使います。
+- [terllm](https://github.com/partum55/terllm) — 既定の補完モデルと確信度による表示判定。
+- [lxask](https://github.com/arxhr007/lxask) — 初期のローカルコマンド生成モデル。
 
 ほかのシェル予測ツールとの比較は[関連プロジェクトと研究](docs/related-work.md)をご覧ください。

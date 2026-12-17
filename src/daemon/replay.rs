@@ -175,7 +175,10 @@ impl Replay {
             writeln!(conn.get_mut(), "eval-model")?;
             let mut status = String::new();
             conn.read_line(&mut status)?;
-            if status != "ready\n" {
+            if matches!(status.trim(), "ready" | "terllm") && (status.trim() == "terllm") != model::terllm() {
+                return Err("model configuration differs from daemon; run lmsuggest stop and retry".into());
+            }
+            if !matches!(status.trim(), "ready" | "terllm") {
                 return Err("--llm requires a local GGUF model and llama-server; restart the daemon after installation".into());
             }
             Some(conn)
@@ -272,7 +275,7 @@ impl Replay {
         ];
         let delay = debounce(input);
         let legacy = !ambiguous && !from_column && delay < self.budget
-            && (!input.is_empty() || !self.recent.is_empty())
+            && (!input.is_empty() || (!model::terllm() && !self.recent.is_empty()))
             && !input.contains(crate::SHELL_OPERATORS);
         let allowed = fast.len() < CHOICE_LIMIT && model_allowed_in_context(&ctx, ambiguous, filtered, from_column);
         let fallback = legacy && fast.is_empty() && allowed;

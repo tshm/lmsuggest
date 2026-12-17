@@ -287,7 +287,8 @@ impl State {
                 writeln!(&*conn, "{}", serde_json::json!(status))?;
             }
             ["eval-model"] => {
-                writeln!(&*conn, "{}", if self.worker.is_some() { "ready" } else { "disabled" })?;
+                let status = if self.worker.is_none() { "disabled" } else if model::terllm() { "terllm" } else { "ready" };
+                writeln!(&*conn, "{status}")?;
             }
             ["eval-model", request] => {
                 let (prompt, input): (String, String) = serde_json::from_str(request)?;
@@ -727,7 +728,7 @@ fn debounce(input: &str) -> u64 {
 
 fn model_allowed_in_context(ctx: &Context<'_>, tied: bool, filtered: usize, column: bool) -> bool {
     !column && filtered == 0 && !tied
-        && (!ctx.input.is_empty() || !ctx.recent.is_empty())
+        && (!ctx.input.is_empty() || (!model::terllm() && !ctx.recent.is_empty()))
         && !ctx.input.contains(crate::SHELL_OPERATORS)
         && !ctx.input.starts_with("cd ")
         && !(ctx.input.is_empty() && ctx.recent.first().is_some_and(|e| is_ssh(&e.command)))
@@ -771,6 +772,28 @@ fn clean_output(s: &str) -> (String, bool) {
     (output, incomplete || lines.next().is_some())
 }
 fn prompt(ctx: &Context<'_>, choices: &[Candidate]) -> String {
+    if model::terllm() {
+        // Do not run commands, read environment variables or scan directories for the model.
+        let clean = |s: &str, limit| s.chars().take(limit).collect::<String>().replace("<|", "< |");
+        let mut text = format!("<|cwd|>{}<|ls|><|git|><|env|>\n<|hist|>", clean(ctx.cwd.unwrap_or(""), 200));
+        let recent = &ctx.recent[..ctx.recent.len().min(4)];
+        for e in recent.iter().rev().filter(|e| e.same_session) {
+            if !text.ends_with("<|hist|>") { text.push('\n'); }
+            text.push_str("$ ");
+            text.push_str(&clean(&e.command, 140));
+            if e.status != 0 { text.push_str(&format!("  # exit {}", e.status)); }
+        }
+        if let Some(e) = recent.first().filter(|e| e.same_session && !e.output.is_empty()) {
+            text.push_str(if e.status == 0 { "<|out|>" } else { "<|err|>" });
+            text.push_str(&clean(&e.output, 240));
+        }
+        for (i, c) in choices.iter().take(CHOICE_LIMIT).enumerate() {
+            text.push_str(if i == 0 { "<|cand|>" } else { "\n" });
+            text.push_str(&clean(&c.line, 100));
+        }
+        text.push_str("<|cmd|>");
+        return text;
+    }
     let recent: Vec<_> = ctx
         .recent
         .iter()
@@ -824,8 +847,12 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
             }
             Ok(Work::Check(mut conn)) => {
                 let start = Instant::now();
-                let probe = "<|im_start|>user\nComplete git statu<|im_end|>\n<|im_start|>assistant\n```bash\n";
-                let _ = match model.generate(probe.into(), "", &AtomicBool::new(false)) {
+                let (probe, input) = if model::terllm() {
+                    ("<|cwd|>~/work/demo<|ls|><|git|><|env|>\n<|hist|>$ git diff<|out|>diff --git a/main.rs b/main.rs<|cmd|>", "git sta")
+                } else {
+                    ("<|im_start|>user\nComplete git statu<|im_end|>\n<|im_start|>assistant\n```bash\n", "")
+                };
+                let _ = match model.generate(probe.into(), input, &AtomicBool::new(false)) {
                     Ok(line) if !line.trim().is_empty() => {
                         writeln!(conn, "LLM OK: inference in {} ms", start.elapsed().as_millis())
                     }

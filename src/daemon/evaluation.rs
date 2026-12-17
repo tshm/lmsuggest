@@ -300,7 +300,7 @@ fn git_add_learns_which_rows_and_when_to_stage_all() {
 }
 
 #[test]
-fn tie_cancels_pending_lookahead() {
+fn tie_cancels_pending_completion() {
     let mut state = test_state("tie");
     let (worker, jobs) = mpsc::channel();
     state.worker = Some(worker);
@@ -309,17 +309,17 @@ fn tie_cancels_pending_lookahead() {
         &[crate::PROTOCOL, "s", "", "", ""][..],
         &["capture", "s", "1", r#""NAMES\napi\nworker""#],
         &["finish", "s", "1", "/", "0", "docker ps", "typed"],
-        &["predict", "s", "1", "/", ""],
+        &["predict", "s", "1", "/", "docker x"],
     ] {
         state.message(&conn, fields).unwrap();
     }
-    let Work::Predict(lookahead) = jobs.try_recv().unwrap() else {
-        panic!("expected lookahead");
+    let Work::Predict(pending) = jobs.try_recv().unwrap() else {
+        panic!("expected pending completion");
     };
     state
         .message(&conn, &["predict", "s", "2", "/", "docker logs "])
         .unwrap();
-    assert!(lookahead.cancel.load(Ordering::Acquire));
+    assert!(pending.cancel.load(Ordering::Acquire));
     state.message(&conn, &["more", "s", "2"]).unwrap();
     assert!(jobs.try_recv().is_err(), "tie started another inference");
 }

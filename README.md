@@ -119,10 +119,10 @@ Run `lmsuggest check-llm` to test inference through the shared daemon. It starts
 
 Automatic inference runs only when history and rules have no suggestion. Press `Ctrl+X` then `Ctrl+L` to request an alternative, then `Ctrl+X` then `Ctrl+N` to cycle. A reply never replaces a visible suggestion. Ties, safety filters and learned columns cannot be overridden. Editing or pausing cancels pending inference.
 
-The default [model download](https://huggingface.co/arxhr007/lxask) is a quantized GGUF version of [lxask](https://github.com/arxhr007/lxask).
+The default is [terllm v5 Q4_K_M](https://huggingface.co/partum/terllm/tree/main/v5). It continues typed input, keeping only whole words above the 0.8 token confidence threshold. Empty prompts use the fast predictor only. When upgrading from lxask, run `lmsuggest download` and restart the daemon. `LMSUGGEST_MODEL` overrides the default: filenames starting with `terllm-` use the shell completion format; others use ChatML as before.
 
 1. Put [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` on your `PATH`. It must support Unix domain sockets. For CPU inference, see the [hardware-specific build instructions](docs/poc-spec.md#model-and-data-handling).
-2. Run the following command to download the model (about 986 MB) and verify its SHA-256 checksum. If you already have a GGUF file, skip the download and set `LMSUGGEST_MODEL` to its absolute path before initializing lmsuggest.
+2. Run the following command to download the model (about 105 MB) and verify its SHA-256 checksum. If you already have a GGUF file, skip the download and set `LMSUGGEST_MODEL` to its absolute path before initializing lmsuggest.
 
    ```sh
    lmsuggest download
@@ -200,6 +200,7 @@ Further reading:
 ## Inspired by
 
 - [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) — showing a suggestion inline as you type and letting you accept it with `→`.
-- [lxask](https://github.com/arxhr007/lxask) — running a language model locally for shell commands. lmsuggest uses lxask’s GGUF model for optional command completion.
+- [terllm](https://github.com/partum55/terllm) — the default shell completion model and confidence policy.
+- [lxask](https://github.com/arxhr007/lxask) — the original local command generation model.
 
 See [Related work](docs/related-work.md) for a comparison with other shell prediction tools.
