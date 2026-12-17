@@ -157,6 +157,7 @@ eval "$(lmsuggest init zsh)"
 
 ```sh
 lmsuggest learn lora on    # 以降の実行が対象。統計とは別の同意
+# LMSUGGEST_BASE に学習許可のあるローカル Transformers ディレクトリを指定。未指定なら履歴順位を学習
 lmsuggest eval --lora      # オフライン学習と比較。自動適用なし
 lmsuggest learn lora off   # 同意撤回と学習例・個人版の削除
 lmsuggest eval ./history.zsh

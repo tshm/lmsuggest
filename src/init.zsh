@@ -130,14 +130,14 @@ _as_before() {
   if [[ ${LMSUGGEST_LOOKAHEAD-0} == 1 ]]; then
     _AS_PREPARE=1
     for word in ${(z)3}; do
-      case ${word:t} in
+      case ${${(Q)word}:t} in
         ssh|ssh-copy-id|mosh|scp|sftp) _AS_PREPARE=0; break ;;
       esac
     done
   fi
   # Exclude interactive, nested, compound and sensitive commands, including aliases.
   for word in ${(z)3}; do
-    case ${word:t} in
+    case ${${(Q)word}:t} in
       ssh|ssh-copy-id|mosh|scp|sftp|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault|*'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 0;;
     esac
   done

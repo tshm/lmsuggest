@@ -18,8 +18,8 @@ impl Adapter {
     fn delta(&self, x: usize, y: usize) -> f64 {
         self.a[x][0] * self.b[y][0] + self.a[x][1] * self.b[y][1]
     }
-    fn step(&mut self, x: usize, winner: usize, loser: usize, margin: f64) {
-        if winner == loser { return; }
+    fn step(&mut self, x: usize, winner: usize, loser: usize, margin: f64) -> bool {
+        if winner == loser { return false; }
         let diff = margin + self.delta(x, winner) - self.delta(x, loser);
         let update = 0.3 / (1. + diff.exp());
         for k in 0..2 {
@@ -29,6 +29,7 @@ impl Adapter {
             self.b[winner][k] += dy;
             self.b[loser][k] -= dy;
         }
+        true
     }
     fn pick(&self, prefix: &str, items: &[Candidate]) -> usize {
         let x = slot(prefix);
@@ -77,8 +78,63 @@ impl Comparison {
     }
 }
 
+type Scores = HashMap<String, [f64; 2]>;
+
+fn causal_id(path: &Path) -> Result<String> {
+    let mut digest = Sha256::new();
+    let mut files = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+    files.sort_by_key(|entry| entry.file_name());
+    for entry in files {
+        let file = entry.path();
+        if !file.is_file() { continue; }
+        digest.update(entry.file_name().as_encoded_bytes());
+        let mut reader = File::open(file)?;
+        digest.update(reader.metadata()?.len().to_le_bytes());
+        io::copy(&mut reader, &mut digest)?;
+    }
+    Ok(format!("causal-v1:{:x}", digest.finalize()))
+}
+
+fn causal_train(path: &Path, rows: &[String]) -> Result<(String, Scores)> {
+    use std::process::{Command, Stdio};
+    let mut examples = Vec::new();
+    for row in rows {
+        let (line, _, _): (String, String, u64) = serde_json::from_str(row)?;
+        let prefix = replay::prefix(&line);
+        if !prefix.is_empty() { examples.push((prefix.to_string(), line[prefix.len()..].to_string())); }
+    }
+    let mut child = Command::new("python3").args(["-I", "-c", include_str!("lora.py")]).arg(path)
+        .env("HF_HUB_OFFLINE", "1").env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let sent = serde_json::to_writer(child.stdin.take().unwrap(), &examples);
+    let output = child.wait_with_output()?;
+    if !output.status.success() { return Err("causal training failed: check local model, tokenizer, CPU torch and transformers".into()); }
+    sent?;
+    let weights = String::from_utf8(output.stdout)?;
+    let (_, _, scores): (serde_json::Value, serde_json::Value, Scores) = serde_json::from_str(&weights)?;
+    Ok((weights, scores))
+}
+
+fn causal_pick(scores: &Scores, prefix: &str, items: &[Candidate]) -> [usize; 2] {
+    let mut top = [0; 2];
+    let mut best = [f64::NEG_INFINITY; 2];
+    for (i, c) in items.iter().take(CHOICE_LIMIT).enumerate() {
+        if replay::prefix(&c.line) != prefix { return [0; 2]; }
+        let Some(pair) = scores.get(&format!("{:x}", Sha256::digest(&c.line))) else { return [0; 2] };
+        for k in 0..2 {
+            if pair[k] > best[k] { best[k] = pair[k]; top[k] = i; }
+        }
+    }
+    top
+}
+
 pub(super) fn evaluate(args: &[String]) -> Result<()> {
-    if args.len() > 1 || args.first().is_some_and(|base| base != BASE) { return Err("incompatible history base".into()); }
+    let causal = std::env::var_os("LMSUGGEST_BASE").map(std::path::PathBuf::from);
+    let base = match &causal {
+        Some(path) => causal_id(path)?,
+        None => BASE.into(),
+    };
+    if args.len() > 1 || args.first().is_some_and(|expected| expected != &base) { return Err("incompatible adapter base".into()); }
     crate::private_dir()?;
     let store = Store::open(&home().join("history.sqlite3"))?;
     let (epoch, rows) = store.lessons("lora")?.ok_or("no consent: learn lora on")?;
@@ -88,6 +144,11 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
     let validation = n * 4 / 5;
     let history = Store::open(Path::new(":memory:"))?;
     let mut adapter = Adapter::new();
+    let compiled = if let Some(path) = &causal {
+        let trained = causal_train(path, &rows[..train])?;
+        if causal_id(path)? != base { return Err("base changed during training".into()); }
+        Some(trained)
+    } else { None };
     let mut scores = [Comparison::default(), Comparison::default()];
     let mut updates = 0;
     for (i, data) in rows.iter().enumerate() {
@@ -100,30 +161,35 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
         items.truncate(CHOICE_LIMIT);
         if !prefix.is_empty() && removed == 0 && items.len() >= 2 && !tied(&items) {
             if i < train {
-                if let Some(target) = items.iter().find(|c| c.line == line) {
+                if let Some(target) = items.iter().find(|c| c.line == line && compiled.is_none()) {
                     let x = slot(prefix);
                     let y = slot(&line[prefix.len()..]);
                     for other in items.iter().filter(|c| c.line != line) {
-                        adapter.step(x, y, slot(&other.line[prefix.len()..]), (target.rank.score - other.rank.score) / 8.);
-                        updates += 1;
+                        updates += usize::from(adapter.step(x, y, slot(&other.line[prefix.len()..]), (target.rank.score - other.rank.score) / 8.));
                     }
                 }
             } else {
                 let inference = Instant::now();
-                let pick = adapter.pick(prefix, &items);
-                scores[usize::from(i >= validation)].add(items[0].line == line, items[pick].line == line,
+                let [before, pick] = match &compiled {
+                    Some((_, scores)) => causal_pick(scores, prefix, &items),
+                    None => [0, adapter.pick(prefix, &items)],
+                };
+                scores[usize::from(i >= validation)].add(items[before].line == line, items[pick].line == line,
                     line[prefix.len()..].chars().count().saturating_sub(1), start, inference);
             }
         }
         let event = Event { command: line, cwd: String::new(), status: 0, output: String::new(), incomplete: false, age: 0, same_session: true };
         history.record(&event, &root, None, stamp, Some("typed"))?;
     }
-    if updates == 0 || scores.iter().any(|s| s.n == 0) { println!("insufficient comparable examples: events={n}"); return Ok(()); }
+    if (compiled.is_none() && updates == 0) || scores.iter().any(|s| s.n == 0) { println!("insufficient comparable examples: events={n}"); return Ok(()); }
     let (valid, validation_report) = scores[0].report();
     let (passed, test) = scores[1].report();
     let report = format!("events={n} train={train} validation=[{validation_report}] test=[{test}]");
-    let weights = serde_json::to_string(&(adapter.a, adapter.b))?;
-    let version = store.publish("lora", &epoch, BASE, &weights, &report, valid && passed)?.ok_or("consent changed; discarded")?;
-    println!("lora version={version} base={BASE} {report} eligible={} not applied", valid && passed);
+    let weights = match compiled {
+        Some((weights, _)) => weights,
+        None => serde_json::to_string(&(adapter.a, adapter.b))?,
+    };
+    let version = store.publish("lora", &epoch, &base, &weights, &report, valid && passed)?.ok_or("consent changed; discarded")?;
+    println!("lora version={version} base={base} {report} eligible={} not applied", valid && passed);
     Ok(())
 }

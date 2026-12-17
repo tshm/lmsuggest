@@ -1,0 +1,41 @@
+"""Optional CPU Transformers check; creates a real tiny local causal LM, no download."""
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
+import torch
+from shell import BIN, Shell, cli
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    base = root/'base'
+    torch.manual_seed(0)
+    vocab = {'<unk>': 0, 'print': 1, 'legacy': 2, 'recent': 3, 'pwd': 4, 'true': 5}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token='<unk>'))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token='<unk>').save_pretrained(base)
+    model = GPT2LMHeadModel(GPT2Config(vocab_size=len(vocab), n_layer=1, n_head=1, n_embd=8,
+                                      n_positions=32, tie_word_embeddings=False))
+    model.lm_head.weight.data.zero_()
+    model.save_pretrained(base)
+    env = dict(os.environ, HOME=directory, ZDOTDIR=directory, PATH=f'{BIN.parent}:{os.environ["PATH"]}',
+               LMSUGGEST_HOME=str(root/'state'), LMSUGGEST_BASE=str(base), LMSUGGEST_NO_PTY='1', TERM='xterm')
+    (root/'.zshrc').write_text('eval "$(lmsuggest init zsh)"\nPS1="AS> "\n')
+    shell = Shell(env, root)
+    try:
+        subprocess.run([BIN, 'learn', 'lora', 'on'], env=env, check=True)
+        for cmd in ['print legacy'] * 7 + ['print recent'] * 5 + ['print recent', 'pwd', 'true', 'pwd'] * 2:
+            shell.run(cmd)
+        job = subprocess.Popen([BIN, 'eval', '--lora'], env=env, stdout=subprocess.PIPE)
+        shell.type(b'print rec')
+        shell.wait_for(b'ent')
+        report = job.communicate(timeout=45)[0]
+        assert job.returncode == 0 and b'base=causal-v1:' in report and b'not applied' in report, report
+        print(report.decode())
+        cli(env, 'clear')
+        assert (base/'model.safetensors').is_file()
+    finally:
+        shell.close()
+        cli(env, 'stop')

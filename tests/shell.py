@@ -287,9 +287,10 @@ def check_adapter(env, root):
     shell = Shell(env, root)
     try:
         shell.run('print earlier')
+        shell.run('function ssh { return 0; }')
         assert b'no consent' in run('eval', '--lora', ok=False)
         run('learn', 'lora', 'on')
-        for line in ['false', 'print private-data', ' print hidden', 'lmsuggest-pause',
+        for line in ['false', 'print private-data', ' print hidden', r'\ssh user@staging', "'ssh' user@staging", 'lmsuggest-pause',
                      'print paused', 'lmsuggest-resume']:
             shell.run(line)
         assert b'0/10' in run('eval', '--lora')

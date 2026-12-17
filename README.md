@@ -151,6 +151,7 @@ Set `LMSUGGEST_WORK=structure` before initialization to retrieve similar operati
 
 ```sh
 lmsuggest learn lora on    # prospective consent, independent of stats
+# Optional: set LMSUGGEST_BASE to a licensed local Transformers directory; otherwise adapt native history logits.
 lmsuggest eval --lora      # train and compare offline; never activates a version
 lmsuggest learn lora off   # revoke and erase personal examples and versions
 lmsuggest eval ./history.zsh
