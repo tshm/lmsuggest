@@ -10,17 +10,26 @@ struct Pair {
     winner: usize,
     remaining: usize,
     edited: bool,
+    preprocess_us: u64,
 }
 
 impl Pair {
     fn decode(row: &str) -> Result<Self> {
-        let (context, a, b, winner, remaining, edited): (Key, Key, Key, usize, usize, bool) = serde_json::from_str(row)?;
+        let (context, a, b, winner, remaining, edited, preprocess_us): (Key, Key, Key, usize, usize, bool, u64) = serde_json::from_str(row)?;
         if winner > 1 || a == b || remaining == 0 { return Err("invalid comparison".into()); }
-        Ok(Self { context, options: [a, b], winner, remaining, edited })
+        Ok(Self { context, options: [a, b], winner, remaining, edited, preprocess_us })
     }
 }
 
 fn key(text: &str) -> Key { Sha256::digest(text).into() }
+
+fn context_key(root: &str, prefix: &str) -> Key {
+    Sha256::new().chain_update(root).chain_update([0]).chain_update(prefix).finalize().into()
+}
+
+fn features(root: &str, prefix: &str, a: &str, b: &str) -> (Key, [Key; 2]) {
+    (context_key(root, prefix), [key(&a[prefix.len()..]), key(&b[prefix.len()..])])
+}
 
 pub(in crate::daemon) struct Choice {
     context: Key,
@@ -28,37 +37,39 @@ pub(in crate::daemon) struct Choice {
     prefix_len: usize,
     accepted: usize,
     manual: bool,
+    preprocess_us: u64,
 }
 
 impl Choice {
     pub(in crate::daemon) fn capture(session: &Session, id: &str, revision: &str, accepted: &str) -> Option<Self> {
         let r = session.request.as_ref()?;
-        if r.id != id || r.revision != revision.parse::<usize>().ok()? || r.tied || r.deferred
+        if session.gap || r.input.starts_with("cd ") || r.id != id || r.revision != revision.parse::<usize>().ok()? || r.tied || r.deferred
             || r.input.is_empty() || r.lines.len() != 2 || r.input.contains(crate::SHELL_OPERATORS) { return None; }
         let why = session.explanation.as_ref()?;
         if why.filtered > 0 || why.ranks.len() != 2 || why.ranks.iter().any(|rank|
             !matches!(rank.source, Source::History | Source::Project) || rank.reason.contains("model selection")) { return None; }
         let accepted = r.lines.iter().position(|line| line == accepted)?;
         if r.lines.iter().any(|line| is_ssh(line) || replay::prefix(line) != r.input) { return None; }
-        let len = r.input.len();
+        let root = project(&r.cwd);
+        let start = Instant::now();
+        let (context, candidates) = features(root, &r.input, &r.lines[0], &r.lines[1]);
         Some(Self {
-            context: key(&format!("{}\0{}", project(&r.cwd), r.input)),
-            candidates: [key(&r.lines[0][len..]), key(&r.lines[1][len..])],
-            prefix_len: len, accepted, manual: r.cycles > 0,
+            context, candidates, preprocess_us: start.elapsed().as_micros() as u64,
+            prefix_len: r.input.len(), accepted, manual: r.cycles > 0,
         })
     }
 
     pub(in crate::daemon) fn finish(self, db: &Store, root: &str, line: &str, origin: &str, original: &str) -> Result<()> {
         let Some(prefix) = line.get(..self.prefix_len) else { return Ok(()) };
-        if key(&format!("{root}\0{prefix}")) != self.context { return Ok(()); }
+        if context_key(root, prefix) != self.context { return Ok(()); }
         let Some(old) = original.strip_prefix(prefix) else { return Ok(()) };
         if key(old) != self.candidates[self.accepted] { return Ok(()); }
         let suffix = &line[self.prefix_len..];
         let Some(winner) = self.candidates.iter().position(|&k| k == key(suffix)) else { return Ok(()) };
         let edit = origin == "edited" && winner != self.accepted;
         if edit || (origin == "accepted" && self.manual && winner == self.accepted) {
-            let pair = (self.context, self.candidates[0], self.candidates[1], winner, suffix.chars().count(), edit);
-            db.lesson(KIND, &serde_json::to_string(&pair)?)?;
+            let pair = (self.context, self.candidates[0], self.candidates[1], winner, suffix.chars().count(), edit, self.preprocess_us);
+            db.lesson(KIND, &format!("v2:{}", serde_json::to_string(&pair)?))?;
         }
         Ok(())
     }
@@ -82,8 +93,10 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
     crate::private_dir()?;
     let db = Store::open(&home().join("history.sqlite3"))?;
     let (epoch, rows) = db.lessons(KIND)?.ok_or("no consent: learn preferences on")?;
-    let n = rows.len();
-    let pairs = rows.into_iter().map(|row| Pair::decode(&row)).collect::<Result<Vec<_>>>()?;
+    // Earlier records did not prove live eligibility or measure preprocessing.
+    let pairs = rows.iter().filter_map(|row| row.strip_prefix("v2:")).map(Pair::decode).collect::<Result<Vec<_>>>()?;
+    let n = pairs.len();
+    if n != rows.len() { println!("excluded legacy comparisons={}", rows.len() - n); }
     let edits = pairs.iter().filter(|p| p.edited).count();
     let contexts = pairs.iter().map(|p| p.context).collect::<HashSet<_>>().len();
     let second = pairs.iter().filter(|p| p.winner == 1).count();
@@ -97,6 +110,11 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
         votes.fit(pair);
         if with_dpo { policy.fit(pair); }
     }
+    let blob = if with_dpo {
+        let blob = policy.encode()?;
+        policy = dpo::Dpo::load(&blob)?;
+        blob
+    } else { String::new() };
     let mut light = [Comparison::default(), Comparison::default()];
     let mut reference = [Comparison::default(), Comparison::default()];
     let mut optimized = [Comparison::default(), Comparison::default()];
@@ -107,11 +125,12 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
         let start = Instant::now();
         let base = pair.winner == 0;
         reference[part].add(base, base, keys, start, start);
-        let start = Instant::now();
+        let cost = Duration::from_micros(pair.preprocess_us);
+        let start = Instant::now().checked_sub(cost).ok_or("invalid preprocessing duration")?;
         let voted = votes.pick(pair) == pair.winner;
         light[part].add(base, voted, keys, start, start);
         if with_dpo {
-            let start = Instant::now();
+            let start = Instant::now().checked_sub(cost).ok_or("invalid preprocessing duration")?;
             let chosen = policy.pick(&pair.context, &pair.options) == pair.winner;
             optimized[part].add(base, chosen, keys, start, start);
             versus_light[part].add(voted, chosen, keys, start, start);
@@ -127,7 +146,7 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
         if matches!(name, "dpo" | "vs-light") { passed &= valid && better; }
     }
     passed = passed && gate(&optimized, &mut report);
-    let version = db.publish(KIND, &epoch, dpo::BASE_ID, &policy.encode()?, &report, passed)?
+    let version = db.publish(KIND, &epoch, dpo::BASE_ID, &blob, &report, passed)?
         .ok_or("consent changed; discarded")?;
     println!("dpo version={version} {report} eligible={passed} not applied");
     Ok(())

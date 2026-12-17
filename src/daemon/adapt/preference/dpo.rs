@@ -34,7 +34,8 @@ impl Dpo {
 
     pub(in crate::daemon) fn live(&self, root: &str, prefix: &str, choices: &[Candidate]) -> usize {
         let [a, b] = choices else { return 0 };
-        self.pick(&key(&format!("{root}\0{prefix}")), &[key(&a.line[prefix.len()..]), key(&b.line[prefix.len()..])])
+        let (context, options) = features(root, prefix, &a.line, &b.line);
+        self.pick(&context, &options)
     }
 
     pub(super) fn encode(&self) -> Result<String> {

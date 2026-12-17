@@ -278,6 +278,21 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         cli(env, 'stop')
 
 
+def can_activate(run, report, version):
+    assert b'pty_n=10' in report, report
+    if b'eligible=true not applied' in report:
+        return True
+    # A slow runner must reject activation. Only the dedicated latency run
+    # requires the host to meet the performance targets.
+    assert '--latency' not in sys.argv, report
+    values = {k: int(v) for k, v in re.findall(rb'(\w+_max_us)=(\d+)', report)}
+    extra = values[b'adapter_max_us']
+    assert values[b'echo_max_us'] + extra >= 5000 or values[b'ghost_max_us'] + extra > 30000, report
+    run('adapter', 'use', version, ok=False)
+    print('Activation correctly rejected on slow host:', report)
+    return False
+
+
 def check_preferences(env, root):
     env = dict(env, LMSUGGEST_HOME=str(root/'prefs'), LMSUGGEST_NO_PTY='1',
                LMSUGGEST_STATS='0', HISTORY_IGNORE='private*')
@@ -367,8 +382,10 @@ def check_preferences(env, root):
                 shell.wait_for(b'light')
                 shell.run('\x1b[Cer')
         report = run('eval', '--dpo')
-        assert b'vs-light validation=[improved' in report and b'eligible=true' in report, report
+        assert b'vs-light validation=[improved' in report, report
         version = re.search(rb'dpo version=(\d+)', report)[1].decode()
+        if not can_activate(run, report, version):
+            return
         run('adapter', 'use', version)
         shell.close()
         run('stop')
@@ -427,7 +444,9 @@ def check_adapter(env, root):
         shell.run('\x1b[C-edited')
         assert b'incompatible' in run('eval', '--lora', 'other', ok=False)
         report = run('eval', '--lora')
-        assert b'events=20' in report and b'eligible=true not applied' in report, report
+        assert b'events=20' in report and b'test=[improved' in report, report
+        if not can_activate(run, report, '1'):
+            return
         for _ in range(2):
             shell.type(b'print leg')
             shell.wait_for(b'acy')
