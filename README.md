@@ -165,6 +165,22 @@ To disable all output capture, add `export LMSUGGEST_NO_PTY=1` before initializa
 
 On a Ryzen 7 PRO 8840U running WSL2 (CPU only), median model inference time across 13 examples fell from 5,048 ms with a generic build to 674 ms with a CPU-optimized build and 544 ms after application optimizations. These figures measure model inference, not the time from a keystroke to the first history or rule-based suggestion.
 
+### Core i5-12600H (NixOS, Zsh 5.9, release build)
+
+**LLM inference:** With `llama-server` b12977 (CPU only) and `lxask-round4-Q4_K_M.gguf`, the first request took 2,090 ms including model startup. The median across the same 13 examples was 455 ms, with 8 finishing within 500 ms. The Ryzen measurements used different inference engine builds.
+
+History search alone ranked the correct answer first in 1 of 10 examples. Context and history got all 10 right, so adding the LLM did not improve that score. The combined method also correctly showed no suggestion in the 3 remaining cases.
+
+**Fast suggestions:** With the LLM disabled, we measured the time from sending `inventory show ` in one go to seeing `worker-8fb9` as ghost text, 20 times per configuration.
+
+| Zsh configuration | Median | p95 |
+|---|---:|---:|
+| No syntax highlighting | 1.24 ms | 1.42 ms |
+| `fast-syntax-highlighting` | 2.82 ms | 3.00 ms |
+| `zsh-syntax-highlighting` 0.8.0 | 6.50 ms | 6.96 ms |
+
+All three met the 30 ms p95 target.
+
 Further reading:
 
 - [Evaluation results and how to reproduce the tests](docs/poc-evaluation.md)

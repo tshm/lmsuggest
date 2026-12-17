@@ -293,8 +293,8 @@ def check_why(env, root):
         assert b'same project context' in result and b'worker-2' not in result, result
         assert b'Top score tied' in shell.run('lmsuggest why')
 
-        shell.type(b'docker logs d')
-        shell.wait_for(b'ocker logs d')
+        shell.type(b'docker logs d\x18\x02')
+        shell.wait_for(b'buffer=<docker logs d> ghost=<>')
         result = shell.run('\x15lmsuggest why')
         assert b'No eligible candidates' in result and b'Filtered' in result, result
         assert b'delete' not in result, result
@@ -361,8 +361,9 @@ def check_stats(env, root):
         shell.wait_for(b'AS> ')
         shell.type(b'echo h')
         shell.wait_for(b'idden')
-        shell.type(b' secret')
-        shell.wait_for(b'secret')
+        # Inspect ZLE state: syntax highlighting can split the echoed input across redraws.
+        shell.type(b' secret\x18\x02')
+        shell.wait_for(b'buffer=<echo h secret> ghost=<>')
         shell.type(b'\x03')
         shell.wait_for(b'AS> ')
         shell.type(b'echo h')
