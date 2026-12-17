@@ -105,6 +105,15 @@ _as_taken() {
   [[ -n $_AS_ACCEPT_ID ]] || return 0
   _as_send action $_AS_SESSION $_AS_ACCEPT_ID "$2" "$(( ${#1} - ${#BUFFER} ))"
 }
+_as_learning_allowed() {
+  local word
+  for word in ${(z)1}; do
+    case ${${(Q)word}:t} in
+      ssh|ssh-copy-id|mosh|scp|sftp|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault|*'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 1;;
+    esac
+  done
+  return 0
+}
 _as_before() {
   _AS_CMD='' _AS_ABANDON=0 _AS_BOUNDARY=''
   # Never capture inspector output or export the PTY token.
@@ -135,12 +144,7 @@ _as_before() {
       esac
     done
   fi
-  # Exclude interactive, nested, compound and sensitive commands, including aliases.
-  for word in ${(z)3}; do
-    case ${${(Q)word}:t} in
-      ssh|ssh-copy-id|mosh|scp|sftp|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault|*'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 0;;
-    esac
-  done
+  _as_learning_allowed "$3" || return 0
   [[ $1 == lmsuggest\ * ]] || _as_send eligible $_AS_SESSION $_AS_SEQ
   [[ -n $_AS_TOKEN || -n $_AS_PANE ]] || return 0
   if [[ -n $_AS_PANE ]]; then
@@ -212,6 +216,7 @@ _as_refresh() {
 _as_init() {
   _AS_ORIGIN=typed _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX='' _AS_ACCEPT_ID='' _AS_ACCEPTED=''
   [[ -n $_AS_FD ]] || _as_connect || return 0
+  _as_send line-init $_AS_SESSION
   if (( _AS_TRACK && !_AS_PAUSED )); then
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
     (( _AS_ABANDON )) && _as_send abandon $_AS_SESSION
@@ -286,7 +291,9 @@ _as_read() {
 }
 _as_accept() {
   (( _AS_POS )) || { zle .forward-char; return; }
-  if [[ $_AS_ORIGIN == typed ]] && (( $#_AS_LINES == 2 )) && _as_allowed "$_AS_LINES[1]" && _as_allowed "$_AS_LINES[2]"; then
+  if [[ $_AS_ORIGIN == typed ]] && (( $#_AS_LINES == 2 )) &&
+      _as_allowed "$_AS_LINES[1]" && _as_allowed "$_AS_LINES[2]" &&
+      _as_learning_allowed "$_AS_LINES[1]" && _as_learning_allowed "$_AS_LINES[2]"; then
     _as_send compare $_AS_SESSION $_AS_ID $_AS_REVISION "$_AS_LINES[_AS_POS]"
   fi
   _as_taken "$_AS_LINES[_AS_POS]" full

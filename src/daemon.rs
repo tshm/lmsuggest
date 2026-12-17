@@ -376,6 +376,9 @@ impl State {
                 }
                 writeln!(&*conn, "ok")?;
             }
+            ["line-init", sid] => {
+                if let Some(s) = self.sessions.get_mut(*sid) { s.choice = None; }
+            }
             ["compare", sid, id, revision, accepted] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
                     s.choice = if self.store.allowed(adapt::preference::KIND)? {

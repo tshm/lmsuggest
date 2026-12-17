@@ -287,10 +287,28 @@ def check_preferences(env, root):
         return p.stdout + p.stderr
     shell = Shell(env, root)
     try:
-        for line in ['print lighter', 'print light', 'print light', 'print light', 'pwd']:
+        for line in ['print lighter'] + ['print light'] * 7 + ['pwd']:
             shell.run(line)
         assert b'no consent' in run('eval', '--preferences', ok=False)
         run('learn', 'preferences', 'on')
+        for line in ['true .env', 'true safe', 'true safe', 'pwd']:
+            shell.run(line)
+        shell.type(b'true ')
+        shell.wait_for(b'safe')
+        shell.type(b'\x18\x0e\x1b[C\x15true safe')
+        shell.run('')
+        shell.type(b'print ')
+        shell.wait_for(b'light')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'er')
+        shell.type(b'\x1b[C')
+        shell.wait_for(b'er')
+        shell.type(b'\x03')
+        shell.wait_for(b'AS> ')
+        shell.type(b'print lighte')
+        shell.wait_for(b'lighter')
+        shell.run('\x1b[C')
+        assert b'pairs=0' in run('eval', '--preferences')
         shell.type(b'print ')
         shell.wait_for(b'light')
         shell.run('\x1b[Cer')
