@@ -12,6 +12,13 @@ struct Adapter { a: Factors, b: Factors }
 
 fn slot(text: &str) -> usize { usize::from(Sha256::digest(text)[0]) % WIDTH }
 
+fn comparable(input: &str, items: &[Candidate]) -> bool {
+    !input.is_empty() && !input.starts_with("cd ") && !input.contains(crate::SHELL_OPERATORS)
+        && items.len() >= 2 && !tied(items) && items.iter().all(|c|
+            matches!(c.rank.source, Source::History | Source::Project)
+                && replay::prefix(&c.line) == input && !is_ssh(&c.line))
+}
+
 impl Adapter {
     fn new() -> Self {
         let a = (0..WIDTH).map(|i| [0.5, if i % 2 == 0 { 0.5 } else { -0.5 }]).collect();
@@ -178,7 +185,7 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
         history.rank(&mut items, prefix, &root, None, stamp)?;
         let removed = select(&mut items, prefix);
         items.truncate(CHOICE_LIMIT);
-        if !prefix.is_empty() && removed == 0 && items.len() >= 2 && !tied(&items) {
+        if removed == 0 && comparable(prefix, &items) {
             if i < train {
                 if let Some(target) = items.iter().find(|c| c.line == line && compiled.is_none()) {
                     let x = slot(prefix);

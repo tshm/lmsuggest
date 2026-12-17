@@ -34,6 +34,12 @@ with tempfile.TemporaryDirectory() as directory:
         report = job.communicate(timeout=45)[0]
         assert job.returncode == 0 and b'base=causal-v1:' in report and b'not applied' in report, report
         print(report.decode())
+        if b'eligible=false' in report:
+            rejected = subprocess.run([BIN, 'adapter', 'use', '1'], env=env, capture_output=True)
+            assert rejected.returncode and b'ineligible' in rejected.stderr, rejected
+            assert b'active=0' in subprocess.check_output([BIN, 'adapter', 'list'], env=env)
+        (base/'revision').write_text('changed')
+        assert b'compatible=false' in subprocess.check_output([BIN, 'adapter', 'list'], env=env)
         cli(env, 'clear')
         assert (base/'model.safetensors').is_file()
     finally:

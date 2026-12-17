@@ -43,8 +43,7 @@ impl Active {
     pub(in crate::daemon) fn apply(&self, root: &str, input: &str, choices: &mut [Candidate]) {
         let n = choices.len().min(CHOICE_LIMIT);
         let items = &mut choices[..n];
-        if input.is_empty() || items.len() < 2 || items.iter().any(|c| !matches!(c.rank.source, Source::History | Source::Project)
-            || replay::prefix(&c.line) != input || is_ssh(&c.line)) { return; }
+        if !comparable(input, items) { return; }
         let i = match &self.policy {
             Policy::Rank(adapter) => adapter.pick(input, items),
             Policy::Causal(scores) => causal_pick(scores, input, items)[1],
