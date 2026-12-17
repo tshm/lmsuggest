@@ -71,6 +71,10 @@ impl Workflows {
         matches!(mode, "structure" | "embedding" | "both" | "task")
     }
 
+    pub fn interrupt(&mut self) {
+        self.staged = None;
+    }
+
     pub fn advance(&mut self, project: &str, event: &Event, typed: bool) {
         if self.mode != "task" { return; }
         self.staged = match event.command.as_str() {
@@ -78,7 +82,10 @@ impl Workflows {
             "pwd" | "date" | "whoami" => self.staged.take()
                 .filter(|(root, n)| root == project && *n < 2).map(|(root, n)| (root, n+1)),
             cmd if cmd.starts_with("git add ") && !cmd.contains(crate::SHELL_OPERATORS)
-                && cmd[8..].split_whitespace().any(|s| !s.starts_with('-')) => Some((project.into(), 0)),
+                && shlex::split(&cmd[8..]).is_some_and(|args| {
+                    args.iter().all(|s| !s.starts_with('-') || matches!(s.as_str(), "--" | "-A" | "-u" | "--all" | "--update"))
+                        && args.iter().any(|s| !s.is_empty() && s != "--")
+                }) => Some((project.into(), 0)),
             _ => None,
         };
     }

@@ -633,8 +633,12 @@ impl Replay {
         }
         if self.work.mode == "task" {
             self.compare("git co", "")?;
+            self.observe("git add --dry-run .".into(), 0, "")?;
+            self.observe("pwd".into(), 0, "")?;
+            self.compare("git co", "")?;
             for (next, status, expected) in [("pwd", 0, "git commit"), ("git switch other", 0, ""), ("pwd", 1, "")] {
-                self.observe("git add .".into(), 0, "")?;
+                self.observe("git add -A".into(), 0, "")?;
+                self.observe("date".into(), 0, "")?;
                 self.observe(next.into(), status, "")?;
                 self.compare("git co", expected)?;
             }

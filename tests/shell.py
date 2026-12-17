@@ -283,7 +283,20 @@ def check_work(env, root):
         shell.type(b'\x18\x05')
         shell.wait_for(b'resume commit')
         for s, action in [(other, 'pwd'), (shell, '\x15lmsuggest-pause'),
-                          (shell, 'lmsuggest-resume'), (shell, 'cd /')]:
+                          (shell, 'lmsuggest-resume'), (shell, 'cd /'), (shell, 'clear'), (shell, 'exit')]:
+            if action in ('cd /', 'clear', 'exit'):
+                shell.run('git add -u')
+                shell.run('pwd')
+                shell.type(b'git co')
+                shell.wait_for(b'mmit')
+                shell.type(b'\x15')
+                if action == 'clear':
+                    cli(env, 'clear')
+                    action = 'pwd'
+                elif action == 'exit':
+                    shell.close()
+                    shell = s = Shell(env, root)
+                    action = 'pwd'
             s.run(action)
             s.type(b'git co')
             s.wait_for(b'git co')

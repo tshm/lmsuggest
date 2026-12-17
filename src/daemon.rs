@@ -532,10 +532,7 @@ impl State {
                 if let Some(session) = self.sessions.get_mut(*sid) {
                     session.cancel();
                     session.gap = true;
-                    if session.work.mode == "task" {
-                        session.work = Workflows::default();
-                        session.work.mode = "task".into();
-                    }
+                    session.work.interrupt();
                 }
                 if let Some(last) = self.recent.iter_mut().find(|e| e.sid == *sid) {
                     last.typed = false;
