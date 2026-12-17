@@ -145,6 +145,8 @@ lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
 ```
 
+`--llm` only connects to a compatible running daemon. If stopped, run `lmsuggest start` separately. Replay never starts or upgrades the daemon.
+
 Compare `personal+llm` with `personal` using `gained` and `lost` for event-level top-one changes. For history, `--holdout N` scores the last N eligible events. `--edit-ms-file FILE` supplies one next-edit interval in milliseconds per eligible event in chronological order instead of simulating 500 ms. `NA` means unavailable; `pending` is not rollout approval.
 
 Replay scores each command before learning it. It never executes commands or updates your prediction history or statistics. Use a sanitized Zsh history file: shell-specific exclusions cannot be reconstructed. Use `--synthetic` for examples with output and failures, and add `--llm` to either input to compare the local model. [Replay metrics](docs/poc-evaluation.md#chronological-replay) measure matches, not actual acceptance.

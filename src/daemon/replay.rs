@@ -250,12 +250,25 @@ impl ReplayHistory {
 impl Replay {
     fn new(with_model: bool) -> Result<Self> {
         let model = if with_model {
-            crate::start()?;
-            let socket = UnixStream::connect(socket())?;
-            socket.set_read_timeout(Some(Duration::from_secs(65)))?;
+            // Starting or upgrading the daemon can create or migrate the user's history.
+            let root = crate::home();
+            if !root.is_absolute() {
+                return Err("state path must be absolute".into());
+            }
+            crate::check_dir(&root)?;
+            let socket = UnixStream::connect(socket()).map_err(|e|
+                io::Error::new(e.kind(), format!("--llm requires a running daemon; run lmsuggest start ({e})")))?;
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
             let mut conn = BufReader::new(socket);
-            writeln!(conn.get_mut(), "eval-model")?;
+            writeln!(conn.get_mut(), "protocol")?;
             let mut status = String::new();
+            conn.read_line(&mut status)?;
+            if status.trim() != crate::PROTOCOL {
+                return Err("incompatible daemon; restart it before evaluating with --llm".into());
+            }
+            conn.get_mut().set_read_timeout(Some(Duration::from_secs(65)))?;
+            writeln!(conn.get_mut(), "eval-model")?;
+            status.clear();
             conn.read_line(&mut status)?;
             if matches!(status.trim(), "ready" | "terllm") && (status.trim() == "terllm") != model::terllm() {
                 return Err("model configuration differs from daemon; run lmsuggest stop and retry".into());
