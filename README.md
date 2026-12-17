@@ -85,23 +85,27 @@ The LLM rows check files in your current environment and report whether the runn
 
 When the top suggestions tie, nothing appears automatically. Type more to narrow the choices or use the cycle shortcut. Tab completion is unchanged.
 
+After `git status` or `git st`, type `git add ` in the same directory. With captured status output, lmsuggest offers the first modified or untracked path. Cycle to `git add .` or another path with `Ctrl+X` then `Ctrl+N`.
+
 ### Reuse an argument from the previous command
 
 After `vim a.py` → `python a.py` and `vim b.py` → `python b.py` succeed in the same project, typing `python ` after `vim c.py` can suggest `c.py`. The same positions must match for at least two distinct values without conflicting examples. Neither accepted nor edited suggestions teach a rule. No model or statistics opt-in is needed.
 
 The daemon keeps the last 256 eligible pairs in memory. `lmsuggest clear` or stopping the daemon resets them.
 
-### Complete from a table column
+### Learn arguments from command output
 
-If `mycli list` prints `ID NAME` and `841 api`, then you run `mycli logs 841`, repeat this successfully with a different ID in the same shell and project. For a new row `927 worker`, typing `mycli logs ` can now suggest `927`. Columns are matched by name even if reordered. Cycle through multiple matches with `Ctrl+X` then `Ctrl+N`.
+If `mycli list` prints `ID NAME` and `841 api`, then you run `mycli logs 841`, repeat this successfully with a different ID. For a new row `927 worker`, typing `mycli logs ` can now suggest `927`. Columns are matched by name even if reordered. Labeled lines such as `job: 841` and `job=841` work too. The producer is never rerun.
 
-This uses the preceding terminal output, with a header and consistent whitespace-separated fields. Ambiguous matches and suggestion-assisted commands do not train the mapping. Missing columns don't fall back to stale values. The producer is never rerun. Mappings are held in memory only and discarded on pause, `clear` or shell exit.
+Each example needs two successful, manually typed commands in succession in the same shell and directory. Ambiguous matches, incomplete captures and suggestion-assisted commands don't teach a mapping. After two distinct examples, matching values in the latest output take priority. For instance, choosing `??` paths after `git st` can put untracked files first. Choosing `git add .` on different multi-path listings can make `.` the first choice for multiple paths without doing so for a single path.
+
+The last eight examples per project, source command and target prefix count. The history database stores fingerprints of output labels and examples, not raw output. Mappings survive shell and daemon restarts. Use `lmsuggest patterns` to inspect them, `lmsuggest forget-patterns` to reset this project's patterns, or `lmsuggest clear` to also delete history and statistics.
 
 ### Personal patterns
 
 After manually running `git switch feature/login` → `cargo test login` and repeating with `payment`, switching to `feature/search` can suggest `cargo test search`. The second distinct success must beat the previous predictor. A repeated correction to a fully accepted suggestion (adding a long flag such as `git log` → `git log --oneline`, or changing the tool with identical arguments) can also promote the corrected command. Merely displaying or accepting a personal suggestion never confirms a pattern.
 
-Run `lmsuggest patterns` to inspect pending and active patterns in this project, or `lmsuggest forget-patterns` to remove them without deleting history. These rules live only in daemon memory, lose weight with age and expire after 30 days without confirmation. `lmsuggest clear` also removes them. Compare `context` with `personal` in `eval`; plain history cannot reconstruct edits. With statistics enabled, `personal` in `stats` reports real displays and `edit_rate` is edits per acceptance.
+Unlike output mappings, these command transformations live only in daemon memory, lose weight with age and expire after 30 days without confirmation. Compare `context` with `personal` in `eval`; plain history cannot reconstruct edits. With statistics enabled, `personal` in `stats` includes learned output preferences and `edit_rate` is edits per acceptance.
 
 ### Explain the last prediction
 

@@ -146,6 +146,11 @@ impl Store {
              CREATE INDEX IF NOT EXISTS prefix ON history(line);
              CREATE INDEX IF NOT EXISTS transitions ON history(previous);
              CREATE TABLE IF NOT EXISTS feedback(key BLOB PRIMARY KEY, weight INTEGER);
+             CREATE TABLE IF NOT EXISTS output_examples(
+                 project TEXT NOT NULL, producer TEXT NOT NULL, prefix TEXT NOT NULL,
+                 selector BLOB NOT NULL, sample BLOB NOT NULL, bulk INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS output_slot ON output_examples(project,producer,prefix);
              CREATE TABLE IF NOT EXISTS usage(
                  source TEXT, micros INTEGER, shown INTEGER, full INTEGER, partial INTEGER,
                  rejected INTEGER, edited INTEGER, saved INTEGER, PRIMARY KEY(source,micros)
@@ -203,6 +208,44 @@ impl Store {
              VALUES(?,?,?,?,?,?,?)",
             params![event.command, project, event.cwd, event.status, stamp, previous, origin],
         )?;
+        Ok(())
+    }
+
+    // Only command text and fingerprints, never a header, row label or output value.
+    pub fn record_output(&self, project: &str, producer: &str, prefix: &str,
+                         selector: &[u8; 32], sample: &str, bulk: usize) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("INSERT INTO output_examples VALUES(?,?,?,?,?,?)",
+            params![project, producer, prefix, selector, &Sha256::digest(sample.as_bytes())[..], bulk])?;
+        tx.execute("DELETE FROM output_examples WHERE rowid IN (
+            SELECT rowid FROM output_examples WHERE project=? AND producer=? AND prefix=?
+            ORDER BY rowid DESC LIMIT -1 OFFSET 8)", params![project, producer, prefix])?;
+        tx.commit()
+    }
+
+    pub fn output_votes(&self, project: &str, producer: &str, prefix: &str, width: usize)
+        -> Result<Vec<([u8; 32], usize)>>
+    {
+        let mut q = self.0.prepare_cached(
+            "SELECT selector,count(DISTINCT sample) FROM output_examples
+             WHERE project=? AND producer=? AND prefix=? AND bulk IN (0,?)
+             GROUP BY selector ORDER BY 2 DESC")?;
+        let rows = q.query_map(params![project, producer, prefix, width], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn output_patterns(&self, project: &str) -> Result<Vec<(String, String, usize)>> {
+        let mut q = self.0.prepare(
+            "SELECT producer,prefix,max(n) FROM (
+                SELECT producer,prefix,count(DISTINCT sample) n FROM output_examples
+                WHERE project=? GROUP BY producer,prefix,selector,bulk
+             ) GROUP BY producer,prefix")?;
+        let rows = q.query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    pub fn forget_output(&self, project: &str) -> Result<()> {
+        self.0.execute("DELETE FROM output_examples WHERE project=?", [project])?;
         Ok(())
     }
 
@@ -295,6 +338,7 @@ impl Store {
         self.0.execute_batch(
             "PRAGMA synchronous=FULL;
             BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage;
+            DELETE FROM output_examples;
             INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA synchronous=NORMAL;",

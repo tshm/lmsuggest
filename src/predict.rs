@@ -218,6 +218,10 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
         }
         return out;
     }
+    // Generic entity extraction treats Git output as branch names, not paths.
+    if input.starts_with("git add ") {
+        return out;
+    }
     for (index, e) in ctx.recent.iter().enumerate() {
         let source = if e.same_session {
             "this session"

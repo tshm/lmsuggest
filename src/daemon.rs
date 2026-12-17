@@ -209,7 +209,6 @@ struct Session {
     views: Option<Vec<stats::View>>,
     explanation: Option<Explanation>,
     before_l: Option<Option<Explanation>>,
-    columns: predict::columns::Columns,
     gap: bool,
 }
 impl Session {
@@ -242,7 +241,6 @@ impl Session {
         self.views = None;
         self.explanation = None;
         self.before_l = None;
-        self.columns = Default::default();
         self.gap = false;
     }
 
@@ -305,10 +303,15 @@ impl State {
             },
             ["patterns", cwd] => {
                 self.patterns.list(project(cwd), now(), conn)?;
+                for (producer, prefix, count) in self.store.output_patterns(project(cwd))? {
+                    let state = if count >= 2 { "active" } else { "pending" };
+                    writeln!(&*conn, "{state}\t{producer} [output] -> {prefix} <value>")?;
+                }
                 conn.shutdown(std::net::Shutdown::Write)?;
             }
             ["forget-patterns", cwd] => {
                 self.patterns.forget(project(cwd));
+                self.store.forget_output(project(cwd))?;
                 (&*conn).write_all(b"ok\n")?;
             }
             ["clear"] => {
@@ -398,7 +401,7 @@ impl State {
                         if let Some(next) = events.next().filter(|next| {
                             e.typed && next.typed && e.project == next.project
                         }) {
-                            s.columns.observe(&e.project, &e.event, &next.event);
+                            predict::columns::observe(&self.store, &e.project, &e.event, &next.event)?;
                         }
                         if s.request.is_some() {
                             s.invalidate_prediction();
@@ -453,7 +456,7 @@ impl State {
                             input, cwd: Some(cwd), recent: &events, aliases: &s.aliases, commands: &s.commands,
                         };
                         let fast = Fast {
-                            db: &self.store, transfers: &self.transfers, columns: &s.columns, root, stamp,
+                            db: &self.store, transfers: &self.transfers, root, stamp,
                             source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: s.gap,
                         };
                         fast.improves(&context, patterns, line)
@@ -468,7 +471,7 @@ impl State {
                 if typed && status == 0 {
                     if let Some(source) = last.filter(|e| e.typed) {
                         self.transfers.observe(root, &source.event.command, line);
-                        s.columns.observe(root, &source.event, &event);
+                        predict::columns::observe(&self.store, root, &source.event, &event)?;
                     }
                 }
                 if let Some(views) = views {
@@ -588,7 +591,7 @@ impl State {
             .find(|e| e.sid == sid)
             .filter(|e| e.project == root);
         let fast = Fast {
-            db: &self.store, transfers: &self.transfers, columns: &session.columns, root, stamp,
+            db: &self.store, transfers: &self.transfers, root, stamp,
             source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: session.gap,
         };
         let ctx = Context {
@@ -669,7 +672,6 @@ fn recent_events(recent: &VecDeque<Observed>, sid: &str, root: &str, stamp: u64)
 struct Fast<'a> {
     db: &'a Store,
     transfers: &'a predict::transfer::Transfers,
-    columns: &'a predict::columns::Columns,
     root: &'a str,
     stamp: u64,
     source: Option<&'a Event>,
@@ -683,7 +685,10 @@ impl Fast<'_> {
     }
 
     fn rank_with(&self, ctx: &Context<'_>, patterns: Option<&Patterns>, trial: Option<&str>) -> Result<(Vec<Candidate>, usize, bool)> {
-        let column = self.source.and_then(|e| self.columns.candidates(self.root, e, ctx.input));
+        let column = match self.source {
+            Some(e) => predict::columns::candidates(self.db, self.root, e, ctx.input, ctx.cwd)?,
+            None => None,
+        };
         let from_column = column.is_some();
         let mut items = if let Some(rows) = column {
             if self.gap { Vec::new() } else { rows }
@@ -756,9 +761,10 @@ fn clean_output(s: &str) -> (String, bool) {
     if text.contains('\t') {
         text = text.replace('\t', " ").into();
     }
-    let mut lines = text.lines().map(str::trim);
+    // Leading spaces carry state in Git's two-column short status.
+    let mut lines = text.lines().map(str::trim_end);
     let output = lines.by_ref().take(96).filter(|line| {
-        let skip = sensitive(line);
+        let skip = sensitive(line.trim_start());
         incomplete |= skip && !line.is_empty();
         !skip
     }).collect::<Vec<_>>().join("\n");

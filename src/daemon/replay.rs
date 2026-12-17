@@ -143,7 +143,6 @@ impl Report {
 struct ReplayHistory {
     db: Store,
     transfers: predict::transfer::Transfers,
-    columns: predict::columns::Columns,
 }
 
 struct Replay {
@@ -160,7 +159,7 @@ struct Replay {
 impl ReplayHistory {
     fn predictor<'a>(&'a self, recent: &'a [Event], stamp: u64) -> Fast<'a> {
         Fast {
-            db: &self.db, transfers: &self.transfers, columns: &self.columns,
+            db: &self.db, transfers: &self.transfers,
             root: "", stamp, source: recent.first(), typed: true, gap: false,
         }
     }
@@ -187,7 +186,6 @@ impl Replay {
             history: ReplayHistory {
                 db: Store::open(Path::new(":memory:"))?,
                 transfers: Default::default(),
-                columns: Default::default(),
             },
             recent: Vec::new(),
             arguments: HashMap::new(),
@@ -232,7 +230,7 @@ impl Replay {
         self.history.db.record(&event, "", self.previous(), self.stamp, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
             self.history.transfers.observe("", &last.command, &event.command);
-            self.history.columns.observe("", last, &event);
+            predict::columns::observe(&self.history.db, "", last, &event)?;
         }
         self.recent.truncate(23);
         self.recent.insert(0, event);

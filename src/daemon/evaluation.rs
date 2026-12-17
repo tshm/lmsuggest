@@ -204,6 +204,102 @@ pub(super) fn test_state(name: &str) -> State {
 }
 
 #[test]
+fn git_add_uses_unstaged_status_paths() {
+    let mut state = test_state("git-add");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    let mut predict = |seq: &str, cmd: &str, output: &str, input: &str| {
+        state.message(&conn, &["capture", "s", seq, &serde_json::to_string(output).unwrap()]).unwrap();
+        state.message(&conn, &["finish", "s", seq, "/", "0", cmd, "typed"]).unwrap();
+        state.message(&conn, &["predict", "s", seq, "/", input]).unwrap();
+        state.sessions["s"].request.as_ref().unwrap().lines.clone()
+    };
+    let short = "## main\nM  staged\n \x1b[31mM\x1b[0m src/lib.rs\n?? aaa";
+    assert_eq!(predict("1", "git st", short, "git add "),
+        ["git add src/lib.rs", "git add .", "git add aaa"]);
+    assert_eq!(predict("2", "git status -sb", short, "git add a"), ["git add aaa"]);
+    let long = "Changes to be committed:\n\tmodified:   staged\nChanges not staged for commit:\n\tmodified:   file name\nUntracked files:\n  (use \"git add ...\")\n\tnew";
+    assert_eq!(predict("3", "git status", long, "git add "),
+        ["git add 'file name'", "git add .", "git add new"]);
+    assert!(predict("4", "git st", "M  staged\n?? -f\n?? :/\n?? *.rs", "git add ").is_empty());
+    assert_eq!(predict("5", "git st", "?? \"new file\"", "git add "),
+        ["git add 'new file'", "git add ."]);
+    assert_eq!(predict("6", "git status", "Untracked files:\n\tM notes", "git add "),
+        ["git add 'M notes'", "git add ."]);
+}
+
+#[test]
+fn learned_output_survives_restart_but_not_forget_or_clear() {
+    let path = std::env::temp_dir().join(format!("lmsuggest-output-{}.sqlite3", std::process::id()));
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let mut state = test_state("output");
+    state.store = Store::open(&path).unwrap();
+    let send = |state: &mut State, fields: &[&str]| state.message(&conn, fields).unwrap();
+    send(&mut state, &[crate::PROTOCOL, "s", "", "", ""]);
+    for (seq, value, origin) in [
+        ("1", "first", "typed"), ("3", "again", "accepted"), ("5", "edited", "edited"),
+        ("7", "first", "typed"), ("9", "last", "typed"),
+    ] {
+        let output = format!(r#""ignored: something\noutput-only-label: {value}""#);
+        send(&mut state, &["capture", "s", seq, &output]);
+        send(&mut state, &["finish", "s", seq, "/", "0", "inspect", "typed"]);
+        if seq == "9" {
+            send(&mut state, &["predict", "s", "1", "/", "open l"]);
+            assert!(state.sessions["s"].request.as_ref().unwrap().lines.is_empty());
+        }
+        send(&mut state, &["finish", "s", "next", "/", "0", &format!("open {value}"), origin]);
+    }
+    drop(state);
+    let bytes = fs::read(&path).unwrap();
+    assert!(!bytes.windows(b"output-only-label".len()).any(|w| w == b"output-only-label"));
+    let mut state = test_state("reopen");
+    state.store = Store::open(&path).unwrap();
+    send(&mut state, &[crate::PROTOCOL, "t", "", "", ""]);
+    send(&mut state, &["capture", "t", "1", r#""output-only-label: new name\nignored: no""#]);
+    send(&mut state, &["finish", "t", "1", "/", "0", "inspect", "typed"]);
+    send(&mut state, &["predict", "t", "2", "/", "open 'new "]);
+    assert_eq!(state.sessions["t"].request.as_ref().unwrap().lines, ["open 'new name'"]);
+    send(&mut state, &["capture", "t", "2", r#""ignored: other""#]);
+    send(&mut state, &["finish", "t", "2", "/", "0", "inspect", "typed"]);
+    send(&mut state, &["predict", "t", "3", "/", "open "]);
+    assert!(state.sessions["t"].request.as_ref().unwrap().lines.is_empty());
+    send(&mut state, &["forget-patterns", "/"]);
+    send(&mut state, &["predict", "t", "4", "/", "open f"]);
+    assert_eq!(state.sessions["t"].request.as_ref().unwrap().lines, ["open first"]);
+    send(&mut state, &["finish", "t", "3", "/", "0", "open other", "typed"]);
+    assert!(!state.store.output_patterns("/").unwrap().is_empty());
+    send(&mut state, &["clear"]);
+    assert!(state.store.output_patterns("/").unwrap().is_empty());
+    drop(state);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn git_add_learns_which_rows_and_when_to_stage_all() {
+    let mut state = test_state("git-preference");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    let mut step = |seq: &str, output: &str, selection: &str| {
+        state.message(&conn, &["capture", "s", seq, &serde_json::to_string(output).unwrap()]).unwrap();
+        state.message(&conn, &["finish", "s", seq, "/", "0", "git st", "typed"]).unwrap();
+        state.message(&conn, &["predict", "s", seq, "/", "git add "]).unwrap();
+        let request = state.sessions["s"].request.as_ref().unwrap();
+        let top = (!request.tied).then(|| request.lines[0].clone());
+        if !selection.is_empty() {
+            state.message(&conn, &["finish", "s", "next", "/", "0", selection, "typed"]).unwrap();
+        }
+        top
+    };
+    assert_eq!(step("1", " M tracked\n?? aaa", "git add aaa").unwrap(), "git add tracked");
+    assert_eq!(step("2", " M tracked\n?? bbb", "git add bbb").unwrap(), "git add tracked");
+    assert_eq!(step("3", " M tracked\n?? ccc", "git add .").unwrap(), "git add ccc");
+    step("4", " M tracked\n?? ddd", "git add .");
+    step("5", " M tracked\n?? eee", "git add .");
+    assert_eq!(step("6", " M tracked\n?? fff", "").unwrap(), "git add .");
+    assert_eq!(step("7", " M one", "").unwrap(), "git add one");
+}
+
+#[test]
 fn tie_cancels_pending_lookahead() {
     let mut state = test_state("tie");
     let (worker, jobs) = mpsc::channel();
@@ -254,7 +350,7 @@ fn inference_requires_a_miss_or_explicit_request_and_respects_cancellation() {
 }
 
 #[test]
-fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
+fn learned_column_uses_only_current_rows_and_manual_project_evidence() {
     let mut state = test_state("columns");
     let (conn, peer) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
@@ -270,12 +366,13 @@ fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
     ] {
         let output = format!(r#""ID NAME\n{value} api""#);
         send(&["capture", sid, seq, &output]);
-        send(&["finish", sid, seq, "/", "0", "mycli list", "typed"]);
+        let cwd = if sid == "b" { "/other" } else { "/" };
+        send(&["finish", sid, seq, cwd, "0", "mycli list", "typed"]);
         if seq == "5" {
             send(&["gap", sid]);
         }
         let next = (seq.parse::<u32>().unwrap() + 1).to_string();
-        send(&["finish", sid, &next, "/", "0", &format!("mycli logs {value}"), origin]);
+        send(&["finish", sid, &next, cwd, "0", &format!("mycli logs {value}"), origin]);
     }
     send(&["capture", "a", "7", r#""ID NAME\n850 before""#]);
     send(&["finish", "a", "7", "/", "0", "mycli list", "typed"]);
@@ -307,7 +404,7 @@ fn learned_column_uses_only_current_rows_and_manual_session_evidence() {
     send(&["capture", "a", "12", r#""ID NAME\n980 after""#]);
     send(&["finish", "a", "12", "/", "0", "mycli list", "typed"]);
     send(&["predict", "a", "6", "/", "mycli logs "]);
-    assert!(results.next().unwrap().unwrap().contains("mycli logs after"));
+    assert!(results.next().unwrap().unwrap().contains("mycli logs 980"));
 }
 
 #[test]
@@ -467,7 +564,7 @@ fn truncated_tables_cannot_establish_a_unique_match() {
         state.message(&conn, &["finish", "s", "next", "/", "0", &format!("tool logs {value}"), "typed"]).unwrap();
     }
     let src = &state.recent[1].event;
-    assert!(src.incomplete && state.sessions["s"].columns.candidates("/", src, "tool logs ").is_none());
+    assert!(src.incomplete && predict::columns::candidates(&state.store, "/", src, "tool logs ", Some("/")).unwrap().is_none());
     let complete = format!("{}\n", "x".repeat(1023)).repeat(8);
     assert!(!clean_output(&complete).1);
     assert!(clean_output(&format!("{}あ", complete.trim_end())).1);

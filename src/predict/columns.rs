@@ -1,6 +1,8 @@
-use super::{identifier, Candidate, Event};
+use super::{identifier, quote, Candidate, Event};
+use crate::store::{Source, Store};
+use rusqlite::Result;
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::path::Path;
 
 struct Table<'a> {
     header: Vec<&'a str>,
@@ -13,7 +15,8 @@ impl<'a> Table<'a> {
         let header: Vec<_> = lines.next()?.split_whitespace().collect();
         if header.is_empty()
             || header.iter().enumerate().any(|(i, name)| {
-                !name.starts_with(char::is_alphabetic) || !identifier(name) || header[..i].contains(name)
+                !name.starts_with(char::is_alphabetic) || name.ends_with(':')
+                    || !identifier(name) || header[..i].contains(name)
             })
         {
             return None;
@@ -30,109 +33,188 @@ impl<'a> Table<'a> {
     }
 }
 
-struct Evidence {
-    project: String,
-    producer: String,
-    // The exact words before the argument identify the consumer and slot.
-    prefix: Vec<String>,
-    column: String,
-    fingerprint: [u8; 32],
+// The label stays in the current capture. Only its fingerprint goes to SQLite.
+struct Fields<'a> {
+    rows: Vec<(&'a str, &'a str)>,
+    table: bool,
+    paths: bool,
 }
 
-#[derive(Default)]
-pub struct Columns(VecDeque<Evidence>);
+fn safe_value(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 512
+        && !s.starts_with(['-', ':', '/'])
+        && !s.contains(['*', '?', '[', '\'', '"'])
+        && !s.contains(crate::SHELL_OPERATORS)
+        && !s.split('/').any(|part| matches!(part, "." | ".."))
+}
 
-impl Columns {
-    pub fn observe(&mut self, project: &str, source: &Event, consumer: &Event) {
-        if source.status != 0
-            || consumer.status != 0
-            || source.output.is_empty()
-            || source.incomplete
-            || source.command.contains(crate::SHELL_OPERATORS)
-            || consumer.command.contains(crate::SHELL_OPERATORS)
-        {
-            return;
+fn selector(table: bool, label: &str) -> [u8; 32] {
+    Sha256::new().chain_update([table as u8]).chain_update(label).finalize().into()
+}
+
+const BULK: [u8; 32] = [0; 32];
+
+fn git_status(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    words.next() == Some("git") && matches!(words.next(), Some("st" | "status"))
+}
+
+impl<'a> Fields<'a> {
+    fn parse(source: &'a Event, add: bool, cwd: Option<&str>) -> Self {
+        let status = git_status(&source.command);
+        if !status && !add {
+            if let Some(table) = Table::parse(&source.output).filter(|t| !t.cells.is_empty()) {
+                let rows = table.header.iter().copied().cycle().zip(table.cells).collect();
+                return Self { rows, table: true, paths: false };
+            }
         }
-        let Some(table) = Table::parse(&source.output) else {
-            return;
-        };
-        let Some(mut words) = shlex::split(&consumer.command) else {
-            return;
-        };
-        let mut matched = None;
-        for (slot, arg) in words.iter().enumerate().skip(1) {
-            if !identifier(arg) {
+        let mut rows = Vec::new();
+        let mut section = "";
+        for line in source.output.lines() {
+            let text = line.trim_start();
+            if line == text && line.ends_with(':') {
+                section = line;
                 continue;
             }
-            for (i, &value) in table.cells.iter().enumerate() {
-                if arg == value {
-                    // Multiple matching rows, columns or argument positions are ambiguous.
-                    if matched.is_some() {
-                        return;
-                    }
-                    matched = Some((slot, table.header[i % table.header.len()]));
+            // Git's index column and long-format headings determine eligibility,
+            // not which paths the user prefers or what command consumes them.
+            let (label, value) = if status {
+                match line.as_bytes() {
+                    [b' ', ..] if !section.is_empty() => match section {
+                        "Changes not staged for commit:" => {
+                            let Some(path) = text.strip_prefix("modified:") else { continue };
+                            (section, path.trim_start())
+                        }
+                        "Untracked files:" if !text.starts_with('(') => (section, text),
+                        _ => continue,
+                    },
+                    [b'?', b'?', b' ', ..] | [b' ' | b'M' | b'A' | b'T', b'M' | b'T', b' ', ..] =>
+                        (&line[..2], &line[3..]),
+                    _ => continue,
                 }
+            } else if let Some((label, value)) = text.split_once(": ").or_else(|| text.split_once('=')) {
+                (label, value.trim_start())
+            } else if let Some((label, value)) = text.split_once(char::is_whitespace) {
+                (label, value.trim_start())
+            } else if !section.is_empty() || add {
+                (section, text)
+            } else {
+                continue;
+            };
+            let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+            if !safe_value(value) {
+                continue;
             }
+            // For an unknown listing, only offer existing relative paths on cold start.
+            if add && !status && !cwd.is_some_and(|dir| Path::new(dir).join(value).exists()) {
+                continue;
+            }
+            rows.push((label, value));
         }
-        let Some((slot, column)) = matched else {
-            return;
-        };
-        let fingerprint = Sha256::digest(words[slot].as_bytes()).into();
-        words.truncate(slot);
-        self.0.truncate(255);
-        self.0.push_front(Evidence {
-            project: project.into(),
-            producer: source.command.clone(),
-            prefix: words,
-            column: column.into(),
-            fingerprint,
-        });
+        Self { rows, table: false, paths: add }
     }
 
-    // None means no rule. An empty list means a known slot with no current value:
-    // don't substitute a different column, an old history match or a model guess.
-    pub fn candidates(&self, project: &str, source: &Event, input: &str) -> Option<Vec<Candidate>> {
-        if self.0.len() < 2 {
-            return None;
-        }
-        let (head, partial) = input.rsplit_once(' ')?;
-        let prefix = shlex::split(head)?;
-        let mut evidence = self.0.iter().filter(|e| {
-            e.project == project && e.producer == source.command && e.prefix == prefix
-        });
-        let first = evidence.next()?;
-        let mut distinct = false;
-        for e in evidence {
-            if e.column != first.column {
-                return None;
-            }
-            distinct |= e.fingerprint != first.fingerprint;
-        }
-        if !distinct {
-            return None;
-        }
-        let mut out = Vec::new();
-        if source.status != 0 || source.incomplete {
-            return Some(out);
-        }
-        let Some(table) = Table::parse(&source.output) else {
-            return Some(out);
-        };
-        let Some(index) = table.header.iter().position(|&name| name == first.column) else {
-            return Some(out);
-        };
-        for row in table.cells.chunks_exact(table.header.len()) {
-            let value = row[index];
-            if value.len() > partial.len() && value.starts_with(partial) && identifier(value) {
-                out.push(Candidate::new(
-                    format!("{head} {value}"),
-                    "learned column · this session · 1 command ago".into(),
-                    125.,
-                ).sourced(crate::store::Source::Column));
-            }
-        }
-        Some(out)
+    fn width(&self) -> usize {
+        if self.paths { self.rows.len().min(2) } else { 0 }
     }
+}
+
+// Quoting protects the outer shell, not a second interpreter or command wrapper.
+fn runs_code(words: &[String]) -> bool {
+    let Some(cmd) = words.first() else { return false };
+    let name = cmd.rsplit('/').next().unwrap();
+    match name {
+        "sh" | "bash" | "dash" | "ksh" | "zsh" | "fish" | "eval" | "exec" | "source" | "."
+        | "command" | "env" | "sudo" | "doas" | "su" | "xargs" | "ssh" => true,
+        "python" | "python3" | "node" | "ruby" | "perl" | "php" =>
+            words.iter().any(|w| matches!(w.as_str(), "-c" | "-e" | "-r" | "--eval" | "--print")),
+        _ => false,
+    }
+}
+
+pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> Result<()> {
+    if source.status != 0 || consumer.status != 0 || source.output.is_empty() || source.incomplete
+        || source.cwd != consumer.cwd || source.command.contains(crate::SHELL_OPERATORS)
+        || consumer.command.contains(crate::SHELL_OPERATORS)
+    {
+        return Ok(());
+    }
+    let Some(words) = shlex::split(&consumer.command) else { return Ok(()) };
+    let add = matches!(words.as_slice(), [tool, verb, _] if tool == "git" && verb == "add");
+    if words.len() < 2 || runs_code(&words) { return Ok(()); }
+    let fields = Fields::parse(source, add, (!source.cwd.is_empty()).then_some(&source.cwd));
+    if add && words[2] == "." && fields.width() > 0 {
+        return db.record_output(project, &source.command, "git add", &BULK, &source.output, fields.width());
+    }
+    let mut matched = None;
+    for (slot, arg) in words.iter().enumerate().skip(1) {
+        if fields.table && !identifier(arg) { continue; }
+        for &(label, value) in &fields.rows {
+            if arg == value && matched.replace((slot, label)).is_some() {
+                return Ok(()); // Ambiguous row, column or argument position.
+            }
+        }
+    }
+    if let Some((slot, label)) = matched {
+        let Ok(prefix) = shlex::try_join(words[..slot].iter().map(String::as_str)) else { return Ok(()) };
+        db.record_output(project, &source.command, &prefix, &selector(fields.table, label), &words[slot], 0)?;
+    }
+    Ok(())
+}
+
+// Some(empty) means a known slot is missing in this capture. Don't fill it
+// from stale history, a different column or the model.
+pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: Option<&str>)
+    -> Result<Option<Vec<Candidate>>>
+{
+    if cwd.is_some_and(|dir| dir != source.cwd) || input.contains(crate::SHELL_OPERATORS) {
+        return Ok(None);
+    }
+    // A space inside a quoted filename does not start another argument.
+    let Some((head, words)) = input.rmatch_indices(' ').find_map(|(i, _)| {
+        let head = &input[..i];
+        shlex::split(head).map(|words| (head, words))
+    }) else { return Ok(None) };
+    if runs_code(&words) { return Ok(None); }
+    let Ok(prefix) = shlex::try_join(words.iter().map(String::as_str)) else { return Ok(None) };
+    let add = prefix == "git add";
+    let eligible = source.status == 0 && !source.incomplete && !source.output.is_empty();
+    let paths = (add && eligible).then(|| Fields::parse(source, true, cwd));
+    let width = paths.as_ref().map_or(0, Fields::width);
+    let votes = db.output_votes(project, &source.command, &prefix, width)?;
+    let learned = votes.first().is_some_and(|v| v.1 >= 2);
+    if !learned && width == 0 && !(add && git_status(&source.command)) { return Ok(None); }
+    let mut out = Vec::new();
+    if !eligible { return Ok(Some(out)); }
+    let fields = paths.unwrap_or_else(|| Fields::parse(source, false, cwd));
+    // In a table, conflicting columns change the meaning of the argument.
+    // In a listing, different labels can be competing valid choices.
+    if fields.table && votes.len() > 1 { return Ok(Some(out)); }
+    let total: usize = votes.iter().map(|v| v.1).sum();
+    let mut push = |value: &str, key: [u8; 32], base: f64| {
+        let count = votes.iter().find(|v| v.0 == key).map_or(0, |v| v.1);
+        if count < 2 && !add { return; }
+        let line = format!("{head} {}", quote(value));
+        if line.len() <= input.len() || !line.starts_with(input) { return; }
+        let candidate = if count >= 2 {
+            let kind = if fields.table { "column" } else { "output preference" };
+            let reason = format!("learned {kind} · project · {count}/{total} distinct");
+            // On equal support prefer an individual path over staging everything.
+            let order = if add && key != BULK { base / 1000. } else { 0. };
+            Candidate::new(line, reason, 130. + 20. * count as f64 / total as f64 + order)
+                .sourced(if fields.table { Source::Column } else { Source::Personal })
+        } else {
+            Candidate::new(line, "path from output · this session".into(), base)
+        };
+        out.push(candidate);
+    };
+    for (i, &(label, value)) in fields.rows.iter().enumerate() {
+        if !fields.table || identifier(value) {
+            push(value, selector(fields.table, label), 125. - i as f64);
+        }
+    }
+    if width > 0 { push(".", BULK, 124.5); }
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -152,37 +234,57 @@ mod tests {
     }
 
     #[test]
+    fn output_cannot_supply_code_even_from_a_preexisting_mapping() {
+        let db = Store::open(Path::new(":memory:")).unwrap();
+        let current = event("inspect", "job: echo example");
+        for prefix in ["sh -c", "/bin/bash -lc", "eval", "python3 -c", "env sh -c"] {
+            for value in ["echo first", "echo second"] {
+                let source = event("inspect", &format!("job: {value}"));
+                let target = event(&format!("{prefix} '{value}'"), "");
+                observe(&db, "p", &source, &target).unwrap();
+            }
+            assert!(db.output_votes("p", "inspect", prefix, 0).unwrap().is_empty());
+            for value in ["echo first", "echo second"] {
+                db.record_output("p", "inspect", prefix, &selector(false, "job"), value, 0).unwrap();
+            }
+            assert!(candidates(&db, "p", &current, &format!("{prefix} "), None).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn only_distinct_unique_successes_teach_the_same_slot() {
-        let mut columns = Columns::default();
+        let db = Store::open(Path::new(":memory:")).unwrap();
+        let learn = |project, source: &Event, target: &Event| observe(&db, project, source, target).unwrap();
+        let predict = |project, source: &Event, input| candidates(&db, project, source, input, None).unwrap();
         let one = event("tool list", "CODE NAME\n841 api");
         let two = event("tool list", "NAME CODE\nqueue 852");
         let target = event("tool logs --job 852", "");
         let current = event("tool list", "CODE NAME\n927 worker");
         let input = "tool logs --job ";
         for _ in 0..2 {
-            columns.observe("p", &one, &event("tool logs --job 841", ""));
+            learn("p", &one, &event("tool logs --job 841", ""));
         }
-        columns.observe("other", &two, &target);
-        columns.observe("p", &Event { status: 1, ..two.clone() }, &target);
-        columns.observe("p", &two, &Event { status: 1, ..target.clone() });
+        learn("other", &two, &target);
+        learn("p", &Event { status: 1, ..two.clone() }, &target);
+        learn("p", &two, &Event { status: 1, ..target.clone() });
         for output in [
             "CODE NAME\n852 852",
             "CODE NAME\n852 api\n852 db",
             "CODE CODE\n852 db",
             "CODE NAME\n852",
         ] {
-            columns.observe("p", &event("tool list", output), &target);
+            learn("p", &event("tool list", output), &target);
         }
-        assert!(columns.candidates("p", &current, input).is_none());
-        columns.observe("p", &two, &target);
-        assert!(columns.candidates("other", &current, input).is_none());
-        assert!(columns.candidates("p", &current, "tool logs ").is_none());
-        assert!(columns.candidates("p", &current, "tool show --job ").is_none());
-        assert!(columns.candidates("p", &event("tool next", &current.output), input).is_none());
-        assert_eq!(columns.candidates("p", &current, input).unwrap()[0].line, "tool logs --job 927");
+        assert!(predict("p", &current, input).is_none());
+        learn("p", &two, &target);
+        assert!(predict("other", &current, input).is_none());
+        assert!(predict("p", &current, "tool logs ").is_none());
+        assert!(predict("p", &current, "tool show --job ").is_none());
+        assert!(predict("p", &event("tool next", &current.output), input).is_none());
+        assert_eq!(predict("p", &current, input).unwrap()[0].line, "tool logs --job 927");
         let reordered = event("tool list", "NAME CODE\nother 634");
-        assert_eq!(columns.candidates("p", &reordered, input).unwrap()[0].line, "tool logs --job 634");
-        columns.observe("p", &current, &event("tool logs --job worker", ""));
-        assert!(columns.candidates("p", &current, input).is_none());
+        assert_eq!(predict("p", &reordered, input).unwrap()[0].line, "tool logs --job 634");
+        learn("p", &current, &event("tool logs --job worker", ""));
+        assert!(predict("p", &current, input).unwrap().is_empty());
     }
 }
