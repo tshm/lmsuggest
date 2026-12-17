@@ -2,6 +2,12 @@
 
 Compare “history search only,” “context without an LLM,” and “context with an LLM” on the same work scenarios. Evaluate improvements over history search separately from the effect of adding an LLM. In particular, report separately on commands whose complete form is absent from history at prediction time.
 
+## Synthetic copy tasks
+
+`lmsuggest eval --corpus` uses project-authored synthetic-copy-v1. The local teacher is a deterministic finite-state copy model, not an external LLM. It copies the current row from a two-row listing, constrained to the given candidates for selection. An independently specified event target and the display safety filter check its output. The commands and identifiers are invented, never executed. No third-party weights, data or teacher output are needed for local training or conversion. No redistribution grant is assumed; do not publish the data or weights.
+
+Split by tool and workflow before forming examples (three training tools, one validation, two final). Each supplies completion, selection from two ranked history choices and abstention when neither matches. Fast completion uses context candidates; selection starts from the supplied order. `--llm` measures generation and, for ChatML, selection on the same final events. First and subsequent wall times are per task, not necessarily cold loads; check `already_running`. Record custom model revision and quantization separately if unknown. Correct includes required abstentions; net keys subtract one acceptance key for exact completions. A single response cannot measure top-three ranking, real deadlines, display stability or adoption.
+
 ## Chronological replay
 
 Compare `personal` (current fast suggestions) against `personal+llm` (`--llm`, automatic misses only). `gained` and `lost` count event-by-event changes in automatic top-one correctness relative to `personal`, not the net difference. `timely_hits` and `late_hits` count correct automatic suggestions (including fast predictions) before and at/after the deadline. Late replies never save keys. Deadlines are simulated unless supplied; no history timestamp is treated as an edit. The model is shared across policies: first and subsequent call timings exclude debounce and describe the replay, not independent cold starts. Record custom model version, quantization and accelerator alongside the report if not available automatically.

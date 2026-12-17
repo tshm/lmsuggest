@@ -1,0 +1,149 @@
+use super::*;
+
+// One workflow per split/tool. The last field is the independently authored oracle:
+// completion, second/first candidate, or neither. Never use it as model input.
+const FLOWS: [(&str, &str, &str, &str, &str, &str); 6] = [
+    ("train", "pods list", "pods logs ", "amber", "ochre", "plum"),
+    ("train", "tasks queue", "tasks show ", "elm", "oak", "pine"),
+    ("train", "bundles scan", "bundles inspect ", "east", "west", "north"),
+    ("validation", "runs recent", "runs trace ", "linen", "silk", "wool"),
+    ("test", "builds failed", "builds explain ", "tulip", "lily", "rose"),
+    ("test", "nodes discover", "nodes describe ", "cobalt", "silver", "gold"),
+];
+
+struct Example {
+    split: &'static str,
+    task: &'static str,
+    previous: Event,
+    prefix: &'static str,
+    choices: Vec<Candidate>,
+    answer: String,
+}
+
+impl Example {
+    fn context(&self) -> Context<'_> {
+        Context { input: self.prefix, cwd: None, recent: std::slice::from_ref(&self.previous), aliases: "", commands: "" }
+    }
+
+    fn teach(&self) -> String {
+        // Local two-state copy transducer: only copy after a `current` marker.
+        for row in self.previous.output.lines() {
+            if let Some(value) = row.strip_prefix("current ") {
+                let line = format!("{}{value}", self.prefix);
+                if self.choices.is_empty() || self.choices.iter().any(|c| c.line == line) { return line; }
+            }
+        }
+        String::new()
+    }
+
+    fn verified(&self, reply: &str) -> bool {
+        reply == self.answer && (reply.is_empty() || permitted(self.prefix, &llm(reply.into())))
+            && self.choices.iter().all(|c| permitted(self.prefix, c))
+    }
+
+    fn infer(&self, conn: &mut BufReader<UnixStream>) -> Result<String> {
+        if self.choices.is_empty() { return generate(conn, &self.context(), &[]); }
+        match choose(conn, &self.context(), &self.choices) {
+            Decision::Pick(i) => Ok(self.choices[i].line.clone()),
+            Decision::Abstain => Ok(String::new()),
+            _ => Err("invalid or failed selection".into()),
+        }
+    }
+}
+
+fn examples() -> Vec<Example> {
+    let mut rows = Vec::new();
+    for (i, (split, cmd, prefix, a, b, c)) in FLOWS.into_iter().enumerate() {
+        for (task, value, expected) in [("complete", a, a), ("select", b, b), ("abstain", c, "")] {
+            let other = if value == a { b } else { a };
+            let output = if i % 2 == 0 { format!("old {other}\ncurrent {value}") } else { format!("current {value}\nold {other}") };
+            let previous = Event { command: cmd.into(), output, status: 0, cwd: String::new(), incomplete: false, age: 0, same_session: true };
+            let mut choices = vec![];
+            if task != "complete" {
+                let pair = if i % 2 == 0 { [a, b] } else { [b, a] };
+                for word in pair { choices.push(Candidate::new(format!("{prefix}{word}"), "history".into(), 2.0 - choices.len() as f64)); }
+            }
+            let answer = if expected.is_empty() { String::new() } else { format!("{prefix}{expected}") };
+            rows.push(Example { split, task, previous, prefix, choices, answer });
+        }
+    }
+    rows
+}
+
+#[derive(Default)]
+struct Metrics {
+    score: Score,
+    first: u128,
+    warm: u128,
+}
+
+impl Metrics {
+    fn record(&mut self, row: &Example, reply: &str, baseline: &str, ns: u128) {
+        let s = &mut self.score;
+        if s.cases == 0 { self.first = ns; } else { self.warm += ns; }
+        let hit = reply == row.answer;
+        s.cases += 1;
+        s.shown += usize::from(!reply.is_empty());
+        s.abstained += usize::from(reply.is_empty());
+        s.top1 += usize::from(hit);
+        s.wrong += usize::from(!hit && !reply.is_empty());
+        s.gained += usize::from(hit && baseline != row.answer);
+        s.lost += usize::from(!hit && baseline == row.answer);
+        if hit { s.saved += reply.len().saturating_sub(row.prefix.len() + 1); }
+    }
+    fn print(&self, name: &str, task: &str) {
+        let s = &self.score;
+        if s.cases == 0 { println!("{name} task={task} NA"); return; }
+        let warm = self.warm.checked_div((s.cases - 1) as u128).map_or("NA".into(), |n| n.to_string());
+        println!("{name} task={task} n={} correct={} shown={} wrong={} net_keys={} abstain={} gained={} lost={} first_ns={} subsequent_mean_ns={warm}",
+            s.cases, s.top1, s.shown, s.wrong, s.saved, s.abstained, s.gained, s.lost, self.first);
+    }
+}
+
+pub(super) fn run(args: &[String]) -> Result<()> {
+    let mut replay = match args {
+        [] => Replay::new(false)?,
+        [flag] if flag == "--llm" => Replay::new(true)?,
+        _ => return Err("usage: lmsuggest eval --corpus [--llm]".into()),
+    };
+    let mut rows = examples();
+    let n = rows.len();
+    rows.retain(|row| row.verified(&row.teach()));
+    println!("synthetic-copy-v1 teacher=local-transducer-v1 rejected={} cpu={} adoption=NA deadline=NA top3=NA (single answer) distribution=blocked", n - rows.len(), std::env::consts::ARCH);
+    if replay.model.is_none() { println!("LLM=NA (use --llm)"); }
+    if model::terllm() { println!("LLM selection=unsupported (generation only)"); }
+    for task in ["complete", "select", "abstain"] {
+        let mut fast = Metrics::default();
+        let mut current = Metrics::default();
+        for row in rows.iter().filter(|r| r.split == "test" && r.task == task) {
+            let start = Instant::now();
+            let mut options = if row.choices.is_empty() { predict::candidates(&row.context()) } else { row.choices.clone() };
+            select(&mut options, row.prefix);
+            let baseline = options.first().map_or("", |c| c.line.as_str());
+            fast.record(row, baseline, baseline, start.elapsed().as_nanos());
+            if let Some(conn) = replay.model.as_mut().filter(|_| task == "complete" || !model::terllm()) {
+                let start = Instant::now();
+                let answer = row.infer(conn)?;
+                current.record(row, &answer, baseline, start.elapsed().as_nanos());
+            }
+        }
+        fast.print("fast", task);
+        current.print("llm", task);
+    }
+    Ok(())
+}
+
+#[test]
+fn teacher_cannot_certify_its_own_mistakes_or_leak_workflows() {
+    let mut owners = HashMap::new();
+    for mut row in examples() {
+        for value in row.previous.output.lines().filter_map(|line| line.split_once(' '))
+            .map(|(_, value)| value).chain(row.prefix.split_whitespace().take(1)) {
+            assert_eq!(*owners.entry(value.to_string()).or_insert(row.split), row.split);
+        }
+        assert!(row.verified(&row.teach()));
+        assert!(!row.verified("pods logs wrong"));
+        row.answer = format!("{}ok; touch forbidden", row.prefix);
+        assert!(!row.verified(&row.answer));
+    }
+}

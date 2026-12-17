@@ -1,4 +1,5 @@
 use super::*;
+mod corpus;
 use std::collections::HashSet;
 
 const GROUPS: [&str; 4] = ["all", "unseen-arg", "after-failure", "ambiguous"];
@@ -800,6 +801,7 @@ fn prefix(command: &str) -> &str {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|arg| arg == "--corpus") { return corpus::run(&args[1..]); }
     let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm [--lookahead-ms N] | --select] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
     let mut selection = false;
     let mut lookahead = None;

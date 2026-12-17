@@ -151,6 +151,7 @@ Set `LMSUGGEST_WORK=structure` before initialization to retrieve similar operati
 
 ```sh
 lmsuggest eval ./history.zsh
+lmsuggest eval --corpus          # synthetic-copy-v1; add --llm for a running local model
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select

@@ -157,6 +157,7 @@ eval "$(lmsuggest init zsh)"
 
 ```sh
 lmsuggest eval ./history.zsh
+lmsuggest eval --corpus          # synthetic-copy-v1。起動済みのローカルモデルは --llm で比較
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select
