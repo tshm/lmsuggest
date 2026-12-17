@@ -61,6 +61,102 @@ def cli(env, action):
     return subprocess.run([BIN, action], env=env, timeout=5, check=True, capture_output=True)
 
 
+def check_lookahead(env, root):
+    # Only blank prompts get a completion. An interactive retry cannot pass
+    # the cache-hit assertion. check-llm is a barrier on the same worker.
+    server = root/'idle-server'
+    model = root/'terllm-test.gguf'
+    model.touch()
+    server.write_text(f'#!{sys.executable}\n' + '''
+import json, socketserver, sys, time
+from http.server import BaseHTTPRequestHandler
+class Handler(BaseHTTPRequestHandler):
+    def address_string(self):
+        return "local"
+    def do_POST(self):
+        prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["prompt"]
+        text = "git status" if prompt.endswith("git sta") else "unused"
+        if prompt.endswith("<|cmd|>"):
+            if "slow-check" in prompt:
+                time.sleep(.25)
+            text = "echo prepared"
+        data = json.dumps(dict(content=text, stop_type="eos",
+            completion_probabilities=[dict(bytes=list(text.encode()), logprob=0)])).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(data)
+socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).serve_forever()
+''')
+    server.chmod(0o700)
+    env = dict(env, LMSUGGEST_HOME=str(root/'idle-state'), LMSUGGEST_MODEL=str(model),
+               LMSUGGEST_LLAMA_SERVER=str(server), LMSUGGEST_LOOKAHEAD='1',
+               LMSUGGEST_NO_PTY='1', LMSUGGEST_STATS='1', HISTORY_IGNORE='private*')
+    shell = Shell(env, root)
+    other = Shell(dict(env, LMSUGGEST_LOOKAHEAD='0'), root)
+    def inspect(s, expected):
+        s.type(b'\x18\x02')
+        s.wait_for(expected)
+    try:
+        shell.run('true')
+        inspect(shell, b'buffer=<> ghost=<>')
+        cli(env, 'check-llm')
+        other.type(b'echo prep')
+        other.wait_for(b'echo prep')
+        inspect(other, b'ghost=<>')
+        shell.type(b'echo prep')
+        shell.wait_for(b'ared')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'local model lookahead')
+        shell.type(b'x')
+        shell.wait_for(b'x')
+        inspect(shell, b'ghost=<>')
+        shell.run('\x15lmsuggest-pause')
+        shell.run('true')
+        shell.run('lmsuggest-resume')
+        shell.type(b'echo prep')
+        shell.wait_for(b'echo prep')
+        inspect(shell, b'ghost=<>')
+        shell.run('\x15true')
+        inspect(shell, b'ghost=<>')
+        cli(env, 'check-llm')
+        cli(env, 'clear')
+        shell.type(b'echo prep')
+        shell.wait_for(b'echo prep')
+        inspect(shell, b'ghost=<>')
+        shell.run('\x15echo fast-path')
+        shell.run('print slow-check')
+        shell.type(b'echo fast-')
+        shell.wait_for(b'path')
+        cli(env, 'check-llm')
+        inspect(shell, b'ghost=<path>')
+        shell.run('\x15true')
+        inspect(shell, b'ghost=<>')
+        cli(env, 'check-llm')
+        shell.type(b'echo prep')
+        shell.wait_for(b'ared')
+        shell.run('\x1b[C')
+        assert b'lookahead' in cli(env, 'stats').stdout
+        history = root/'idle-history'
+        history.write_text('true\necho prepared\n')
+        report = subprocess.check_output([BIN, 'eval', history, '--llm', '--lookahead-ms', '2000',
+                                          '--next-ms', '100'], env=env, timeout=5)
+        assert b'reused=1 timely_gained=1' in report, report
+        if '--latency' in sys.argv:
+            samples = []
+            for _ in range(20):
+                started = time.monotonic()
+                shell.type(b'z')
+                shell.wait_for(b'z')
+                samples.append((time.monotonic() - started) * 1000)
+                shell.type(b'\x15')
+                inspect(shell, b'buffer=<>')
+            print(f'PTY key to echo: median {statistics.median(samples):.2f} ms, p95 {sorted(samples)[18]:.2f} ms')
+    finally:
+        other.close()
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_doctor(env, root):
     state = root/'doctor-state'
     model = root/'local.gguf'
@@ -655,11 +751,12 @@ zle -N zle-line-pre-redraw track_redraw
                 shell.wait_for(b'history')
             finally:
                 shell.close()
-        shell = Shell(dict(env, TMUX='/tmp/tmux-test,1,0', LMSUGGEST_NO_PTY='0'), root)
+        shell = Shell(dict(env, TMUX='/tmp/tmux-test,1,0', LMSUGGEST_NO_PTY='0', LMSUGGEST_LOOKAHEAD='1'), root)
         try:
-            measure_suggestion(shell, False)
+            measure_suggestion(shell, '--latency' in sys.argv)
         finally:
             shell.close()
+        check_lookahead(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:
         if (state/'daemon.sock').exists():

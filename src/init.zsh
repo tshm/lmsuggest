@@ -148,7 +148,7 @@ _as_after() {
     if [[ -n $_AS_BOUNDARY ]]; then
       _as_snapshot end "$_AS_BOUNDARY" "$_AS_SESSION" "$_AS_SEQ"
     fi
-    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ORIGIN "$_AS_ORIGINAL" "$_AS_BASELINE" "$_AS_EDIT_PREFIX"
+    _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ORIGIN "$_AS_ORIGINAL" "$_AS_BASELINE" "$_AS_EDIT_PREFIX" "${LMSUGGEST_LOOKAHEAD-0}"
   fi
   _AS_CMD='' _AS_BOUNDARY=''
   return 0

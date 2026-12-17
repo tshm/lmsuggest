@@ -146,6 +146,8 @@ lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select
 ```
 
+Opt in per shell with `export LMSUGGEST_LOOKAHEAD=1`. Idle inference after a command can supply a matching continuation on a fast miss without expanding blank-line display. This may increase power use. Opt-in stats attribute reused suggestions to `lookahead`. Compare with normal conditional inference using `lmsuggest eval --synthetic --llm --lookahead-ms 800`: assume 800 ms before typing, count unfinished predictions (`not_ready`) and additional top-one hits before the next edit (`timely_gained`).
+
 `--llm` only connects to a compatible running daemon. If stopped, run `lmsuggest start` separately. Replay never starts or upgrades the daemon.
 
 Use `--select` instead of `--llm` to evaluate an instruction-following ChatML model on the same running daemon. Compare `select` with `personal`: only a safe candidate number or `ABSTAIN` (hide automatic display, keep manual choices) is valid. Generation-only terllm, unavailable models, invalid and late replies retain the original ranking. This never changes live suggestions.

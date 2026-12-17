@@ -537,6 +537,23 @@ fn selected_history_beats_unselected_model_on_refresh() {
 }
 
 #[test]
+fn speculative_work_yields_to_interactive_requests_in_another_shell() {
+    let mut state = test_state("idle");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let (worker, jobs) = mpsc::channel();
+    state.worker = Some(worker);
+    for sid in ["a", "b"] {
+        state.message(&conn, &[crate::PROTOCOL, sid, "", "", ""]).unwrap();
+    }
+    state.message(&conn, &["finish", "a", "1", "/", "0", "echo hello", "typed", "", "", "", "1"]).unwrap();
+    state.message(&conn, &["predict", "a", "1", "/", ""]).unwrap();
+    let Work::Predict(idle) = jobs.try_recv().unwrap() else { panic!() };
+    state.message(&conn, &["predict", "b", "2", "/", "unknowncmd "]).unwrap();
+    assert!(idle.cancel.load(Ordering::Acquire));
+    assert!(matches!(jobs.try_recv(), Ok(Work::Predict(_))));
+}
+
+#[test]
 fn completed_lookahead_survives_only_compatible_edits() {
     let mut state = test_state("cache");
     let (conn, _peer) = UnixStream::pair().unwrap();

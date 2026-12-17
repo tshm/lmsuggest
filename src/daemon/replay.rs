@@ -112,6 +112,8 @@ struct Report {
     fallback_calls: usize,
     requests: usize,
     explicit: Score,
+    ahead: Score,
+    reused: usize,
     first_ms: Option<u128>,
     subsequent_ms: u128,
     subsequent_calls: u128,
@@ -240,6 +242,7 @@ struct Replay {
     stamp: u64,
     model: Option<BufReader<UnixStream>>,
     selection: bool,
+    lookahead_ms: Option<u64>,
     budget: u64,
     edits: Option<Vec<u64>>,
     holdout: Option<usize>,
@@ -308,6 +311,7 @@ impl Replay {
             stamp: 1,
             model,
             selection: false,
+            lookahead_ms: None,
             budget: 500,
             edits: None,
             holdout: None,
@@ -407,6 +411,7 @@ impl Replay {
         let current_call = fallback && personal.is_empty() && removed == 0;
         let groups = [true, unseen, failed, ambiguous];
         let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
+        let can_reuse = personal.is_empty() && model_allowed_in_context(&ctx, false, removed, from_column);
         let original = Outcome::new(&personal, expected);
         if self.selection {
             let reference = original.before(personal_ms, self.budget);
@@ -435,6 +440,28 @@ impl Replay {
         let explicit = request && allowed && !fast.is_empty() && self.budget > 0;
         self.report.legacy_calls += usize::from(legacy);
         self.report.fallback_calls += usize::from(fallback);
+        // Simulate the idle interval separately from the next edit deadline.
+        let mut cached = None;
+        if let (Some(idle), Some(conn)) = (self.lookahead_ms, &mut self.model) {
+            if self.recent.first().is_some_and(|e| !is_ssh(&e.command)) {
+                let blank = Context { input: "", ..ctx };
+                let (items, removed, column) = predictor.rank(&blank, Some(&self.patterns))?;
+                if !tied(&items) && removed == 0 && !column {
+                    let start = Instant::now();
+                    let line = generate(conn, &blank, &[])?;
+                    let ms = start.elapsed().as_millis();
+                    self.report.record_latency(ms);
+                    self.report.ahead.calls += 1;
+                    if ms >= u128::from(idle) {
+                        self.report.ahead.late += 1;
+                    } else if !input.is_empty() && can_reuse
+                        && model_allowed(input, &llm(line.clone()))
+                    {
+                        cached = Some(line);
+                    }
+                }
+            }
+        }
         // Both policies use the same prompt on misses. Share its measured response.
         let combined = if let Some(model) = self.model.as_mut().filter(|_| legacy && !self.selection) {
             let start = Instant::now();
@@ -468,6 +495,16 @@ impl Replay {
             self.budget,
             [history_ms, previous_ms, context_ms, personal_ms],
         );
+        if self.lookahead_ms.is_some() {
+            let fast = personal.before(personal_ms, self.budget);
+            let on_time = combined.filter(|(_, ms)| current_call && ms + personal_ms < u128::from(self.budget));
+            let current = on_time.map_or(fast, |(reply, _)| reply);
+            let result = if let Some(line) = cached.filter(|_| personal_ms < u128::from(self.budget)) {
+                self.report.reused += 1;
+                fast.with_reply(0, input, expected, line)
+            } else { current };
+            self.report.ahead.add(&result, remaining, current.correct());
+        }
         Ok(())
     }
 
@@ -653,8 +690,9 @@ fn prefix(command: &str) -> &str {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
-    let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm | --select] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
+    let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm [--lookahead-ms N] | --select] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
     let mut selection = false;
+    let mut lookahead = None;
     let mut edits = None;
     let mut holdout = None;
     let mut source = None;
@@ -665,6 +703,7 @@ pub fn run(args: &[String]) -> Result<()> {
         match arg.as_str() {
             "--llm" if !with_model && !selection => with_model = true,
             "--select" if !selection && !with_model => selection = true,
+            "--lookahead-ms" if lookahead.is_none() => lookahead = Some(args.next().ok_or(usage)?.parse::<u64>()?),
             "--next-ms" if budget.is_none() && edits.is_none() => budget = Some(args.next().ok_or(usage)?.parse::<u64>()?),
             "--edit-ms-file" if budget.is_none() && edits.is_none() => edits = Some(args.next().ok_or(usage)?),
             "--holdout" if holdout.is_none() => holdout = Some(args.next().ok_or(usage)?.parse::<usize>()?),
@@ -680,6 +719,9 @@ pub fn run(args: &[String]) -> Result<()> {
     if source == "--synthetic" && (edits.is_some() || holdout.is_some()) {
         return Err(usage.into());
     }
+    if lookahead.is_some() && !with_model {
+        return Err("--lookahead-ms N requires --llm".into());
+    }
     let mut replay = if selection {
         if model::terllm() {
             eprintln!("Selection unavailable: terllm is generation-only; retaining fast suggestions.");
@@ -694,6 +736,7 @@ pub fn run(args: &[String]) -> Result<()> {
         Replay::new(with_model)?
     };
     replay.selection = selection;
+    replay.lookahead_ms = lookahead;
     replay.holdout = holdout;
     if let Some(path) = edits {
         replay.edits = Some(fs::read_to_string(path)?.lines().map(str::parse).collect::<std::result::Result<_, _>>()?);
@@ -712,6 +755,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let output = if source == "--synthetic" { "synthetic" } else { "NA (status assumed successful)" };
     println!("Dataset={source:?} holdout={} terminal_output={output}", holdout.map_or("NA".into(), |n| n.to_string()));
     replay.report.print(with_model, selection, edits.is_none().then_some(replay.budget), source == "--synthetic");
+    if let Some(idle) = lookahead {
+        let s = replay.report.ahead;
+        println!("Lookahead vs personal+llm: idle_ms={idle} speculative_calls={} not_ready={} reused={} timely_gained={} lost={} wrong={} saved_keys={}",
+            s.calls, s.late, replay.report.reused, s.gained, s.lost, s.wrong, s.saved);
+    }
     Ok(())
 }
 

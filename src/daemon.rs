@@ -205,6 +205,8 @@ struct Session {
     request: Option<Request>,
     running: Option<Arc<AtomicBool>>,
     lookahead: Option<String>,
+    prepare: bool,
+    speculative: bool,
     capture: Option<(String, (String, bool))>,
     views: Option<Vec<stats::View>>,
     explanation: Option<Explanation>,
@@ -217,6 +219,11 @@ impl Session {
         let candidate = llm(line);
         if r.lines.len() >= CHOICE_LIMIT || r.lines.contains(&candidate.line) || !model_allowed(&r.input, &candidate) {
             return Ok(());
+        }
+        let mut candidate = candidate;
+        if !r.input.is_empty() && self.lookahead.as_ref() == Some(&candidate.line) {
+            candidate.rank.source = Source::Lookahead;
+            candidate.rank.reason = "local model lookahead".into();
         }
         r.send("append", std::slice::from_ref(&candidate))?;
         if !r.inspecting() {
@@ -246,12 +253,14 @@ impl Session {
 
     fn invalidate_prediction(&mut self) {
         self.lookahead = None;
+        self.speculative = false;
         if let Some(token) = self.running.take() {
             token.store(true, Ordering::Release);
         }
     }
     fn cancel(&mut self) {
         self.invalidate_prediction();
+        self.prepare = false;
         self.request = None;
     }
 }
@@ -435,6 +444,7 @@ impl State {
                 let previous = last.map(|e| e.event.command.as_str());
                 let status = status.parse()?;
                 let views = s.views.take();
+                s.prepare = edit.get(3) == Some(&"1") && !is_ssh(line);
                 let origin = *origin;
                 let typed = origin == "typed";
                 let original = edit.first().copied().filter(|old| origin == "edited" && old != line && !sensitive(old));
@@ -495,6 +505,7 @@ impl State {
             }
             ["gap", sid] | ["finish", sid, ..] => {
                 if let Some(session) = self.sessions.get_mut(*sid) {
+                    session.cancel();
                     session.gap = true;
                 }
                 if let Some(last) = self.recent.iter_mut().find(|e| e.sid == *sid) {
@@ -561,7 +572,9 @@ impl State {
                     s.request.as_ref().is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input))
                         && line.len() > input.len() && line.starts_with(input)
                 });
+                let prepare = s.prepare && s.request.is_none() && input.is_empty();
                 s.cancel();
+                s.prepare = prepare;
                 s.lookahead = cached;
                 s.request = Some(Request {
                     id: id.to_string(),
@@ -587,6 +600,9 @@ impl State {
 
     fn predict(&mut self, sid: &str, explicit: bool) -> Result<()> {
         let session = self.sessions.get_mut(sid).unwrap();
+        if explicit && session.speculative {
+            session.invalidate_prediction();
+        }
         let r = session.request.as_mut().unwrap();
         let root = project(&r.cwd);
         let stamp = now();
@@ -620,16 +636,25 @@ impl State {
         let more = explicit || r.more_pending;
         let room = choices.len() < CHOICE_LIMIT && (!explicit || r.lines.len() < CHOICE_LIMIT);
         let allowed = eligible && room && (more || choices.is_empty());
-        let reuse = allowed && !more && session.lookahead.is_some();
+        let reuse = allowed && !more && !r.input.is_empty() && session.lookahead.as_ref()
+            .is_some_and(|line| model_allowed(&r.input, &llm(line.clone())));
+        let speculative = !allowed && !more && session.prepare && !manual && filtered == 0
+            && !from_column && last.is_some_and(|e| e.event.cwd == r.cwd);
+        let mut interactive = false;
         r.more_pending = allowed && more && self.worker.is_some();
         if let Some(worker) = &self.worker {
-            if allowed && !reuse && session.running.is_none() {
+            if (allowed || speculative) && !reuse && session.running.is_none() {
+                session.speculative = speculative;
+                interactive = !r.input.is_empty() || more;
                 let cancel = Arc::new(AtomicBool::new(false));
                 let delay = if more { 0 } else { debounce(&r.input) };
                 worker.send(Work::Predict(Job {
                     sid: sid.into(),
                     input: r.input.clone(),
-                    prompt: prompt(&ctx, &[]),
+                    prompt: if speculative {
+                        let count = events.iter().take_while(|e| e.same_session).count();
+                        prompt(&Context { recent: &events[..count], ..ctx }, &[])
+                    } else { prompt(&ctx, &[]) },
                     ready: Instant::now() + Duration::from_millis(delay),
                     cancel: cancel.clone(),
                 }))?;
@@ -654,10 +679,15 @@ impl State {
             why.ranks.clear();
             why.ranks.extend(choices.into_iter().map(|c| c.rank));
         }
-        if !allowed {
+        if !allowed && !speculative {
             session.invalidate_prediction();
         } else if reuse {
             session.append_model(session.lookahead.clone().unwrap())?;
+        }
+        if interactive {
+            for other in self.sessions.values_mut().filter(|s| s.speculative) {
+                other.invalidate_prediction();
+            }
         }
         Ok(())
     }
@@ -891,7 +921,11 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
         if let Some(request) = &mut s.request {
             request.more_pending = false;
         }
-        if let Ok(line) = result {
+        if std::mem::take(&mut s.speculative) {
+            // Never send speculative results on a blank line. Validate against
+            // the actual typed prefix and safety policy at reuse time.
+            s.lookahead = result.ok().filter(|line| !line.is_empty());
+        } else if let Ok(line) = result {
             let _ = s.append_model(line);
         }
     }
