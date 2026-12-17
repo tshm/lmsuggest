@@ -246,6 +246,8 @@ struct Replay {
     budget: u64,
     edits: Option<Vec<u64>>,
     holdout: Option<usize>,
+    work: Workflows,
+    work_score: Score,
     report: Report,
 }
 
@@ -315,6 +317,8 @@ impl Replay {
             budget: 500,
             edits: None,
             holdout: None,
+            work: Workflows::default(),
+            work_score: Score::default(),
             report: Report::default(),
         })
     }
@@ -348,6 +352,9 @@ impl Replay {
                 let fast = self.history.predictor(&self.recent, self.stamp);
                 fast.improves(&ctx, patterns, &event.command)
             })?;
+        }
+        if let Some(prev) = self.recent.first().filter(|_| status == 0) {
+            self.work.observe("", prev, &event.command);
         }
         self.history.db.record(&event, "", self.previous(), self.stamp, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
@@ -413,6 +420,10 @@ impl Replay {
         let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
         let can_reuse = personal.is_empty() && model_allowed_in_context(&ctx, false, removed, from_column);
         let original = Outcome::new(&personal, expected);
+        if !self.work.mode.is_empty() {
+            let (options, _, _) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
+            self.work_score.add(&Outcome::new(&options, expected), remaining, original.correct());
+        }
         if self.selection {
             let reference = original.before(personal_ms, self.budget);
             let decision = if reference.shown && (self.lookahead_ms.is_some() || personal_ms + u128::from(delay) < u128::from(self.budget))
@@ -589,6 +600,16 @@ impl Replay {
                 self.observe(target.into(), 0, "")?;
             }
         }
+        if !self.work.mode.is_empty() {
+            for branch in ["login", "payment", "search"] {
+                self.observe(format!("ci verify feature/{branch}"), 1, "")?;
+                let expected = format!("ci diagnose {branch}");
+                self.compare("ci diagnose ", &expected)?;
+                self.observe(expected, 0, "")?;
+            }
+            self.observe("ci verify feature/other".into(), 0, "")?;
+            self.compare("ci diagnose ", "")?;
+        }
         // A deliberate Ctrl+X Ctrl+L after a wrong, unique history result.
         self.observe("buildctl diagnose".into(), 0, "Missing package: adapter")?;
         self.score("pkg info ", "pkg info adapter", true)
@@ -701,6 +722,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm [--lookahead-ms N] | --select] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
     let mut selection = false;
     let mut lookahead = None;
+    let mut work = None;
     let mut edits = None;
     let mut holdout = None;
     let mut source = None;
@@ -709,6 +731,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--work" if work.is_none() => work = Some(args.next().ok_or(usage)?.as_str()),
             "--llm" if !with_model && !selection => with_model = true,
             "--select" if !selection && !with_model => selection = true,
             "--lookahead-ms" if lookahead.is_none() => lookahead = Some(args.next().ok_or(usage)?.parse::<u64>()?),
@@ -744,6 +767,12 @@ pub fn run(args: &[String]) -> Result<()> {
         Replay::new(with_model)?
     };
     replay.selection = selection;
+    if let Some(mode) = work {
+        if source != "--synthetic" || mode != "structure" {
+            return Err("use --synthetic --work structure (ordinary history lacks input origin)".into());
+        }
+        replay.work.mode = mode.into();
+    }
     replay.lookahead_ms = lookahead;
     replay.holdout = holdout;
     if let Some(path) = edits {
@@ -763,6 +792,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let output = if source == "--synthetic" { "synthetic" } else { "NA (status assumed successful)" };
     println!("Dataset={source:?} holdout={} terminal_output={output}", holdout.map_or("NA".into(), |n| n.to_string()));
     replay.report.print(with_model, selection, edits.is_none().then_some(replay.budget), source == "--synthetic");
+    if let Some(mode) = work {
+        let s = replay.work_score;
+        println!("Work {mode} vs personal: top1={} top3={} gained={} lost={} wrong={} saved_keys={}",
+            s.top1, s.top3, s.gained, s.lost, s.wrong, s.saved);
+    }
     if let Some(idle) = lookahead {
         if selection {
             println!("Selection lookahead: simulated prefix lead={idle} ms (assuming matching prefix)");
@@ -920,6 +954,19 @@ mod tests {
             replay.compare("run ", "run c").unwrap();
             assert_eq!(replay.report.scores[0][2].top3, 0);
         }
+    }
+
+    #[test]
+    fn failed_branch_checks_reuse_the_current_branch_only() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.work.mode = "structure".into();
+        replay.synthetic().unwrap();
+        assert!(replay.work_score.gained >= 1);
+        let mut elsewhere = replay.history.predictor(&replay.recent, 1);
+        elsewhere.root = "different";
+        let ctx = Context { input: "ci diagnose ", cwd: None, recent: &replay.recent, aliases: "", commands: "" };
+        let rows = elsewhere.enhanced(&ctx, &replay.patterns, &replay.work).unwrap().0;
+        assert!(!rows.iter().any(|r| r.rank.reason.starts_with("similar work")));
     }
 
     #[test]

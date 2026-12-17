@@ -65,6 +65,7 @@ _as_connect() {
   a=${(j: :)${(k)aliases}}
   c=${(j: :)${(k)commands}}
   _as_send @PROTOCOL@ $_AS_SESSION "$h" "${${a[1,4096]}//[[:cntrl:]]/ }" "${${c[1,32768]}//[[:cntrl:]]/ }"
+  [[ -z ${LMSUGGEST_WORK-} ]] || _as_send work $_AS_SESSION "$LMSUGGEST_WORK"
   zle -Fw $_AS_FD .lmsuggest-read
 }
 _as_allowed() {

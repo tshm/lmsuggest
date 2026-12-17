@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod evaluation;
 mod patterns;
+mod work;
+use work::Workflows;
 use patterns::Patterns;
 pub mod replay;
 
@@ -205,6 +207,7 @@ impl Explanation {
 
 #[derive(Default)]
 struct Session {
+    work: Workflows,
     aliases: String,
     commands: String,
     request: Option<Request>,
@@ -251,6 +254,9 @@ impl Session {
     }
 
     fn reset(&mut self) {
+        let mode = std::mem::take(&mut self.work.mode);
+        self.work = Workflows::default();
+        self.work.mode = mode;
         self.cancel();
         self.capture = None;
         self.views = None;
@@ -372,6 +378,11 @@ impl State {
                     },
                 );
             }
+            ["work", sid, mode] => {
+                if let Some(s) = self.sessions.get_mut(*sid) {
+                    s.work.mode = mode.to_string();
+                }
+            }
             ["bye", sid] => {
                 self.forget(sid);
                 self.sessions.remove(*sid);
@@ -449,8 +460,8 @@ impl State {
                     .map(|(_, v)| v)
                     .unwrap_or_default();
                 let root = project(cwd);
-                let last = self.recent.iter().find(|e| e.sid == *sid)
-                    .filter(|e| e.project == root && e.event.status == 0);
+                let prior = self.recent.iter().find(|e| e.sid == *sid).filter(|e| e.project == root);
+                let last = prior.filter(|e| e.event.status == 0);
                 let previous = last.map(|e| e.event.command.as_str());
                 let status = status.parse()?;
                 let views = s.views.take();
@@ -495,6 +506,9 @@ impl State {
                 self.store.record(&event, root, previous, stamp, Some(origin))?;
                 s.gap = false;
                 if typed && status == 0 {
+                    if let Some(e) = prior.filter(|e| e.typed) {
+                        s.work.observe(root, &e.event, line);
+                    }
                     if let Some(source) = last.filter(|e| e.typed) {
                         self.transfers.observe(root, &source.event.command, line);
                         predict::columns::observe(&self.store, root, &source.event, &event)?;
@@ -638,7 +652,7 @@ impl State {
             aliases: &session.aliases,
             commands: &session.commands,
         };
-        let (mut choices, filtered, from_column) = fast.rank(&ctx, Some(&self.patterns))?;
+        let (mut choices, filtered, from_column) = fast.enhanced(&ctx, &self.patterns, &session.work)?;
         let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
         let initial = r.revision == 0 && !explicit && session.select_next && eligible && !session.gap
@@ -745,7 +759,7 @@ impl State {
         let ctx = Context { input, cwd: Some(&r.cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
         let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
             source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: s.gap };
-        let (items, filtered, column) = fast.rank(&ctx, Some(&self.patterns))?;
+        let (items, filtered, column) = fast.enhanced(&ctx, &self.patterns, &s.work)?;
         if items.is_empty() || !model_allowed_in_context(&ctx, tied(&items), filtered, column) {
             return Ok(());
         }

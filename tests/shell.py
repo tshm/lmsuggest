@@ -220,6 +220,30 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         cli(env, 'stop')
 
 
+def check_work(env, root):
+    env = dict(env, LMSUGGEST_WORK='structure', LMSUGGEST_NO_PTY='1',
+               LMSUGGEST_HOME=str(root/'work-state'))
+    shell = Shell(env, root)
+    try:
+        for name in ['alpha', 'beta']:
+            shell.run('false feature/'+name)
+            shell.run('print diagnose '+name)
+        shell.run('false feature/gamma')
+        shell.type(b'print diagnose ')
+        shell.wait_for(b'gamma')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'similar work')
+        shell.run('\x15lmsuggest-pause')
+        shell.run('lmsuggest-resume')
+        shell.run('false feature/delta')
+        shell.type(b'print diagnose ')
+        shell.wait_for(b'print diagnose ')
+        cli(env, 'clear')
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_doctor(env, root):
     state = root/'doctor-state'
     model = root/'local.gguf'
@@ -820,6 +844,7 @@ zle -N zle-line-pre-redraw track_redraw
         finally:
             shell.close()
         check_lookahead(env, root)
+        check_work(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:
         if (state/'daemon.sock').exists():

@@ -139,6 +139,8 @@ eval "$(lmsuggest init zsh)"
 
 ## Compare predictions on a history file
 
+Set `LMSUGGEST_WORK=structure` before initialization to retrieve similar operations by project, status and argument shape from up to 256 typed pairs in this session. Pause, clear and exit discard examples. Compare with `lmsuggest eval --synthetic --work structure`; ordinary history lacks input provenance.
+
 ```sh
 lmsuggest eval ./history.zsh
 lmsuggest eval --synthetic
