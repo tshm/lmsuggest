@@ -196,7 +196,11 @@ _as_refresh() {
     if (( CURSOR == ${#BUFFER} )) && _as_allowed "$BUFFER"; then
       _AS_PREFIX=$BUFFER
       (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME _AS_ABANDON=1
-      _as_send predict $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
+      if [[ ${LMSUGGEST_SELECT-0} == 1 ]]; then
+        _as_send predict-select $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
+      else
+        _as_send predict $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
+      fi
     else
       _as_send cancel $_AS_SESSION
     fi

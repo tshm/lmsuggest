@@ -76,6 +76,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["prompt"]
         text = "git status" if prompt.endswith("git sta") else "unused"
+        if "1-based index" in prompt:
+            text = "2"
         if prompt.endswith("<|cmd|>"):
             if "slow-check" in prompt:
                 time.sleep(.25)
@@ -161,6 +163,31 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
                   f'median {statistics.median(differences):.2f} ms, p95 {sorted(differences)[18]:.2f} ms')
     finally:
         other.close()
+        shell.close()
+        cli(env, 'stop')
+
+
+    model = root/'chat.gguf'
+    model.touch()
+    env.update(LMSUGGEST_MODEL=str(model), LMSUGGEST_SELECT='1', LMSUGGEST_LOOKAHEAD='0')
+    shell = Shell(env, root)
+    try:
+        for line in ['print second word', 'print first word', 'print first word']:
+            shell.run(line)
+        shell.type(b'print')
+        shell.wait_for(b'first word')
+        cli(env, 'check-llm')
+        shell.type(b' ')
+        shell.wait_for(b'second word')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'model selection')
+        shell.type(b'\x1b[C')
+        shell.wait_for(b'second word')
+        inspect(shell, b'buffer=<print second word>')
+        shell.run('\x15unset LMSUGGEST_SELECT')
+        shell.type(b'print ')
+        shell.wait_for(b'first word')
+    finally:
         shell.close()
         cli(env, 'stop')
 

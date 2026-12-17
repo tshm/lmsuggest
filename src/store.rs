@@ -10,7 +10,7 @@ pub struct Store(Connection);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    Context, History, Project, Transition, Model, Transfer, Column, Personal, Lookahead,
+    Context, History, Project, Transition, Model, Transfer, Column, Personal, Lookahead, Selected,
 }
 
 impl Source {
@@ -22,6 +22,7 @@ impl Source {
             Self::Transition => "transition",
             Self::Model => "model",
             Self::Lookahead => "lookahead",
+            Self::Selected => "selected",
             Self::Transfer => "transfer",
             Self::Column => "column",
             Self::Personal => "personal",
@@ -30,7 +31,7 @@ impl Source {
 
     pub fn parse(id: &str) -> Option<Self> {
         [Self::Context, Self::History, Self::Project, Self::Transition, Self::Model,
-         Self::Transfer, Self::Column, Self::Personal, Self::Lookahead].into_iter().find(|s| s.id() == id)
+         Self::Transfer, Self::Column, Self::Personal, Self::Lookahead, Self::Selected].into_iter().find(|s| s.id() == id)
     }
 }
 

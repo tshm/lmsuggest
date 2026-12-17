@@ -207,6 +207,9 @@ struct Session {
     lookahead: Option<String>,
     prepare: bool,
     speculative: bool,
+    select_next: bool,
+    selecting: Option<String>,
+    prepared: Option<(String, String)>,
     capture: Option<(String, (String, bool))>,
     views: Option<Vec<stats::View>>,
     explanation: Option<Explanation>,
@@ -254,6 +257,8 @@ impl Session {
     fn invalidate_prediction(&mut self) {
         self.lookahead = None;
         self.speculative = false;
+        self.selecting = None;
+        self.prepared = None;
         if let Some(token) = self.running.take() {
             token.store(true, Ordering::Release);
         }
@@ -549,7 +554,7 @@ impl State {
                     self.predict(sid, true)?;
                 }
             }
-            ["predict", sid, id, cwd, input] => {
+            [kind @ ("predict" | "predict-select"), sid, id, cwd, input] => {
                 let Some(s) = self.sessions.get_mut(*sid) else {
                     return Ok(());
                 };
@@ -572,9 +577,14 @@ impl State {
                     s.request.as_ref().is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input))
                         && line.len() > input.len() && line.starts_with(input)
                 });
+                let select_next = *kind == "predict-select" && !model::terllm();
+                let prepared = s.prepared.take().filter(|_| select_next && s.request.as_ref()
+                    .is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input)));
                 let prepare = s.prepare && s.request.is_none() && input.is_empty();
                 s.cancel();
                 s.prepare = prepare;
+                s.select_next = select_next;
+                s.prepared = prepared;
                 s.lookahead = cached;
                 s.request = Some(Request {
                     id: id.to_string(),
@@ -624,8 +634,27 @@ impl State {
             commands: &session.commands,
         };
         let (mut choices, filtered, from_column) = fast.rank(&ctx, Some(&self.patterns))?;
-        let manual = tied(&choices);
+        let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
+        let initial = r.revision == 0 && !explicit && session.select_next && eligible && !session.gap
+            && !ctx.input.is_empty() && !choices.is_empty()
+            && !last.is_some_and(|e| is_ssh(&e.event.command));
+        if let Some((key, answer)) = session.prepared.take().filter(|_| initial) {
+            if key == replay::selection_prompt(&ctx, &choices) {
+                match replay::decision(&answer, choices.len()) {
+                    replay::Decision::Pick(i) => {
+                        choices[..=i].rotate_right(1);
+                        choices[0].rank.reason.push_str(" · model selection");
+                        choices[0].rank.source = Source::Selected;
+                    }
+                    replay::Decision::Abstain => {
+                        manual = true;
+                        choices[0].rank.reason.push_str(" · model abstained");
+                    }
+                    _ => {}
+                }
+            }
+        }
         if !explicit {
             if !eligible {
                 r.alternatives.clear();
@@ -681,6 +710,10 @@ impl State {
         }
         if !allowed && !speculative {
             session.invalidate_prediction();
+            if initial {
+                self.prepare_selection(sid)?;
+                return Ok(());
+            }
         } else if reuse {
             session.append_model(session.lookahead.clone().unwrap())?;
         }
@@ -692,6 +725,37 @@ impl State {
         Ok(())
     }
 }
+impl State {
+    // Predict the next word boundary only after sending the current fast result.
+    fn prepare_selection(&mut self, sid: &str) -> Result<()> {
+        let Some(worker) = &self.worker else { return Ok(()) };
+        let s = self.sessions.get_mut(sid).unwrap();
+        let r = s.request.as_ref().unwrap();
+        let Some(line) = r.lines.first() else { return Ok(()) };
+        let Some(end) = line[r.input.len()..].find(' ') else { return Ok(()) };
+        let input = &line[..r.input.len()+end+1];
+        let root = project(&r.cwd);
+        let stamp = now();
+        let events = recent_events(&self.recent, sid, root, stamp);
+        let last = self.recent.iter().find(|e| e.sid == sid).filter(|e| e.project == root);
+        let ctx = Context { input, cwd: Some(&r.cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
+        let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
+            source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: s.gap };
+        let (items, filtered, column) = fast.rank(&ctx, Some(&self.patterns))?;
+        if items.is_empty() || !model_allowed_in_context(&ctx, tied(&items), filtered, column) {
+            return Ok(());
+        }
+        let key = replay::selection_prompt(&ctx, &items);
+        let cancel = Arc::new(AtomicBool::new(false));
+        worker.send(Work::Predict(Job { sid: sid.into(), prompt: key.clone(), input: String::new(),
+            ready: Instant::now(), cancel: cancel.clone() }))?;
+        s.selecting = Some(key);
+        s.speculative = true;
+        s.running = Some(cancel);
+        Ok(())
+    }
+}
+
 fn recent_events(recent: &VecDeque<Observed>, sid: &str, root: &str, stamp: u64) -> Vec<Event> {
     let mut events = Vec::new();
     for same in [true, false] {
@@ -931,7 +995,11 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
         if std::mem::take(&mut s.speculative) {
             // Never send speculative results on a blank line. Validate against
             // the actual typed prefix and safety policy at reuse time.
-            s.lookahead = result.ok().filter(|line| !line.is_empty());
+            if let Some(key) = s.selecting.take() {
+                s.prepared = result.ok().map(|answer| (key, answer));
+            } else {
+                s.lookahead = result.ok().filter(|line| !line.is_empty());
+            }
         } else if let Ok(line) = result {
             let _ = s.append_model(line);
         }

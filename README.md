@@ -146,6 +146,8 @@ lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select
 ```
 
+`--select --lookahead-ms 500` simulates a 500 ms head start assuming the predicted word boundary matches. With a validated ChatML model, opt in using `export LMSUGGEST_SELECT=1`. Only matching decisions ready before first display count; stats attribute promoted suggestions to `selected`.
+
 Opt in per shell with `export LMSUGGEST_LOOKAHEAD=1`. Idle inference after a command can supply a matching continuation on a fast miss without expanding blank-line display. This may increase power use. Opt-in stats attribute reused suggestions to `lookahead`. Compare with normal conditional inference using `lmsuggest eval --synthetic --llm --lookahead-ms 800`: assume 800 ms before typing, count unfinished predictions (`not_ready`) and additional top-one hits before the next edit (`timely_gained`).
 
 `--llm` only connects to a compatible running daemon. If stopped, run `lmsuggest start` separately. Replay never starts or upgrades the daemon.
