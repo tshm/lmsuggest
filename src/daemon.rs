@@ -925,6 +925,9 @@ pub fn serve() -> Result<()> {
             break;
         }
     }
+    // Closing the listener wakes this thread before the stop handler has
+    // written its reply. It holds the state lock through that write.
+    drop(state.lock().unwrap());
     if let Some(handle) = worker {
         let _ = handle.join();
     }
