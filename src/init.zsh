@@ -286,6 +286,9 @@ _as_read() {
 }
 _as_accept() {
   (( _AS_POS )) || { zle .forward-char; return; }
+  if [[ $_AS_ORIGIN == typed ]] && (( $#_AS_LINES == 2 )) && _as_allowed "$_AS_LINES[1]" && _as_allowed "$_AS_LINES[2]"; then
+    _as_send compare $_AS_SESSION $_AS_ID $_AS_REVISION "$_AS_LINES[_AS_POS]"
+  fi
   _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
   _AS_ORIGINAL=''

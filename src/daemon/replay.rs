@@ -801,6 +801,7 @@ pub(super) fn prefix(command: &str) -> &str {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    if args == ["--preferences"] { return adapt::preference::evaluate(); }
     if args.first().is_some_and(|a| a == "--lora") { return adapt::evaluate(&args[1..]); }
     if args.first().is_some_and(|arg| arg == "--corpus") { return corpus::run(&args[1..]); }
     let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm [--lookahead-ms N] | --select] [--next-ms N | --edit-ms-file FILE] [--holdout N]";

@@ -24,6 +24,12 @@ Set `LMSUGGEST_BASE` before starting the daemon as well as when training. `adapt
 
 Activation also requires improvement against the unmodified fast policy, not just the causal base. Before marking an improved version eligible, run a separate isolated Zsh PTY probe with synthetic data, no model and no user startup files. Check ghost stability and rejection of a shell operator, and conservatively add maximum measured adapter time to maximum key echo and ghost display over ten inputs. Python 3 and Zsh are required for this probe; failures or missing measurements block activation.
 
+## Explicit preferences
+
+`learn preferences on` is independent of statistics and LoRA. Compare two unambiguous safe history choices from the same revision at the last-word prefix. Record only a successful full acceptance after cycling or an explicit correction of a full acceptance to the other alternative. Esc alone, ignoring a suggestion, continuing after a partial acceptance, unknown alternatives and unexecuted lines provide no comparison. Store project/prefix and suffix digests, chosen position, correction flag and remaining character count, never candidate text or output. `learn preferences off` deletes this evidence.
+
+`eval --preferences` learns signed votes per context and alternative from the first 60% of at least ten comparisons. Ties keep the observed first choice. Compare with the original order separately on the next and last 20%. The report flags concentrated evidence and counts manual selections and corrections separately. These are conditional outcomes on explicit comparisons, not unbiased usage or a reason to enable the ranking automatically.
+
 ## Chronological replay
 
 Compare `personal` (current fast suggestions) against `personal+llm` (`--llm`, automatic misses only). `gained` and `lost` count event-by-event changes in automatic top-one correctness relative to `personal`, not the net difference. `timely_hits` and `late_hits` count correct automatic suggestions (including fast predictions) before and at/after the deadline. Late replies never save keys. Deadlines are simulated unless supplied; no history timestamp is treated as an edit. The model is shared across policies: first and subsequent call timings exclude debounce and describe the replay, not independent cold starts. Record custom model version, quantization and accelerator alongside the report if not available automatically.

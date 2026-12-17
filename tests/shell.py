@@ -278,6 +278,67 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         cli(env, 'stop')
 
 
+def check_preferences(env, root):
+    env = dict(env, LMSUGGEST_HOME=str(root/'prefs'), LMSUGGEST_NO_PTY='1',
+               LMSUGGEST_STATS='0', HISTORY_IGNORE='private*')
+    def run(*args, ok=True):
+        p = subprocess.run([BIN, *args], env=env, timeout=5, capture_output=True)
+        assert (p.returncode == 0) == ok, p
+        return p.stdout + p.stderr
+    shell = Shell(env, root)
+    try:
+        for line in ['print lighter', 'print light', 'print light', 'print light', 'pwd']:
+            shell.run(line)
+        assert b'no consent' in run('eval', '--preferences', ok=False)
+        run('learn', 'preferences', 'on')
+        shell.type(b'print ')
+        shell.wait_for(b'light')
+        shell.run('\x1b[Cer')
+        report = run('eval', '--preferences')
+        assert b'selections=0 corrections=1' in report, report
+        shell.type(b'print ')
+        shell.wait_for(b'light')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'er')
+        shell.run('\x1b[C')
+        assert b'selections=1 corrections=1' in run('eval', '--preferences')
+        shell.type(b'print ')
+        shell.wait_for(b'light')
+        shell.type(b'\x1b')
+        shell.wait_for(b'\x08')
+        shell.type(b'\x18\x02')
+        shell.wait_for(b'ghost=<>')
+        shell.run('\x15print ignored')
+        shell.run('print long argument')
+        shell.type(b'print lon')
+        shell.wait_for(b'g argument')
+        shell.run('\x1b[1;5C continued')
+        shell.run('lmsuggest-pause')
+        shell.run('print paused')
+        shell.run('lmsuggest-resume')
+        assert b'insufficient preferences: 2/10' in run('eval', '--preferences')
+        shell.close()
+        run('stop')
+        shell = Shell(env, root)
+        assert b'pairs=2' in run('eval', '--preferences')
+        for line in ['echo brighter', 'echo bright', 'echo bright', 'echo bright', 'pwd']:
+            shell.run(line)
+        for _ in range(8):
+            shell.type(b'echo ')
+            shell.wait_for(b'bright')
+            shell.run('\x1b[Cer')
+        report = run('eval', '--preferences')
+        assert b'pairs=10' in report and b'test=[improved' in report, report
+        run('learn', 'preferences', 'off')
+        run('learn', 'preferences', 'on')
+        assert b'pairs=0' in run('eval', '--preferences')
+        run('clear')
+        assert b'no consent' in run('eval', '--preferences', ok=False)
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_adapter(env, root):
     env = dict(env, LMSUGGEST_HOME=str(root/'personal'), LMSUGGEST_NO_PTY='1',
                LMSUGGEST_STATS='0', HISTORY_IGNORE='print private*')
@@ -1051,6 +1112,7 @@ zle -N zle-line-pre-redraw track_redraw
         check_lookahead(env, root)
         check_work(env, root)
         check_adapter(env, root)
+        check_preferences(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:
         if (state/'daemon.sock').exists():

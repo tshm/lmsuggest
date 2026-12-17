@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod live;
+pub(super) mod preference;
 use sha2::{Digest, Sha256};
 
 // The fixed base is the native history ranker's logits, not an arbitrary GGUF.

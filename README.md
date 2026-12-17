@@ -157,6 +157,9 @@ lmsuggest adapter list     # base, compatibility, evaluation, active and previou
 lmsuggest adapter use 1    # explicit, passing compatible versions only
 lmsuggest adapter disable  # adapter rollback restores the previous setting
 lmsuggest learn lora off   # revoke and erase personal examples and versions
+lmsuggest learn preferences on  # separate consent for explicit comparisons
+lmsuggest eval --preferences    # compare lightweight ranking without enabling it
+lmsuggest learn preferences off # revoke and delete comparisons
 lmsuggest eval ./history.zsh
 lmsuggest eval --corpus          # synthetic-copy-v1; add --llm for a running local model
 lmsuggest eval --corpus --distill copy.json   # offline experiment; new file only

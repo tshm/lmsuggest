@@ -150,7 +150,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v8";
+const PROTOCOL: &str = "hello-v9";
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -311,13 +311,13 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             print!("{reply}");
         }
         Some("learn") => {
-            if args.len() != 3 || args[1] != "lora" || !matches!(args[2].as_str(), "on" | "off") {
-                return Err("usage: lmsuggest learn lora on|off".into());
+            if args.len() != 3 || !matches!(args[1].as_str(), "lora" | "preferences") || !matches!(args[2].as_str(), "on" | "off") {
+                return Err("usage: lmsuggest learn lora|preferences on|off".into());
             }
             start()?;
             let mut conn = UnixStream::connect(socket())?;
             conn.set_read_timeout(Some(Duration::from_secs(5)))?;
-            writeln!(conn, "learn\tlora\t{}", args[2])?;
+            writeln!(conn, "learn\t{}\t{}", args[1], args[2])?;
             let mut reply = String::new();
             BufReader::new(conn).read_line(&mut reply)?;
             if reply != "ok\n" { return Err("consent change failed".into()); }

@@ -18,6 +18,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn allowed(&self, kind: &str) -> Result<bool> {
+        self.0.prepare_cached("SELECT EXISTS(SELECT 1 FROM consent WHERE kind=?)")?
+            .query_row([kind], |r| r.get(0))
+    }
+
     pub fn lesson(&self, kind: &str, data: &str) -> Result<()> {
         self.0.prepare_cached("INSERT INTO lessons(kind,data) SELECT kind,? FROM consent WHERE kind=?")?
             .execute(params![data, kind])?;
