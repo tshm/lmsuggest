@@ -150,7 +150,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v7";
+const PROTOCOL: &str = "hello-v8";
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(1);

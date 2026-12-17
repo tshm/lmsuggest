@@ -48,7 +48,7 @@ impl Store {
         let mut rows = q.query([base])?;
         let mut out = String::new();
         while let Some(r) = rows.next()? {
-            out.push_str(&format!("v{} {} base={} compatible={} eligible={} {}\\n",
+            out.push_str(&format!("v{} {} base={} compatible={} eligible={} {}\n",
                 r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
                 r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,r.get::<_,String>(5)?));
         }

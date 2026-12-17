@@ -79,6 +79,22 @@ impl Comparison {
     }
 }
 
+// Add the measured ranking overhead conservatively to the full isolated PTY time.
+fn gate(scores: &[Comparison], report: &mut String) -> bool {
+    let probe = || -> Option<(u128, u128)> {
+        let out = std::process::Command::new("python3").args(["-I", "-c", include_str!("probe.py")])
+            .arg(std::env::current_exe().ok()?).output().ok()?;
+        if !out.status.success() { return None; }
+        let text = std::str::from_utf8(&out.stdout).ok()?;
+        let (echo, display) = text.trim().split_once(' ')?;
+        Some((echo.parse().ok()?, display.parse().ok()?))
+    };
+    let Some((echo, display)) = probe() else { report.push_str(" pty=unmeasured"); return false };
+    let extra = scores.iter().flat_map(|s| &s.elapsed).map(|t| t.0).max().unwrap_or(u128::MAX);
+    report.push_str(&format!(" pty_n=10 echo_max_us={echo} ghost_max_us={display} adapter_max_us={extra}"));
+    echo.saturating_add(extra) < 5000 && display.saturating_add(extra) <= 30000
+}
+
 type Scores = HashMap<String, [f64; 2]>;
 
 fn causal_id(path: &Path) -> Result<String> {
@@ -151,6 +167,7 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
         Some(trained)
     } else { None };
     let mut scores = [Comparison::default(), Comparison::default()];
+    let mut deployed = [Comparison::default(), Comparison::default()];
     let mut updates = 0;
     for (i, data) in rows.iter().enumerate() {
         let (line, root, stamp): (String, String, u64) = serde_json::from_str(data)?;
@@ -175,8 +192,10 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
                     Some((_, scores)) => causal_pick(scores, prefix, &items),
                     None => [0, adapter.pick(prefix, &items)],
                 };
-                scores[usize::from(i >= validation)].add(items[before].line == line, items[pick].line == line,
-                    line[prefix.len()..].chars().count().saturating_sub(1), start, inference);
+                let part = usize::from(i >= validation);
+                let keys = line[prefix.len()..].chars().count().saturating_sub(1);
+                scores[part].add(items[before].line == line, items[pick].line == line, keys, start, inference);
+                if compiled.is_some() { deployed[part].add(items[0].line == line, items[pick].line == line, keys, start, inference); }
             }
         }
         let event = Event { command: line, cwd: String::new(), status: 0, output: String::new(), incomplete: false, age: 0, same_session: true };
@@ -185,12 +204,21 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
     if (compiled.is_none() && updates == 0) || scores.iter().any(|s| s.n == 0) { println!("insufficient comparable examples: events={n}"); return Ok(()); }
     let (valid, validation_report) = scores[0].report();
     let (passed, test) = scores[1].report();
-    let report = format!("events={n} train={train} validation=[{validation_report}] test=[{test}]");
+    let mut report = format!("events={n} train={train} validation=[{validation_report}] test=[{test}]");
+    let mut eligible = valid && passed;
+    if compiled.is_some() {
+        for score in &mut deployed {
+            let (better, detail) = score.report();
+            eligible &= better;
+            report.push_str(&format!(" vs-fast=[{detail}]"));
+        }
+    }
+    eligible = eligible && gate(&scores, &mut report);
     let weights = match compiled {
         Some((weights, _)) => weights,
         None => serde_json::to_string(&(adapter.a, adapter.b))?,
     };
-    let version = store.publish("lora", &epoch, &base, &weights, &report, valid && passed)?.ok_or("consent changed; discarded")?;
-    println!("lora version={version} base={base} {report} eligible={} not applied", valid && passed);
+    let version = store.publish("lora", &epoch, &base, &weights, &report, eligible)?.ok_or("consent changed; discarded")?;
+    println!("lora version={version} base={base} {report} eligible={eligible} not applied");
     Ok(())
 }
