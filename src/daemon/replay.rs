@@ -407,8 +407,8 @@ impl Replay {
         let current_call = fallback && personal.is_empty() && removed == 0;
         let groups = [true, unseen, failed, ambiguous];
         let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
+        let original = Outcome::new(&personal, expected);
         if self.selection {
-            let original = Outcome::new(&personal, expected);
             let reference = original.before(personal_ms, self.budget);
             let decision = if reference.shown && personal_ms + u128::from(delay) < u128::from(self.budget)
                 && model_allowed_in_context(&ctx, tied(&personal), removed, from_column)
@@ -421,13 +421,17 @@ impl Replay {
                     (answer, personal_ms + u128::from(delay) + elapsed)
                 })
             } else { None };
+            // Replies have no request ID. A timed-out stream can never be reused safely.
+            if matches!(decision, Some((Decision::Failed, _))) {
+                self.model = None;
+            }
             for (scores, include) in self.report.scores.iter_mut().zip(groups) {
                 if include {
                     scores[SELECT].selection(original, reference, remaining, decision, self.budget);
                 }
             }
         }
-        let personal = Outcome::new(&personal, expected);
+        let personal = original;
         let explicit = request && allowed && !fast.is_empty() && self.budget > 0;
         self.report.legacy_calls += usize::from(legacy);
         self.report.fallback_calls += usize::from(fallback);
@@ -763,8 +767,9 @@ mod tests {
             replay.compare("echo ", expected).unwrap();
         }
         worker.join().unwrap();
+        replay.compare("echo ", "echo first").unwrap();
         let s = replay.report.scores[0][SELECT];
-        assert_eq!((s.gained, s.lost, s.shown, s.wrong, s.top3), (1, 1, 6, 2, 5));
+        assert_eq!((s.gained, s.lost, s.shown, s.wrong, s.top3), (1, 1, 7, 2, 6));
         assert_eq!((s.abstained, s.invalid, s.failed), (1, 3, 1));
     }
 
