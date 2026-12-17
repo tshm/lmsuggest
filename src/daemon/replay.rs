@@ -248,6 +248,7 @@ struct Replay {
     holdout: Option<usize>,
     work: Workflows,
     work_score: Score,
+    retrieval: [usize; 2],
     project: String,
     report: Report,
 }
@@ -320,6 +321,7 @@ impl Replay {
             holdout: None,
             work: Workflows::default(),
             work_score: Score::default(),
+            retrieval: [0; 2],
             project: String::new(),
             report: Report::default(),
         })
@@ -427,6 +429,9 @@ impl Replay {
             let start = Instant::now();
             let (options, _, _) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
             let result = Outcome::new(&options, expected).before(start.elapsed().as_millis(), self.budget);
+            if let Some(item) = options.iter().find(|c| c.rank.reason.starts_with("similar work")) {
+                self.retrieval[usize::from(item.rank.reason.contains("embedding"))] += 1;
+            }
             self.work_score.add(&result, remaining, original.before(personal_ms, self.budget).correct());
         }
         if self.selection {
@@ -783,7 +788,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     replay.selection = selection;
     if let Some(mode) = work {
-        if source != "--synthetic" || !matches!(mode, "structure" | "embedding" | "both") {
+        if source != "--synthetic" || !Workflows::supported(mode) {
             return Err("use --synthetic --work structure|embedding|both (ordinary history lacks input origin)".into());
         }
         replay.work.mode = mode.into();
@@ -809,6 +814,7 @@ pub fn run(args: &[String]) -> Result<()> {
     replay.report.print(with_model, selection, edits.is_none().then_some(replay.budget), source == "--synthetic");
     if let Some(mode) = work {
         let s = replay.work_score;
+        println!("Retrieved cases: structure_only={} embedding_used={}", replay.retrieval[0], replay.retrieval[1]);
         println!("Work {mode} vs personal: top1={} top3={} gained={} lost={} wrong={} saved_keys={}",
             s.top1, s.top3, s.gained, s.lost, s.wrong, s.saved);
     }

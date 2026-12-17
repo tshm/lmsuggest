@@ -227,6 +227,11 @@ def check_work(env, root):
         output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', mode],
                                          env=dict(env, LMSUGGEST_VECTORS=str(vectors)))
         assert (b'gained=1 ' if mode == 'structure' else b'gained=2 ') in output, output
+    pipe = root/'vectors-fifo'
+    os.mkfifo(pipe)
+    report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'embedding'],
+                                     env=dict(env, LMSUGGEST_VECTORS=str(pipe)), timeout=5)
+    assert re.search(rb'structure_only=[1-9]\d* embedding_used=0', report)
     env = dict(env, LMSUGGEST_WORK='both', LMSUGGEST_VECTORS=str(vectors), LMSUGGEST_NO_PTY='1',
                LMSUGGEST_HOME=str(root/'work-state'))
     shell = Shell(env, root)
@@ -246,10 +251,15 @@ def check_work(env, root):
         shell.wait_for(b'print diagnose ')
         shell.type(b'\x18\x02')
         assert b'ghost=<delta>' not in shell.wait_for(b'ghost=<')
+        for name in ['one', 'two']:
+            shell.run('\x15false verify feature/'+name)
+            shell.run('print diagnose '+name)
+        shell.run('false check feature/pending')
+        shell.type(b'print diagnose ')
         cli(env, 'clear')
         shell.close()
         cli(env, 'stop')
-        shell = Shell(env, root)
+        shell = Shell(dict(env, LMSUGGEST_WORK='off'), root)
         assert vectors.is_file()
         shell.run('false check feature/again')
         shell.type(b'print diagnose ')

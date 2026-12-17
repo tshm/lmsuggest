@@ -10,7 +10,8 @@ type Vectors = HashMap<String, Vec<f32>>;
 
 fn load_vectors() -> Option<Vectors> {
     let path = std::env::var_os("LMSUGGEST_VECTORS")?;
-    let file = File::open(path).ok()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
     if !file.metadata().ok()?.is_file() || file.metadata().ok()?.len() > 16 * 1024 * 1024 { return None; }
     let mut vectors = Vectors::new();
     let mut width = None;
@@ -65,8 +66,12 @@ fn shape(line: &str) -> Option<(String, &str)> {
 }
 
 impl Workflows {
+    pub fn supported(mode: &str) -> bool {
+        matches!(mode, "structure" | "embedding" | "both")
+    }
+
     pub fn observe(&mut self, project: &str, source: &Event, next: &str) {
-        if !matches!(self.mode.as_str(), "structure" | "embedding" | "both") { return; }
+        if !Self::supported(&self.mode) { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
         let Some((target, arg)) = next.rsplit_once(' ') else { return };
         if arg != value || target.contains(crate::SHELL_OPERATORS) || is_ssh(next) { return; }
@@ -76,7 +81,7 @@ impl Workflows {
     }
 
     pub(super) fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
-        if !matches!(self.mode.as_str(), "structure" | "embedding" | "both") { return; }
+        if !Self::supported(&self.mode) { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
         let Some((head, _)) = input.rsplit_once(' ') else { return };
         let mut first = None;
