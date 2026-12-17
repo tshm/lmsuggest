@@ -359,6 +359,16 @@ impl Replay {
         }
         if let Some(prev) = self.recent.first().filter(|_| status == 0) {
             self.work.observe("", prev, &event.command);
+            if self.work.mode == "rules" && prev.status == 0 {
+                let proposal = self.work.rules.observe(&self.project, &prev.command, &event.command, |input| {
+                    let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
+                    self.history.predictor(&self.recent, self.stamp).improves(&ctx, &self.patterns, &event.command)
+                })?;
+                if let (Some(rule), Some(conn)) = (proposal, &mut self.model) {
+                    let answer = query(conn, rule.prompt(), "")?;
+                    self.work.rules.propose(rule, &answer);
+                }
+            }
         }
         self.work.advance(&self.project, &event, true);
         self.history.db.record(&event, "", self.previous(), self.stamp, None)?;
@@ -631,6 +641,21 @@ impl Replay {
             self.observe("ci verify feature/other".into(), 0, "")?;
             self.compare("ci diagnose ", "")?;
         }
+        if self.work.mode == "rules" {
+            for name in ["alpha", "beta", "gamma"] {
+                self.observe(format!("compile {name}.c"), 0, "")?;
+                let next = format!("inspect {name}.o");
+                self.compare("inspect ", &next)?;
+                self.observe(next, 0, "")?;
+            }
+            self.observe("compile other.c".into(), 0, "")?;
+            self.project = "elsewhere".into();
+            self.compare("inspect ", "")?;
+            self.project.clear();
+            self.observe("inspect unrelated.o".into(), 0, "")?;
+            self.observe("compile final.c".into(), 0, "")?;
+            self.compare("inspect ", "")?;
+        }
         if self.work.mode == "task" {
             self.compare("git co", "")?;
             self.observe("git add --dry-run .".into(), 0, "")?;
@@ -785,6 +810,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if lookahead.is_some() && !with_model && !selection {
         return Err("--lookahead-ms N requires --llm".into());
+    }
+    if work == Some("rules") && (!with_model || model::terllm()) {
+        return Err("--work rules requires --llm with a ChatML model".into());
     }
     let mut replay = if selection {
         if model::terllm() {

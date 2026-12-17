@@ -107,6 +107,8 @@ LLM 関連の行では、現在の環境のファイルと、稼働中のデー�
 
 ## 個人の作業パターン
 
+`LMSUGGEST_WORK=rules` は手入力で成功した操作からローカルChatMLモデルに拡張子置換を推定させます。別の例で高速予測を改善した規則だけを使い、セッション終了時に破棄します。`patterns` で確認、`forget-patterns` で削除、`eval --synthetic --work rules --llm` で比較できます。
+
 `LMSUGGEST_WORK=task` は同じシェル内で成功した `git add` 後、`pwd`・`date`・`whoami` を2回まで挟んでも `git co` に `git commit` を提案します。失敗・別の作業・一時停止で解除します。`eval --synthetic --work task` で比較できます。
 
 `LMSUGGEST_WORK=embedding` または `both` では、デーモン起動前に `LMSUGGEST_VECTORS` でローカルの単語ベクトルを指定します。UTF-8、16MiB以下、ヘッダーなし、各行は操作名と同一次元の実数列を空白区切りにします。ツール・引数型・終了状態を固定し、操作名のコサイン類似度が0.9以上なら再利用します。未登録・読込失敗時は構造検索になります。自動取得や索引の永続化は行いません。

@@ -76,6 +76,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["prompt"]
         text = "git status" if prompt.endswith("git sta") else "unused"
+        if "EXT old new" in prompt:
+            text = "EXT c o"
         if "1-based index" in prompt:
             text = "2"
         if prompt.endswith("<|cmd|>"):
@@ -207,6 +209,29 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         shell.close()
         cli(env, 'stop')
 
+
+    rules_env = dict(env, LMSUGGEST_WORK='rules', LMSUGGEST_SELECT='0',
+                     LMSUGGEST_HOME=str(root/'rules-state'))
+    shell = Shell(rules_env, root)
+    try:
+        for name in ['alpha', 'beta']:
+            shell.run('true '+name+'.c')
+            shell.run('print '+name+'.o')
+            cli(rules_env, 'check-llm')
+        shell.run('true gamma.c')
+        shell.type(b'print ')
+        shell.wait_for(b'gamma.o')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'validated filename')
+        assert b'active' in shell.run('\x15lmsuggest patterns')
+        shell.run('lmsuggest forget-patterns')
+        assert b'<name>' not in shell.run('lmsuggest patterns')
+        report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'rules', '--llm'],
+                                         env=rules_env, timeout=10)
+        assert b'gained=1 ' in report, report
+    finally:
+        shell.close()
+        cli(rules_env, 'stop')
 
     model.unlink()
     env.update(LMSUGGEST_HOME=str(root/'no-model-state'))

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 mod evaluation;
 mod patterns;
 mod work;
+mod transform;
 use work::Workflows;
 use patterns::Patterns;
 pub mod replay;
@@ -254,6 +255,7 @@ impl Session {
     }
 
     fn reset(&mut self) {
+        self.work.rules.cancel();
         let mode = std::mem::take(&mut self.work.mode);
         self.work = Workflows::default();
         self.work.mode = mode;
@@ -284,6 +286,7 @@ enum Work {
     Predict(Job),
     Check(UnixStream),
     Evaluate(UnixStream, String, String),
+    Discover(String, transform::Rule, Arc<AtomicBool>),
 }
 
 struct State {
@@ -334,6 +337,9 @@ impl State {
             },
             ["patterns", cwd] => {
                 self.patterns.list(project(cwd), now(), conn)?;
+                for session in self.sessions.values() {
+                    session.work.rules.list(project(cwd), conn)?;
+                }
                 for (producer, prefix, count) in self.store.output_patterns(project(cwd))? {
                     let state = if count >= 2 { "active" } else { "pending" };
                     writeln!(&*conn, "{state}\t{producer} [output] -> {prefix} <value>")?;
@@ -342,6 +348,10 @@ impl State {
             }
             ["forget-patterns", cwd] => {
                 self.patterns.forget(project(cwd));
+                for session in self.sessions.values_mut() {
+                    session.work.rules.forget(project(cwd));
+                    session.cancel();
+                }
                 self.store.forget_output(project(cwd))?;
                 (&*conn).write_all(b"ok\n")?;
             }
@@ -503,6 +513,20 @@ impl State {
                     self.store.feedback(line, true)?;
                 }
                 let previous = previous.filter(|_| !s.gap && last.is_some_and(|e| e.typed));
+                if s.work.mode == "rules" && typed && status == 0 {
+                    if let Some(prev) = previous {
+                        let proposal = s.work.rules.observe(root, prev, line, |input| {
+                            let events = recent_events(&self.recent, sid, root, stamp);
+                            let ctx = Context { input, cwd: Some(cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
+                            let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
+                                source: last.map(|e| &e.event), typed: true, gap: false };
+                            fast.improves(&ctx, &self.patterns, line)
+                        })?;
+                        if let (Some(rule), Some(worker)) = (proposal, self.worker.as_ref().filter(|_| !model::terllm())) {
+                            s.work.rules.request(sid, rule, worker)?;
+                        }
+                    }
+                }
                 self.store.record(&event, root, previous, stamp, Some(origin))?;
                 s.work.advance(root, &event, typed);
                 s.gap = false;
@@ -966,6 +990,17 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
     loop {
         let job = match rx.recv_timeout(Duration::from_secs(1800)) {
             Ok(Work::Predict(j)) => j,
+            Ok(Work::Discover(sid, rule, token)) => {
+                if !token.load(Ordering::Acquire) {
+                    if let Ok(answer) = model.generate(rule.prompt(), "", &token) {
+                        let mut guard = state.lock().unwrap();
+                        if let Some(s) = guard.sessions.get_mut(&sid).filter(|_| !token.load(Ordering::Acquire)) {
+                            s.work.rules.propose(rule, &answer);
+                        }
+                    }
+                }
+                continue;
+            }
             Ok(Work::Evaluate(mut conn, prompt, input)) => {
                 let reply = match model.generate(prompt, &input, &AtomicBool::new(false)) {
                     Ok(line) => (true, line),

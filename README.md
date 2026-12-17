@@ -138,6 +138,8 @@ eval "$(lmsuggest init zsh)"
 ```
 
 ## Compare predictions on a history file
+`LMSUGGEST_WORK=rules` asks the local ChatML model to infer extension replacements from successful typed pairs. A different example must beat the fast prediction before activation. Rules are session-local; inspect or delete with `patterns` or `forget-patterns`. Compare via `eval --synthetic --work rules --llm`.
+
 `LMSUGGEST_WORK=task` resumes commit preparation after a successful `git add` and up to two incidental `pwd`, `date` or `whoami` commands. Type `git co` to see the suggestion. Failures, switching tasks or pausing end the task. Compare with `eval --synthetic --work task`.
 
 

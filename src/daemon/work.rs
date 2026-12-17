@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Workflows {
     pub mode: String,
+    pub rules: transform::Rules,
     staged: Option<(String, u8)>,
     examples: VecDeque<Example>,
 }
@@ -68,11 +69,12 @@ fn shape(line: &str) -> Option<(String, &str)> {
 
 impl Workflows {
     pub fn supported(mode: &str) -> bool {
-        matches!(mode, "structure" | "embedding" | "both" | "task")
+        matches!(mode, "structure" | "embedding" | "both" | "task" | "rules")
     }
 
     pub fn interrupt(&mut self) {
         self.staged = None;
+        self.rules.cancel();
     }
 
     pub fn advance(&mut self, project: &str, event: &Event, typed: bool) {
@@ -92,7 +94,7 @@ impl Workflows {
 
     pub fn observe(&mut self, project: &str, source: &Event, next: &str) {
         if !Self::supported(&self.mode) { return; }
-        if self.mode == "task" { return; }
+        if matches!(self.mode.as_str(), "task" | "rules") { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
         let Some((target, arg)) = next.rsplit_once(' ') else { return };
         if arg != value || target.contains(crate::SHELL_OPERATORS) || is_ssh(next) { return; }
@@ -103,6 +105,10 @@ impl Workflows {
 
     pub(super) fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
         if !Self::supported(&self.mode) { return; }
+        if self.mode == "rules" {
+            if source.status == 0 { self.rules.suggest(project, &source.command, input, items); }
+            return;
+        }
         if self.mode == "task" {
             if self.staged.as_ref().is_some_and(|(root, n)| root == project && *n > 0)
                 && input.starts_with("git ") && "git commit".starts_with(input) && input != "git commit"
