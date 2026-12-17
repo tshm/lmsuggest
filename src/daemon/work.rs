@@ -30,7 +30,7 @@ fn shape(line: &str) -> Option<(String, &str)> {
 
 impl Workflows {
     pub fn observe(&mut self, project: &str, source: &Event, next: &str) {
-        if self.mode.is_empty() { return; }
+        if self.mode != "structure" { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
         let Some((target, arg)) = next.rsplit_once(' ') else { return };
         if arg != value || target.contains(crate::SHELL_OPERATORS) || is_ssh(next) { return; }
@@ -39,11 +39,13 @@ impl Workflows {
             target: target.into(), sample: value.into() });
     }
 
-    fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
+    pub(super) fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
+        if self.mode != "structure" { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
         let mut seen = HashMap::new();
         for ex in &self.examples {
             if ex.project != project || ex.status != source.status || ex.shape != shape { continue; }
+            if input.rsplit_once(' ').map(|(head, _)| head) != Some(ex.target.as_str()) { continue; }
             let first = seen.entry(&ex.target).or_insert(&ex.sample);
             if **first == ex.sample { continue; }
             let line = format!("{} {value}", ex.target);
@@ -56,14 +58,6 @@ impl Workflows {
 
 impl Fast<'_> {
     pub(super) fn enhanced(&self, ctx: &Context<'_>, patterns: &Patterns, work: &Workflows) -> Result<(Vec<Candidate>, usize, bool)> {
-        let (mut items, mut removed, column) = self.rank(ctx, Some(patterns))?;
-        if !column && self.typed && !self.gap && !work.mode.is_empty() {
-            if let Some(source) = self.source {
-                let before = items.len();
-                work.suggest(self.root, source, ctx.input, &mut items);
-                if items.len() != before { removed += select(&mut items, ctx.input); }
-            }
-        }
-        Ok((items, removed, column))
+        self.rank_with(ctx, Some(patterns), None, Some(work))
     }
 }

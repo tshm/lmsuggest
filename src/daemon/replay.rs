@@ -248,6 +248,7 @@ struct Replay {
     holdout: Option<usize>,
     work: Workflows,
     work_score: Score,
+    project: String,
     report: Report,
 }
 
@@ -319,6 +320,7 @@ impl Replay {
             holdout: None,
             work: Workflows::default(),
             work_score: Score::default(),
+            project: String::new(),
             report: Report::default(),
         })
     }
@@ -391,7 +393,8 @@ impl Replay {
         select(&mut previous, input);
         let previous_ms = start.elapsed().as_millis();
         let start = Instant::now();
-        let predictor = self.history.predictor(&self.recent, self.stamp);
+        let mut predictor = self.history.predictor(&self.recent, self.stamp);
+        predictor.root = &self.project;
         let (fast, filtered, from_column) = predictor.rank(&ctx, None)?;
         let context_ms = start.elapsed().as_millis();
         let ambiguous = tied(&fast);
@@ -421,8 +424,10 @@ impl Replay {
         let can_reuse = personal.is_empty() && model_allowed_in_context(&ctx, false, removed, from_column);
         let original = Outcome::new(&personal, expected);
         if !self.work.mode.is_empty() {
+            let start = Instant::now();
             let (options, _, _) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
-            self.work_score.add(&Outcome::new(&options, expected), remaining, original.correct());
+            let result = Outcome::new(&options, expected).before(start.elapsed().as_millis(), self.budget);
+            self.work_score.add(&result, remaining, original.before(personal_ms, self.budget).correct());
         }
         if self.selection {
             let reference = original.before(personal_ms, self.budget);
@@ -607,6 +612,12 @@ impl Replay {
                 self.compare("ci diagnose ", &expected)?;
                 self.observe(expected, 0, "")?;
             }
+            self.observe("ci verify feature/elsewhere".into(), 1, "")?;
+            self.project = "other".into();
+            self.compare("ci diagnose ", "")?;
+            self.project.clear();
+            self.observe("jobsctl list".into(), 0, "")?;
+            self.compare("jobsctl logs ", "")?;
             self.observe("ci verify feature/other".into(), 0, "")?;
             self.compare("ci diagnose ", "")?;
         }
@@ -962,6 +973,7 @@ mod tests {
         replay.work.mode = "structure".into();
         replay.synthetic().unwrap();
         assert!(replay.work_score.gained >= 1);
+        replay.observe("ci verify feature/new".into(), 1, "").unwrap();
         let mut elsewhere = replay.history.predictor(&replay.recent, 1);
         elsewhere.root = "different";
         let ctx = Context { input: "ci diagnose ", cwd: None, recent: &replay.recent, aliases: "", commands: "" };

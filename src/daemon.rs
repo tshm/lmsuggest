@@ -799,10 +799,10 @@ struct Fast<'a> {
 
 impl Fast<'_> {
     fn rank(&self, ctx: &Context<'_>, patterns: Option<&Patterns>) -> Result<(Vec<Candidate>, usize, bool)> {
-        self.rank_with(ctx, patterns, None)
+        self.rank_with(ctx, patterns, None, None)
     }
 
-    fn rank_with(&self, ctx: &Context<'_>, patterns: Option<&Patterns>, trial: Option<&str>) -> Result<(Vec<Candidate>, usize, bool)> {
+    fn rank_with(&self, ctx: &Context<'_>, patterns: Option<&Patterns>, trial: Option<&str>, work: Option<&Workflows>) -> Result<(Vec<Candidate>, usize, bool)> {
         let column = match self.source {
             Some(e) => predict::columns::candidates(self.db, self.root, e, ctx.input, ctx.cwd)?,
             None => None,
@@ -820,6 +820,9 @@ impl Fast<'_> {
             if let Some(patterns) = patterns {
                 patterns.suggest(self.root, manual, ctx.input, self.stamp, &mut items);
             }
+            if let (Some(work), Some(source)) = (work, self.source.filter(|_| self.typed && !self.gap)) {
+                work.suggest(self.root, source, ctx.input, &mut items);
+            }
             if let Some(line) = trial {
                 items.push(patterns::candidate(line.into(), 0, "validation"));
             }
@@ -834,7 +837,7 @@ impl Fast<'_> {
         let hit = |items: &[Candidate]| !tied(items) && items.first().is_some_and(|c| c.line == expected);
         let (before, _, column) = self.rank(ctx, Some(patterns))?;
         if column || hit(&before) { return Ok(false); }
-        let (after, ..) = self.rank_with(ctx, Some(patterns), Some(expected))?;
+        let (after, ..) = self.rank_with(ctx, Some(patterns), Some(expected), None)?;
         Ok(hit(&after))
     }
 }
