@@ -94,7 +94,9 @@ impl Metrics {
         s.wrong += usize::from(!hit && !reply.is_empty());
         s.gained += usize::from(hit && baseline != row.answer);
         s.lost += usize::from(!hit && baseline == row.answer);
-        if hit { s.saved += reply.len().saturating_sub(row.prefix.len() + 1); }
+        if hit && !reply.is_empty() {
+            s.saved += Outcome::at(0).saved_keys(reply[row.prefix.len()..].chars().count());
+        }
     }
     fn print(&self, name: &str, task: &str) {
         let s = &self.score;

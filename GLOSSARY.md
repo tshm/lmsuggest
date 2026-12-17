@@ -37,6 +37,12 @@ A **suggestion** displayed overlaid on the input line that has not yet become pa
 **Acceptance**:
 The user incorporates all or part of a **suggestion** into the line being edited. This is separate from executing the command.
 
+**Preference comparison**:
+Evidence that the user preferred one **suggestion** over another in the same list, from a successful execution after manual selection or correction of a full **acceptance**. A **dismissal** alone is not a comparison.
+
+**Net saved keystrokes**:
+In offline evaluation, the number of remaining characters the user could avoid typing, minus the keys needed to reveal, cycle to and accept the correct **suggestion**. Typing instead is always an option, so the estimate cannot be negative.
+
 **Dismissal**:
 The user explicitly rejects a **suggestion**. This is distinct from continuing to type without selecting the suggestion.
 

@@ -170,7 +170,7 @@ lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select
 ```
 
-`--select --lookahead-ms 500` simulates a 500 ms head start assuming the predicted word boundary matches. With a validated ChatML model, opt in using `export LMSUGGEST_SELECT=1`. Only matching decisions ready before first display count; stats attribute promoted suggestions to `selected`.
+`--select --lookahead-ms 500` simulates a 500 ms head start assuming the predicted word boundary matches. With a validated ChatML model, opt in using `export LMSUGGEST_SELECT=1`. The selector sees the order after any active personal ranking. Its decision takes precedence only if the input, context and ordered candidates still match at first display; stats attribute promoted suggestions to `selected`.
 
 Opt in per shell with `export LMSUGGEST_LOOKAHEAD=1`. Idle inference after a command can supply a matching continuation on a fast miss without expanding blank-line display. This may increase power use. Opt-in stats attribute reused suggestions to `lookahead`. Compare with normal conditional inference using `lmsuggest eval --synthetic --llm --lookahead-ms 800`: assume 800 ms before typing, count unfinished predictions (`not_ready`) and additional top-one hits before the next edit (`timely_gained`).
 
@@ -201,7 +201,7 @@ Predictions run locally. By default, lmsuggest imports your Zsh history on the f
 | Command | Action |
 |---|---|
 | `lmsuggest-pause` / `lmsuggest-resume` | Pause or resume collection and suggestions in the current shell |
-| `lmsuggest clear` | Delete prediction history and statistics without changing Zsh history |
+| `lmsuggest clear` | Delete prediction history and statistics without changing Zsh history. Commands whose start the daemon received before `clear` stay excluded even if they finish later. |
 | `lmsuggest stop` | Stop the background service shared by your shells |
 
 Native capture reads a snapshot of the pane locally before and after eligible commands. These snapshots can include earlier text. Only a fingerprint of the command boundary is kept between reads. Only new rows after a unique matching boundary are sent to the predictor. Cleared, scrolled or repeated commands may yield no output.

@@ -32,26 +32,9 @@ struct Score {
     failed: usize,
 }
 
-#[derive(Clone, Copy)]
-struct Outcome {
-    shown: bool,
-    rank: Option<usize>,
-}
-
 impl Outcome {
     fn before(self, elapsed: u128, budget: u64) -> Self {
         if elapsed < u128::from(budget) { self } else { Self { shown: false, rank: None } }
-    }
-
-    fn correct(self) -> bool {
-        self.shown && self.rank == Some(0)
-    }
-
-    fn new(items: &[Candidate], expected: &str) -> Self {
-        Self {
-            shown: !items.is_empty() && !tied(items),
-            rank: items.iter().take(CHOICE_LIMIT).position(|c| c.line == expected),
-        }
     }
 
     // In Zsh a late answer is appended, never re-ranked against visible items.
@@ -97,12 +80,8 @@ impl Score {
         self.lost += usize::from(!correct && reference);
         self.top1 += usize::from(correct);
         self.wrong += usize::from(outcome.shown && !correct);
-        if let Some(rank) = outcome.rank {
-            self.top3 += 1;
-            // A hidden tie also costs one cycle to reveal the first item.
-            let cycles = rank + usize::from(!outcome.shown);
-            self.saved += remaining.saturating_sub(1 + 2 * cycles);
-        }
+        self.top3 += usize::from(outcome.rank.is_some());
+        self.saved += outcome.saved_keys(remaining);
     }
 }
 
@@ -389,7 +368,7 @@ impl Replay {
             }
         }
         self.work.advance(&self.project, &event, true);
-        self.history.db.record(&event, "", self.previous(), self.stamp, None)?;
+        self.history.db.record(&event, "", self.previous(), self.stamp, None, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
             self.history.transfers.observe("", &last.command, &event.command);
             predict::columns::observe(&self.history.db, "", last, &event)?;
@@ -741,14 +720,7 @@ pub(super) enum Decision {
 impl Decision {
     fn apply(self, mut original: Outcome) -> Outcome {
         match self {
-            Self::Pick(index) => {
-                // Promote one item; preserve the relative order of all others.
-                original.rank = original.rank.map(|rank| match rank.cmp(&index) {
-                    std::cmp::Ordering::Equal => 0,
-                    std::cmp::Ordering::Less => rank + 1,
-                    std::cmp::Ordering::Greater => rank,
-                });
-            }
+            Self::Pick(index) => return original.promote(index),
             Self::Abstain => original.shown = false,
             Self::Invalid | Self::Failed => {}
         }

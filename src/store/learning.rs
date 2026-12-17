@@ -30,15 +30,20 @@ impl Store {
         Ok(())
     }
 
-    // Called directly after recording an eligible typed success. Only keep
-    // references, not a second copy of the command or any candidate text.
-    pub fn mark_preference_history(&self) -> Result<()> {
-        self.0.prepare_cached("INSERT INTO preference_history SELECT last_insert_rowid()
-            FROM consent WHERE kind='preferences'")?.execute([])?;
+    pub(super) fn record_preference(&self, event: i64, evidence: Preference) -> Result<()> {
+        match evidence {
+            Preference::Typed => {
+                self.0.prepare_cached("INSERT INTO preference_history VALUES(?)")?.execute([event])?;
+            }
+            Preference::Comparison { context, options, winner, remaining, edited, preprocess_us, scores } => {
+                let pair = (context, options, winner, remaining, edited, preprocess_us, event, scores);
+                let data = serde_json::to_string(&pair)
+                    .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+                self.lesson("preferences", &format!("v3:{data}"))?;
+            }
+        }
         Ok(())
     }
-
-    pub fn preference_event(&self) -> i64 { self.0.last_insert_rowid() }
 
     pub fn preference_winner(&self, event: i64) -> Result<Option<(String, String)>> {
         self.0.query_row("SELECT project,line FROM history WHERE rowid=?", [event],
@@ -102,6 +107,26 @@ impl Store {
             SELECT kind,?,?,?,? FROM consent WHERE kind=? AND epoch=? RETURNING version",
             params![base, weights, report, passed, kind, epoch], |r| r.get(0)).optional()
     }
+}
+
+#[test]
+fn a_failed_preference_write_cannot_leave_unlinked_history() {
+    let db = Store::open(Path::new(":memory:")).unwrap();
+    db.consent("preferences", true).unwrap();
+    db.0.execute_batch("CREATE TRIGGER reject_reference BEFORE INSERT ON preference_history
+        BEGIN SELECT RAISE(ABORT, 'failed reference'); END;").unwrap();
+    let event = Event {
+        command: "echo example".into(), status: 0, cwd: "/".into(), output: String::new(),
+        same_session: true, incomplete: false, age: 0,
+    };
+    assert!(db.record(&event, "/", None, 1, Some("typed"), Some(Preference::Typed)).is_err());
+    let mut choices = Vec::new();
+    db.rank(&mut choices, "echo ", "/", None, 1).unwrap();
+    assert!(choices.is_empty());
+    db.consent("preferences", false).unwrap();
+    db.record(&event, "/", None, 2, Some("typed"), Some(Preference::Typed)).unwrap();
+    db.rank(&mut choices, "echo ", "/", None, 2).unwrap();
+    assert_eq!(choices[0].line, "echo example");
 }
 
 #[test]

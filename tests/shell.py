@@ -66,12 +66,8 @@ def inspect(s, expected):
     s.wait_for(expected)
 
 
-def check_lookahead(env, root):
-    # Only blank prompts get a completion. An interactive retry cannot pass
-    # the cache-hit assertion. check-llm is a barrier on the same worker.
+def selection_server(root):
     server = root/'idle-server'
-    model = root/'terllm-test.gguf'
-    model.touch()
     server.write_text(f'#!{sys.executable}\n' + '''
 import json, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler
@@ -101,6 +97,15 @@ class Handler(BaseHTTPRequestHandler):
 socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).serve_forever()
 ''')
     server.chmod(0o700)
+    return server
+
+
+def check_lookahead(env, root):
+    # Only blank prompts get a completion. An interactive retry cannot pass
+    # the cache-hit assertion. check-llm is a barrier on the same worker.
+    server = selection_server(root)
+    model = root/'terllm-test.gguf'
+    model.touch()
     env = dict(env, LMSUGGEST_HOME=str(root/'idle-state'), LMSUGGEST_MODEL=str(model),
                LMSUGGEST_LLAMA_SERVER=str(server), LMSUGGEST_LOOKAHEAD='1',
                LMSUGGEST_NO_PTY='1', LMSUGGEST_STATS='1', HISTORY_IGNORE='private*')
@@ -316,6 +321,32 @@ def can_activate(run, report, version):
     return False
 
 
+def check_clear_during_execution(env, root):
+    env = dict(env, LMSUGGEST_HOME=str(root/'clear-running'), LMSUGGEST_NO_PTY='1')
+    first, second = Shell(env, root), Shell(env, root)
+    try:
+        first.run('function hold { [[ $1 == after-clear ]] && return 0; print waiting; read -r answer; }')
+        first.type(b'hold before-clear\r')
+        first.wait_for(b'waiting')
+        second.run('lmsuggest clear')
+        first.run('continue')
+        first.run('hold after-clear')
+    finally:
+        first.close()
+        second.close()
+        cli(env, 'stop')
+    with sqlite3.connect(root/'clear-running'/'history.sqlite3') as db:
+        assert db.execute("SELECT line FROM history WHERE line LIKE 'hold %'").fetchall() == [('hold after-clear',)]
+    shell = Shell(env, root)
+    try:
+        shell.type(b'hold ')
+        shell.wait_for(b'after-clear')
+        inspect(shell, b'ghost=<after-clear>')
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_preferences(env, root):
     env = dict(env, LMSUGGEST_HOME=str(root/'prefs'), LMSUGGEST_NO_PTY='1',
                LMSUGGEST_STATS='0', HISTORY_IGNORE='private*')
@@ -413,11 +444,24 @@ def check_preferences(env, root):
         run('adapter', 'use', version)
         shell.close()
         run('stop')
+        model = root/'combined-chat.gguf'
+        model.touch()
+        env.update(LMSUGGEST_MODEL=str(model), LMSUGGEST_LLAMA_SERVER=str(selection_server(root)),
+                   LMSUGGEST_SELECT='1')
         shell = Shell(env, root)
         shell.type(b'echo ')
         shell.wait_for(b'lighter')
         shell.type(b'\x18\x05')
         shell.wait_for(b'dpo v'+version.encode())
+        # DPO promotes lighter; the selector's second choice is now light.
+        shell.type(b'\x15echo')
+        shell.wait_for(b'light')
+        cli(env, 'check-llm')
+        shell.type(b' ')
+        shell.wait_for(b'light')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'model selection')
+        inspect(shell, b'ghost=<light>')
         run('adapter', 'disable')
         shell.type(b'\x15echo ')
         shell.wait_for(b'light')
@@ -1131,7 +1175,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))
@@ -1250,6 +1294,7 @@ zle -N zle-line-pre-redraw track_redraw
             shell.close()
         check_lookahead(env, root)
         check_work(env, root)
+        check_clear_during_execution(env, root)
         check_adapter(env, root)
         check_preferences(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')

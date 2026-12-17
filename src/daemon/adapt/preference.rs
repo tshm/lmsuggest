@@ -80,20 +80,20 @@ impl Choice {
         })
     }
 
-    pub(in crate::daemon) fn finish(self, db: &Store, root: &str, line: &str, origin: &str, original: &str) -> Result<()> {
-        let Some(prefix) = line.get(..self.prefix_len) else { return Ok(()) };
-        if context_key(root, prefix) != self.context { return Ok(()); }
-        let Some(old) = original.strip_prefix(prefix) else { return Ok(()) };
-        if key(old) != self.candidates[self.accepted] { return Ok(()); }
-        let suffix = &line[self.prefix_len..];
-        let Some(winner) = self.candidates.iter().position(|&k| k == key(suffix)) else { return Ok(()) };
-        let edit = origin == "edited" && winner != self.accepted;
-        if edit || (origin == "accepted" && self.manual && winner == self.accepted) {
-            let pair = (self.context, self.candidates, winner, suffix.chars().count(), edit,
-                self.preprocess_us, db.preference_event(), self.scores);
-            db.lesson(KIND, &format!("v3:{}", serde_json::to_string(&pair)?))?;
+    pub(in crate::daemon) fn comparison(self, root: &str, line: &str, origin: &str, original: &str) -> Option<Preference> {
+        let prefix = line.get(..self.prefix_len)?;
+        if context_key(root, prefix) != self.context || key(original.strip_prefix(prefix)?) != self.candidates[self.accepted] {
+            return None;
         }
-        Ok(())
+        let suffix = &line[self.prefix_len..];
+        let chosen = key(suffix);
+        let winner = self.candidates.iter().position(|&k| k == chosen)?;
+        let edited = origin == "edited" && winner != self.accepted;
+        let selected = origin == "accepted" && self.manual && winner == self.accepted;
+        (edited || selected).then(|| Preference::Comparison {
+            context: self.context, options: self.candidates, winner, remaining: suffix.chars().count(),
+            edited, preprocess_us: self.preprocess_us, scores: self.scores,
+        })
     }
 }
 
@@ -144,20 +144,19 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
     let mut sample = None;
     for (i, pair) in pairs.iter().enumerate().skip(train) {
         let part = usize::from(i >= n * 4 / 5);
-        let rank = |pick| Some(usize::from(pick != pair.winner));
         let start = Instant::now();
-        let base = rank(0);
+        let base = Outcome::at(pair.winner);
         reference[part].add([base, base], pair.remaining, start, start);
         let cost = Duration::from_micros(pair.preprocess_us);
         let start = Instant::now().checked_sub(cost).ok_or("invalid preprocessing duration")?;
-        let voted = rank(votes.pick(pair));
+        let voted = base.promote(votes.pick(pair));
         light[part].add([base, voted], pair.remaining, start, start);
         if with_dpo {
             let start = Instant::now().checked_sub(cost).ok_or("invalid preprocessing duration")?;
-            let chosen = rank(policy.pick(&pair.context, &pair.options));
+            let chosen = base.promote(policy.pick(&pair.context, &pair.options));
             optimized[part].add([base, chosen], pair.remaining, start, start);
             versus_light[part].add([voted, chosen], pair.remaining, start, start);
-            if part == 1 && sample.is_none() && chosen == Some(0) && pair.winner == 1 {
+            if part == 1 && sample.is_none() && chosen.correct() && pair.winner == 1 {
                 sample = pair.probe(&db)?;
             }
         }

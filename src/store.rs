@@ -9,6 +9,19 @@ use std::path::Path;
 
 pub struct Store(Connection);
 
+pub enum Preference {
+    Typed,
+    Comparison {
+        context: [u8; 32],
+        options: [[u8; 32]; 2],
+        winner: usize,
+        remaining: usize,
+        edited: bool,
+        preprocess_us: u64,
+        scores: [f64; 2],
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Context, History, Project, Transition, Model, Transfer, Column, Personal, Lookahead, Selected,
@@ -228,12 +241,22 @@ impl Store {
         previous: Option<&str>,
         stamp: u64,
         origin: Option<&str>,
+        preference: Option<Preference>,
     ) -> Result<()> {
-        self.0.execute(
+        let preference = match preference {
+            Some(evidence) if self.allowed("preferences")? => Some(evidence),
+            _ => None,
+        };
+        let tx = preference.as_ref().map(|_| self.0.unchecked_transaction()).transpose()?;
+        let id = self.0.prepare_cached(
             "INSERT INTO history(line,project,cwd,status,stamp,previous,origin)
-             VALUES(?,?,?,?,?,?,?)",
-            params![event.command, project, event.cwd, event.status, stamp, previous, origin],
-        )?;
+             VALUES(?,?,?,?,?,?,?) RETURNING rowid",
+        )?.query_row(params![event.command, project, event.cwd, event.status, stamp, previous, origin],
+            |row| row.get::<_, i64>(0))?;
+        if let Some(evidence) = preference {
+            self.record_preference(id, evidence)?;
+        }
+        if let Some(tx) = tx { tx.commit()?; }
         Ok(())
     }
 

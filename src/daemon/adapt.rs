@@ -69,15 +69,13 @@ struct Comparison {
 }
 
 impl Comparison {
-    fn add(&mut self, ranks: [Option<usize>; 2], remaining: usize, start: Instant, inference: Instant) {
+    fn add(&mut self, outcomes: [Outcome; 2], remaining: usize, start: Instant, inference: Instant) {
         self.elapsed.push((inference.elapsed().as_micros(), start.elapsed().as_micros()));
         self.n += 1;
-        let [before, after] = ranks.map(|rank| rank == Some(0));
-        for (i, rank) in ranks.into_iter().enumerate() {
-            if let Some(rank) = rank {
-                self.hits[i] += usize::from(rank == 0);
-                self.keys[i] += remaining.saturating_sub(1 + 2 * rank);
-            }
+        let [before, after] = outcomes.map(Outcome::correct);
+        for (i, outcome) in outcomes.into_iter().enumerate() {
+            self.hits[i] += usize::from(outcome.correct());
+            self.keys[i] += outcome.saved_keys(remaining);
         }
         self.gained += usize::from(!before && after);
         self.lost += usize::from(before && !after);
@@ -100,8 +98,8 @@ impl Comparison {
 fn swapping_long_and_short_second_choices_does_not_improve_net_savings() {
     let mut score = Comparison::default();
     let start = Instant::now();
-    score.add([Some(1), Some(0)], 30, start, start);
-    score.add([Some(0), Some(1)], 4, start, start);
+    score.add([Outcome::at(1), Outcome::at(0)], 30, start, start);
+    score.add([Outcome::at(0), Outcome::at(1)], 4, start, start);
     assert_eq!(score.keys, [30, 30]);
     assert!(!score.report().0);
 }
@@ -233,11 +231,11 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
                 };
                 let part = usize::from(i >= validation);
                 let remaining = line[prefix.len()..].chars().count();
-                let original = items.iter().position(|c| c.line == *line);
-                let rank = |index| original.map(|old| if old == index { 0 } else { old + usize::from(old < index) });
-                scores[part].add([rank(before), rank(pick)], remaining, start, inference);
-                if compiled.is_some() { deployed[part].add([original, rank(pick)], remaining, start, inference); }
-                if part == 1 && sample.is_none() && pick > 0 && original == Some(pick) {
+                let original = Outcome::new(&items, line);
+                let chosen = original.promote(pick);
+                scores[part].add([original.promote(before), chosen], remaining, start, inference);
+                if compiled.is_some() { deployed[part].add([original, chosen], remaining, start, inference); }
+                if part == 1 && sample.is_none() && pick > 0 && chosen.correct() {
                     sample = Some(ProbeCase {
                         root: root.clone(), prefix: prefix.into(), pick,
                         lines: items.iter().map(|c| c.line.clone()).collect(),

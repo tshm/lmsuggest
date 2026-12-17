@@ -139,9 +139,15 @@ _as_before() {
   _as_check_edit "$1"
   _AS_CMD=$1 _AS_CWD=$PWD _AS_PREPARE=0
   (( ++_AS_SEQ ))
-  _as_learning_allowed "$3" || return 0
+  # Register history-only executions too, so clear can invalidate their finish.
+  if ! _as_learning_allowed "$3"; then
+    _as_send begin $_AS_SESSION $_AS_SEQ history
+    return 0
+  fi
+  local mode=eligible
+  [[ $1 != lmsuggest\ * ]] || mode=history
+  _as_send begin $_AS_SESSION $_AS_SEQ $mode
   [[ ${LMSUGGEST_LOOKAHEAD-0} != 1 ]] || _AS_PREPARE=1
-  [[ $1 == lmsuggest\ * ]] || _as_send eligible $_AS_SESSION $_AS_SEQ
   [[ -n $_AS_TOKEN || -n $_AS_PANE ]] || return 0
   if [[ -n $_AS_PANE ]]; then
     _AS_BOUNDARY=$(_as_snapshot begin <<< "$_AS_CMD")

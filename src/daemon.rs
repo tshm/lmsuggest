@@ -1,6 +1,6 @@
 use crate::{
     home, model, now, predict, sensitive, socket,
-    store::{stats, Rank, Selection, Source, Store},
+    store::{stats, Preference, Rank, Selection, Source, Store},
     Candidate, Context, Event,
 };
 use std::collections::{HashMap, VecDeque};
@@ -16,6 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod evaluation;
+mod outcome;
+use outcome::Outcome;
 mod patterns;
 mod work;
 mod transform;
@@ -207,9 +209,15 @@ impl Explanation {
     }
 }
 
+struct Execution {
+    seq: String,
+    eligible: bool,
+}
+
 #[derive(Default)]
 struct Session {
-    eligible_seq: Option<String>,
+    execution: Option<Execution>,
+    last_started: u64,
     choice: Option<adapt::preference::Choice>,
     work: Workflows,
     aliases: String,
@@ -260,7 +268,7 @@ impl Session {
 
     fn reset(&mut self) {
         self.work.rules.cancel();
-        self.eligible_seq = None;
+        self.execution = None;
         self.choice = None;
         let mode = std::mem::take(&mut self.work.mode);
         self.work = Workflows::default();
@@ -381,7 +389,7 @@ impl State {
                 }
                 for session in self.sessions.values_mut() {
                     if *kind == "preferences" { session.choice = None; }
-                    else { session.eligible_seq = None; }
+                    else if let Some(run) = &mut session.execution { run.eligible = false; }
                 }
                 writeln!(&*conn, "ok")?;
             }
@@ -395,9 +403,11 @@ impl State {
                     } else { None };
                 }
             }
-            ["eligible", sid, seq] => {
+            ["begin", sid, seq, mode @ ("eligible" | "history")] => {
                 if let Some(session) = self.sessions.get_mut(*sid) {
-                    session.eligible_seq = Some(seq.to_string());
+                    // Zsh sequence numbers keep increasing across clear and pause.
+                    if let Ok(n) = seq.parse() { session.last_started = n; }
+                    session.execution = Some(Execution { seq: seq.to_string(), eligible: *mode == "eligible" });
                 }
             }
             ["clear"] => {
@@ -500,7 +510,11 @@ impl State {
                             self.predict(sid, false)?;
                         }
                     }
-                } else {
+                } else if s.execution.as_ref().is_some_and(|run| run.seq == *seq)
+                    || seq.parse::<u64>().is_ok_and(|n| n > s.last_started)
+                {
+                    // The capture socket can beat begin, but an invalidated
+                    // execution must never displace the next command's output.
                     s.capture = Some((seq.to_string(), (output, incomplete)));
                 }
             }
@@ -508,6 +522,9 @@ impl State {
                 let Some(s) = self.sessions.get_mut(*sid) else {
                     return Ok(());
                 };
+                // A clear or pause between begin and finish invalidates every
+                // effect of this execution, including ordinary history.
+                let Some(run) = s.execution.take_if(|run| run.seq == *seq) else { return Ok(()) };
                 s.cancel();
                 let (output, incomplete) = s
                     .capture
@@ -523,7 +540,7 @@ impl State {
                 let views = s.views.take();
                 // Only the shell sees alias expansion. Lack of permission is a
                 // learning boundary on both sides, not a missing success label.
-                let eligible = s.eligible_seq.take().as_deref() == Some(*seq) && !is_ssh(line);
+                let eligible = run.eligible && !is_ssh(line);
                 s.prepare = eligible && edit.get(3) == Some(&"1");
                 let origin = *origin;
                 let typed = eligible && origin == "typed";
@@ -587,15 +604,15 @@ impl State {
                         }
                     }
                 }
-                self.store.record(&event, root, previous, stamp, Some(origin))?;
                 let choice = s.choice.take();
-                if eligible && status == 0 {
-                    if typed {
-                        self.store.mark_preference_history()?;
-                    } else if let (Some(choice), Some(original)) = (choice, edit.first()) {
-                        choice.finish(&self.store, root, line, origin, original)?;
-                    }
-                }
+                let preference = if !eligible || status != 0 {
+                    None
+                } else if typed {
+                    Some(Preference::Typed)
+                } else {
+                    choice.zip(edit.first()).and_then(|(choice, original)| choice.comparison(root, line, origin, original))
+                };
+                self.store.record(&event, root, previous, stamp, Some(origin), preference)?;
                 if !eligible { s.work.interrupt(); }
                 s.work.advance(root, &event, typed);
                 s.gap = !eligible;
@@ -623,6 +640,7 @@ impl State {
             }
             ["gap", sid] | ["finish", sid, ..] => {
                 if let Some(session) = self.sessions.get_mut(*sid) {
+                    session.execution = None;
                     session.cancel();
                     session.gap = true;
                     session.choice = None;
@@ -748,16 +766,11 @@ impl State {
             aliases: &session.aliases,
             commands: &session.commands,
         };
-        let (mut choices, filtered, from_column) = fast.enhanced(&ctx, &self.patterns, &session.work)?;
-        let root = if let Some(trial) = self.trial.as_ref().filter(|t| t.prefix == ctx.input) {
-            choices.clone_from(&trial.choices);
-            trial.root.as_str()
-        } else { root };
+        let (mut choices, filtered, from_column) = fast.live_ranking(
+            &ctx, &self.patterns, &session.work, self.active.as_ref().filter(|_| !explicit), self.trial.as_ref(),
+        )?;
         let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
-        if eligible && !session.gap && !explicit {
-            if let Some(adapter) = &self.active { adapter.apply(root, ctx.input, &mut choices); }
-        }
         let initial = r.revision == 0 && !explicit && session.select_next && eligible && !session.gap
             && !ctx.input.is_empty() && !choices.is_empty()
             && !last.is_some_and(|e| is_ssh(&e.event.command));
@@ -862,7 +875,9 @@ impl State {
         let ctx = Context { input, cwd: Some(&r.cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
         let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
             source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: s.gap };
-        let (items, filtered, column) = fast.enhanced(&ctx, &self.patterns, &s.work)?;
+        let (items, filtered, column) = fast.live_ranking(
+            &ctx, &self.patterns, &s.work, self.active.as_ref(), self.trial.as_ref(),
+        )?;
         if items.is_empty() || !model_allowed_in_context(&ctx, tied(&items), filtered, column) {
             return Ok(());
         }
@@ -901,6 +916,22 @@ struct Fast<'a> {
 }
 
 impl Fast<'_> {
+    // Selector replies are positions: prepare and display must use the same order.
+    fn live_ranking(&self, ctx: &Context<'_>, patterns: &Patterns, work: &Workflows,
+                    active: Option<&adapt::live::Active>, trial: Option<&adapt::live::Trial>)
+        -> Result<(Vec<Candidate>, usize, bool)>
+    {
+        let (mut choices, filtered, column) = self.enhanced(ctx, patterns, work)?;
+        let root = if let Some(trial) = trial.filter(|t| t.prefix == ctx.input) {
+            choices.clone_from(&trial.choices);
+            trial.root.as_str()
+        } else { self.root };
+        if let Some(adapter) = active.filter(|_| !self.gap && model_allowed_in_context(ctx, tied(&choices), filtered, column)) {
+            adapter.apply(root, ctx.input, &mut choices);
+        }
+        Ok((choices, filtered, column))
+    }
+
     fn rank(&self, ctx: &Context<'_>, patterns: Option<&Patterns>) -> Result<(Vec<Candidate>, usize, bool)> {
         self.rank_with(ctx, patterns, None, None)
     }

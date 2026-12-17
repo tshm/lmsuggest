@@ -50,7 +50,7 @@ fn compare(with_model: bool) {
                 same_session: true,
                 incomplete: false,
             };
-            db.record(&seed, cwd, previous, stamp, None).unwrap();
+            db.record(&seed, cwd, previous, stamp, None, None).unwrap();
         }
         let ctx = Context {
             input,
@@ -106,9 +106,9 @@ fn compare(with_model: bool) {
             s[0] += usize::from(hit);
             s[1] += usize::from(items.iter().take(3).any(|c| c.line == expected));
             s[2] += usize::from(!items.is_empty());
-            let remaining = expected.len() - input.len();
+            let remaining = expected[input.len()..].chars().count();
             if hit {
-                s[3] += remaining.saturating_sub(1);
+                s[3] += Outcome::at(0).saved_keys(remaining);
             }
             s[4] += remaining;
         }
@@ -207,9 +207,49 @@ pub(super) fn test_state(name: &str) -> State {
 
 fn permitted_message(state: &mut State, conn: &UnixStream, fields: &[&str]) {
     if let ["finish", sid, seq, ..] = fields {
-        state.message(conn, &["eligible", sid, seq]).unwrap();
+        state.message(conn, &["begin", sid, seq, "eligible"]).unwrap();
     }
     state.message(conn, fields).unwrap();
+}
+
+#[test]
+fn clear_discards_in_flight_executions_but_not_later_history() {
+    let mut state = test_state("clear-running");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    for (sid, mode) in [("a", "eligible"), ("b", "history")] {
+        state.message(&conn, &[crate::PROTOCOL, sid, "", "", ""]).unwrap();
+        state.message(&conn, &["begin", sid, "1", mode]).unwrap();
+    }
+    state.message(&conn, &["clear"]).unwrap();
+    for (sid, mode) in [("a", "eligible"), ("b", "history")] {
+        state.message(&conn, &["capture", sid, "1", r#""old output""#]).unwrap();
+        state.message(&conn, &["begin", sid, "2", mode]).unwrap();
+        state.message(&conn, &["finish", sid, "1", "/", "0", "echo old", "typed"]).unwrap();
+        state.message(&conn, &["finish", sid, "2", "/", "0", "echo new", "typed"]).unwrap();
+        state.message(&conn, &["predict", sid, "3", "/", "echo "]).unwrap();
+        assert_eq!(state.sessions[sid].request.as_ref().unwrap().lines, ["echo new"]);
+    }
+}
+
+#[test]
+fn delayed_capture_after_clear_preserves_new_output_on_either_side_of_begin() {
+    for early in [false, true] {
+        let mut state = test_state("clear-capture");
+        let (conn, _peer) = UnixStream::pair().unwrap();
+        let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+        send(&[crate::PROTOCOL, "s", "", "", ""]);
+        send(&["begin", "s", "1", "eligible"]);
+        send(&["clear"]);
+        send(&["finish", "s", "1", "/", "0", "docker ps", "typed"]);
+        let begin = ["begin", "s", "2", "eligible"];
+        if !early { send(&begin); }
+        send(&["capture", "s", "2", r#""NAMES\nfresh""#]);
+        send(&["capture", "s", "1", r#""NAMES\nstale""#]);
+        if early { send(&begin); }
+        send(&["finish", "s", "2", "/", "0", "docker ps", "typed"]);
+        send(&["predict", "s", "3", "/", "docker logs "]);
+        assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines, ["docker logs fresh"]);
+    }
 }
 
 #[test]
@@ -543,6 +583,19 @@ fn selected_history_beats_unselected_model_on_refresh() {
     state.message(&conn, &["capture", "s", "4", r#""NAMES\nnew""#]).unwrap();
     let request = state.sessions["s"].request.as_ref().unwrap();
     assert_eq!(request.lines, ["docker logs new", "docker logs old", "docker logs backup"]);
+}
+
+#[test]
+fn changed_working_context_discards_prepared_selection() {
+    let mut state = test_state("stale-selection");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    history_and_model(&mut state, &conn);
+    let session = state.sessions.get_mut("s").unwrap();
+    session.select_next = true;
+    session.prepared = Some(("a previous prompt".into(), "2".into()));
+    session.request.as_mut().unwrap().revision = 0;
+    state.predict("s", false).unwrap();
+    assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines[0], "docker logs old");
 }
 
 #[test]
