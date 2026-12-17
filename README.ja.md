@@ -168,3 +168,10 @@ Ryzen 7 PRO 8840U（WSL2、CPUのみ）で、同じモデルを使った13例の
 - [評価結果・テストの再現手順](docs/poc-evaluation.md)
 - [設定・収集範囲・予測の仕様](docs/poc-spec.md)
 - [用語集](GLOSSARY.md)
+
+## Inspired by
+
+- [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) — 入力中のコマンドの右側に候補を薄く表示し、`→` で採用する操作に着想を得ました。
+- [lxask](https://github.com/arxhr007/lxask) — シェルコマンドの生成にローカルLLMを使う発想を取り入れました。lmsuggestでLLM補完を有効にすると、既定でlxaskのGGUFモデルを使います。
+
+ほかのシェル予測ツールとの比較は[関連プロジェクトと研究](docs/related-work.md)をご覧ください。

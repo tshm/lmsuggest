@@ -170,3 +170,10 @@ Further reading:
 - [Evaluation results and how to reproduce the tests](docs/poc-evaluation.md)
 - [Configuration, data collection, and prediction rules](docs/poc-spec.md)
 - [Glossary](GLOSSARY.md)
+
+## Inspired by
+
+- [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) — showing a suggestion inline as you type and letting you accept it with `→`.
+- [lxask](https://github.com/arxhr007/lxask) — running a language model locally for shell commands. lmsuggest uses lxask’s GGUF model for optional command completion.
+
+See [Related work](docs/related-work.md) for a comparison with other shell prediction tools.
