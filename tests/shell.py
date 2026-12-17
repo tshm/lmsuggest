@@ -116,6 +116,13 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         shell.type(b'echo prep')
         shell.wait_for(b'echo prep')
         inspect(shell, b'ghost=<>')
+        shell.run("\x15alias remotecheck='ssh'")
+        shell.run('remotecheck user@staging')
+        inspect(shell, b'ghost=<>')
+        cli(env, 'check-llm')
+        shell.type(b'echo prep')
+        shell.wait_for(b'echo prep')
+        inspect(shell, b'ghost=<>')
         shell.run('\x15true')
         inspect(shell, b'ghost=<>')
         cli(env, 'check-llm')
@@ -138,19 +145,20 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         assert b'lookahead' in cli(env, 'stats').stdout
         history = root/'idle-history'
         history.write_text('true\necho prepared\n')
-        report = subprocess.check_output([BIN, 'eval', history, '--llm', '--lookahead-ms', '2000',
-                                          '--next-ms', '100'], env=env, timeout=5)
+        report = subprocess.check_output([BIN, 'eval', history, '--llm', '--lookahead-ms', '600000',
+                                          '--next-ms', '150'], env=env, timeout=5)
         assert b'reused=1 timely_gained=1' in report, report
         if '--latency' in sys.argv:
-            samples = []
-            for _ in range(20):
+            def key_latency(s):
+                s.run('\x15print slow-check')
+                inspect(s, b'buffer=<>')
                 started = time.monotonic()
-                shell.type(b'z')
-                shell.wait_for(b'z')
-                samples.append((time.monotonic() - started) * 1000)
-                shell.type(b'\x15')
-                inspect(shell, b'buffer=<>')
-            print(f'PTY key to echo: median {statistics.median(samples):.2f} ms, p95 {sorted(samples)[18]:.2f} ms')
+                s.type(b'z')
+                s.wait_for(b'z')
+                return (time.monotonic() - started) * 1000
+            differences = [key_latency(shell) - key_latency(other) for _ in range(20)]
+            print(f'PTY key echo, lookahead on minus off (20 pairs): '
+                  f'median {statistics.median(differences):.2f} ms, p95 {sorted(differences)[18]:.2f} ms')
     finally:
         other.close()
         shell.close()

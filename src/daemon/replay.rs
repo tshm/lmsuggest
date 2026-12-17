@@ -446,7 +446,7 @@ impl Replay {
             if self.recent.first().is_some_and(|e| !is_ssh(&e.command)) {
                 let blank = Context { input: "", ..ctx };
                 let (items, removed, column) = predictor.rank(&blank, Some(&self.patterns))?;
-                if !tied(&items) && removed == 0 && !column {
+                if prepare_on_blank(&blank, &items, removed, column) {
                     let start = Instant::now();
                     let line = generate(conn, &blank, &[])?;
                     let ms = start.elapsed().as_millis();

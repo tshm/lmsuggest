@@ -638,8 +638,8 @@ impl State {
         let allowed = eligible && room && (more || choices.is_empty());
         let reuse = allowed && !more && !r.input.is_empty() && session.lookahead.as_ref()
             .is_some_and(|line| model_allowed(&r.input, &llm(line.clone())));
-        let speculative = !allowed && !more && session.prepare && !manual && filtered == 0
-            && !from_column && last.is_some_and(|e| e.event.cwd == r.cwd);
+        let speculative = !allowed && !more && session.prepare && last.is_some_and(|e| e.event.cwd == r.cwd)
+            && prepare_on_blank(&ctx, &choices, filtered, from_column);
         let mut interactive = false;
         r.more_pending = allowed && more && self.worker.is_some();
         if let Some(worker) = &self.worker {
@@ -761,6 +761,13 @@ fn debounce(input: &str) -> u64 {
     if input.is_empty() { 0 } else { 150 }
 }
 
+fn prepare_on_blank(ctx: &Context<'_>, choices: &[Candidate], filtered: usize, column: bool) -> bool {
+    // ChatML already prepares an answer on ordinary blank-line misses.
+    ctx.input.is_empty() && !tied(choices) && filtered == 0 && !column
+        && (model::terllm() || !choices.is_empty())
+        && ctx.recent.first().is_some_and(|e| e.same_session && !is_ssh(&e.command))
+}
+
 fn model_allowed_in_context(ctx: &Context<'_>, tied: bool, filtered: usize, column: bool) -> bool {
     !column && filtered == 0 && !tied
         && (!ctx.input.is_empty() || (!model::terllm() && !ctx.recent.is_empty()))
@@ -784,7 +791,7 @@ fn tied(choices: &[Candidate]) -> bool {
 }
 fn is_ssh(cmd: &str) -> bool {
     cmd.split_whitespace()
-        .any(|s| matches!(s, "ssh" | "ssh-copy-id"))
+        .any(|s| matches!(s.rsplit('/').next(), Some("ssh" | "ssh-copy-id" | "mosh" | "scp" | "sftp")))
 }
 fn clean_output(s: &str) -> (String, bool) {
     let mut incomplete = s.len() > 8192;
