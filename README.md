@@ -159,6 +159,7 @@ lmsuggest adapter disable  # adapter rollback restores the previous setting
 lmsuggest learn lora off   # revoke and erase personal examples and versions
 lmsuggest learn preferences on  # separate consent for explicit comparisons
 lmsuggest eval --preferences    # compare lightweight ranking without enabling it
+lmsuggest eval --dpo            # same pairs; only versions beating both baselines can be selected
 lmsuggest learn preferences off # revoke and delete comparisons
 lmsuggest eval ./history.zsh
 lmsuggest eval --corpus          # synthetic-copy-v1; add --llm for a running local model

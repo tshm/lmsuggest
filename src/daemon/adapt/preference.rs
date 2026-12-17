@@ -1,10 +1,24 @@
 use super::*;
 use std::collections::HashSet;
+pub(in crate::daemon) mod dpo;
 
 pub(in crate::daemon) const KIND: &str = "preferences";
 type Key = [u8; 32];
-// Project + prefix, first and second continuation, winner index, remaining keys, edit.
-type Pair = (Key, Key, Key, usize, usize, bool);
+struct Pair {
+    context: Key,
+    options: [Key; 2],
+    winner: usize,
+    remaining: usize,
+    edited: bool,
+}
+
+impl Pair {
+    fn decode(row: &str) -> Result<Self> {
+        let (context, a, b, winner, remaining, edited): (Key, Key, Key, usize, usize, bool) = serde_json::from_str(row)?;
+        if winner > 1 || a == b || remaining == 0 { return Err("invalid comparison".into()); }
+        Ok(Self { context, options: [a, b], winner, remaining, edited })
+    }
+}
 
 fn key(text: &str) -> Key { Sha256::digest(text).into() }
 
@@ -43,7 +57,7 @@ impl Choice {
         let Some(winner) = self.candidates.iter().position(|&k| k == key(suffix)) else { return Ok(()) };
         let edit = origin == "edited" && winner != self.accepted;
         if edit || (origin == "accepted" && self.manual && winner == self.accepted) {
-            let pair: Pair = (self.context, self.candidates[0], self.candidates[1], winner, suffix.chars().count(), edit);
+            let pair = (self.context, self.candidates[0], self.candidates[1], winner, suffix.chars().count(), edit);
             db.lesson(KIND, &serde_json::to_string(&pair)?)?;
         }
         Ok(())
@@ -54,42 +68,67 @@ impl Choice {
 struct Votes(HashMap<(Key, Key), i32>);
 impl Votes {
     fn fit(&mut self, pair: &Pair) {
-        for (i, y) in [pair.1, pair.2].into_iter().enumerate() {
-            *self.0.entry((pair.0, y)).or_default() += if pair.3 == i { 1 } else { -1 };
+        for (i, y) in pair.options.into_iter().enumerate() {
+            *self.0.entry((pair.context, y)).or_default() += if pair.winner == i { 1 } else { -1 };
         }
     }
     fn pick(&self, pair: &Pair) -> usize {
-        let score = |y| self.0.get(&(pair.0, y)).copied().unwrap_or_default();
-        usize::from(score(pair.2) > score(pair.1))
+        let score = |y| self.0.get(&(pair.context, y)).copied().unwrap_or_default();
+        usize::from(score(pair.options[1]) > score(pair.options[0]))
     }
 }
 
-pub(in crate::daemon) fn evaluate() -> Result<()> {
+pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
     crate::private_dir()?;
     let db = Store::open(&home().join("history.sqlite3"))?;
-    let (_, rows) = db.lessons(KIND)?.ok_or("no consent: learn preferences on")?;
+    let (epoch, rows) = db.lessons(KIND)?.ok_or("no consent: learn preferences on")?;
     let n = rows.len();
-    let mut pairs = Vec::with_capacity(n);
-    for row in rows {
-        let pair: Pair = serde_json::from_str(&row)?;
-        if pair.3 > 1 || pair.1 == pair.2 || pair.4 == 0 { return Err("invalid comparison".into()); }
-        pairs.push(pair);
-    }
-    let edits = pairs.iter().filter(|p| p.5).count();
-    let contexts = pairs.iter().map(|p| p.0).collect::<HashSet<_>>().len();
-    let second = pairs.iter().filter(|p| p.3 == 1).count();
+    let pairs = rows.into_iter().map(|row| Pair::decode(&row)).collect::<Result<Vec<_>>>()?;
+    let edits = pairs.iter().filter(|p| p.edited).count();
+    let contexts = pairs.iter().map(|p| p.context).collect::<HashSet<_>>().len();
+    let second = pairs.iter().filter(|p| p.winner == 1).count();
     println!("pairs={n} selections={} corrections={edits} contexts={contexts} second={second} bias={} (explicit comparisons only)",
         n-edits, if contexts < 2 || second == 0 || second == n { "concentrated" } else { "selection-conditioned" });
     if n < 10 { println!("insufficient preferences: {n}/10"); return Ok(()); }
     let train = n * 3 / 5;
     let mut votes = Votes::default();
-    let mut scores = [Comparison::default(), Comparison::default()];
-    for (i, pair) in pairs.iter().enumerate() {
-        if i < train { votes.fit(pair); continue; }
-        let start = Instant::now();
-        let pick = votes.pick(pair);
-        scores[usize::from(i >= n * 4 / 5)].add(pair.3 == 0, pick == pair.3, pair.4.saturating_sub(1), start, start);
+    let mut policy = dpo::Dpo::default();
+    for pair in &pairs[..train] {
+        votes.fit(pair);
+        if with_dpo { policy.fit(pair); }
     }
-    println!("light train={train} validation=[{}] test=[{}] not applied", scores[0].report().1, scores[1].report().1);
+    let mut light = [Comparison::default(), Comparison::default()];
+    let mut reference = [Comparison::default(), Comparison::default()];
+    let mut optimized = [Comparison::default(), Comparison::default()];
+    let mut versus_light = [Comparison::default(), Comparison::default()];
+    for (i, pair) in pairs.iter().enumerate().skip(train) {
+        let part = usize::from(i >= n * 4 / 5);
+        let keys = pair.remaining.saturating_sub(1);
+        let start = Instant::now();
+        let base = pair.winner == 0;
+        reference[part].add(base, base, keys, start, start);
+        let start = Instant::now();
+        let voted = votes.pick(pair) == pair.winner;
+        light[part].add(base, voted, keys, start, start);
+        if with_dpo {
+            let start = Instant::now();
+            let chosen = policy.pick(&pair.context, &pair.options) == pair.winner;
+            optimized[part].add(base, chosen, keys, start, start);
+            versus_light[part].add(voted, chosen, keys, start, start);
+        }
+    }
+    let mut report = format!("pairs={n} train={train} contexts={contexts} second={second}");
+    let mut passed = true;
+    for (name, scores) in [("base", &mut reference), ("light", &mut light), ("dpo", &mut optimized), ("vs-light", &mut versus_light)] {
+        let (valid, validation) = scores[0].report();
+        let (better, test) = scores[1].report();
+        report.push_str(&format!(" {name} validation=[{validation}] test=[{test}]"));
+        if name == "light" && !with_dpo { println!("{report} not applied"); return Ok(()); }
+        if matches!(name, "dpo" | "vs-light") { passed &= valid && better; }
+    }
+    passed = passed && gate(&optimized, &mut report);
+    let version = db.publish(KIND, &epoch, dpo::BASE_ID, &policy.encode()?, &report, passed)?
+        .ok_or("consent changed; discarded")?;
+    println!("dpo version={version} {report} eligible={passed} not applied");
     Ok(())
 }

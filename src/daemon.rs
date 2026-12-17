@@ -728,7 +728,7 @@ impl State {
         let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
         if eligible && !session.gap && !explicit {
-            if let Some(adapter) = &self.active { adapter.apply(ctx.input, &mut choices); }
+            if let Some(adapter) = &self.active { adapter.apply(root, ctx.input, &mut choices); }
         }
         let initial = r.revision == 0 && !explicit && session.select_next && eligible && !session.gap
             && !ctx.input.is_empty() && !choices.is_empty()

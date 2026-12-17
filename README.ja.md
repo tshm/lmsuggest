@@ -165,6 +165,7 @@ lmsuggest adapter disable  # adapter rollback で直前の状態に戻す
 lmsuggest learn lora off   # 同意撤回と学習例・個人版の削除
 lmsuggest learn preferences on  # 明示的な選好比較に別途同意
 lmsuggest eval --preferences    # 軽量ランキングをオフライン比較
+lmsuggest eval --dpo            # 同じ選好例で比較。両基準を上回った版だけ明示選択可能
 lmsuggest learn preferences off # 同意撤回・比較例を消去
 lmsuggest eval ./history.zsh
 lmsuggest eval --corpus          # synthetic-copy-v1。起動済みのローカルモデルは --llm で比較

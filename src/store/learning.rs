@@ -48,9 +48,10 @@ impl Store {
             WHERE version=? AND passed=1)", [version], |r| r.get(0))
     }
 
-    pub fn versions(&self, base: &str) -> Result<String> {
-        let mut q = self.0.prepare("SELECT version,kind,base,base=?,passed,report FROM adapters ORDER BY version DESC")?;
-        let mut rows = q.query([base])?;
+    pub fn versions(&self, base: &str, preference_base: &str) -> Result<String> {
+        let mut q = self.0.prepare("SELECT version,kind,base,base=CASE WHEN kind='preferences' THEN ? ELSE ? END,
+            passed,report FROM adapters ORDER BY version DESC")?;
+        let mut rows = q.query([preference_base, base])?;
         let mut out = String::new();
         while let Some(r) = rows.next()? {
             out.push_str(&format!("v{} {} base={} compatible={} eligible={} {}\n",

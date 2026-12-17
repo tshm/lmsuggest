@@ -1,8 +1,10 @@
 use super::*;
+use preference::dpo;
 
 enum Policy {
     Rank(Adapter),
     Causal(Scores),
+    Dpo(dpo::Dpo),
 }
 
 pub(in crate::daemon) struct Active {
@@ -21,8 +23,12 @@ fn base_id() -> Result<String> {
 impl Active {
     fn load(db: &Store, version: i64) -> Result<Self> {
         let (kind, base, weights) = db.adapter(version)?.ok_or("missing or ineligible version")?;
-        if base_id()? != base { return Err("incompatible model base".into()); }
-        let policy = if base == BASE {
+        let policy = if kind == preference::KIND {
+            if base != dpo::BASE_ID { return Err("incompatible preference policy".into()); }
+            Policy::Dpo(dpo::Dpo::load(&weights)?)
+        } else if base_id()? != base {
+            return Err("incompatible model base".into());
+        } else if base == BASE {
             let (a, b): (Factors, Factors) = serde_json::from_str(&weights)?;
             if a.len() != WIDTH || b.len() != WIDTH { return Err("invalid adapter dimensions".into()); }
             Policy::Rank(Adapter { a, b })
@@ -34,7 +40,7 @@ impl Active {
         Ok(Self { version, kind, policy })
     }
 
-    pub(in crate::daemon) fn apply(&self, input: &str, choices: &mut [Candidate]) {
+    pub(in crate::daemon) fn apply(&self, root: &str, input: &str, choices: &mut [Candidate]) {
         let n = choices.len().min(CHOICE_LIMIT);
         let items = &mut choices[..n];
         if input.is_empty() || items.len() < 2 || items.iter().any(|c| !matches!(c.rank.source, Source::History | Source::Project)
@@ -42,10 +48,12 @@ impl Active {
         let i = match &self.policy {
             Policy::Rank(adapter) => adapter.pick(input, items),
             Policy::Causal(scores) => causal_pick(scores, input, items)[1],
+            Policy::Dpo(policy) => policy.live(root, input, items),
         };
         if i > 0 {
             items[..=i].rotate_right(1);
-            items[0].rank.reason.push_str(&format!(" · {} v{}", self.kind, self.version));
+            let method = if self.kind == preference::KIND { "dpo" } else { "lora" };
+            items[0].rank.reason.push_str(&format!(" · {method} v{}", self.version));
             items[0].rank.source = Source::Personal;
         }
     }
@@ -58,7 +66,7 @@ pub(in crate::daemon) fn control(state: &Mutex<State>, action: &str) -> Result<S
     if action == "list" {
         let base = base_id().unwrap_or_else(|_| "unavailable".into());
         let current = state.lock().unwrap().active.as_ref().map_or(0, |a| a.version);
-        return Ok(format!("base={base} active={current} previous={}\n{}", slots.1, db.versions(&base)?));
+        return Ok(format!("base={base} active={current} previous={}\n{}", slots.1, db.versions(&base, dpo::BASE_ID)?));
     }
     let target = match action {
         "restore" => slots.0,
