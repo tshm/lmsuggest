@@ -873,21 +873,20 @@ pub fn run(args: &[String]) -> Result<()> {
     if work == Some("rules") && (!with_model || model::terllm()) {
         return Err("--work rules requires --llm with a ChatML model".into());
     }
-    let mut replay = if selection {
-        if model::terllm() {
-            eprintln!("Selection unavailable: terllm is generation-only; retaining fast suggestions.");
-            Replay::new(with_model)?
-        } else {
-            Replay::new(true).or_else(|err| {
-                eprintln!("Selection unavailable: {err}; retaining fast suggestions.");
-                Replay::new(false)
-            })?
-        }
+    let selection_supported = !model::terllm();
+    if selection && !selection_supported {
+        eprintln!("Selection unavailable: terllm is generation-only; retaining fast suggestions.");
+    }
+    let mut replay = if selection && selection_supported && !with_model {
+        Replay::new(true).or_else(|err| {
+            eprintln!("Selection unavailable: {err}; retaining fast suggestions.");
+            Replay::new(false)
+        })?
     } else {
         Replay::new(with_model)?
     };
     replay.selection = selection;
-    replay.selection_supported = !model::terllm();
+    replay.selection_supported = selection_supported;
     replay.generation = with_model;
     if let Some(mode) = work {
         if source != "--synthetic" || !Workflows::supported(mode) {

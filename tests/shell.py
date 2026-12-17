@@ -283,6 +283,12 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         shell.close()
         cli(rules_env, 'stop')
 
+    args = [BIN, 'eval', '--synthetic', '--select']
+    fallback = subprocess.run(args, env=rules_env, capture_output=True, check=True, timeout=5)
+    assert b'Selection unavailable' in fallback.stderr and b'all\tselect\t' in fallback.stdout, fallback
+    combined = subprocess.run([*args, '--llm'], env=rules_env, capture_output=True, timeout=5)
+    assert combined.returncode and b'requires a running daemon' in combined.stderr, combined
+    assert b'select+llm' not in combined.stdout, combined
     model.unlink()
     env.update(LMSUGGEST_HOME=str(root/'no-model-state'))
     shell = Shell(env, root)
