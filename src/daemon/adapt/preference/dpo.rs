@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::daemon) const BASE_ID: &str = "history-pair-v1";
+pub(in crate::daemon) const BASE_ID: &str = "history-pair-v2";
 
 // Categorical policy over the same two choices, with frozen reference logits
 // [1, 0] in their original order. Learn global and contextual logit offsets.

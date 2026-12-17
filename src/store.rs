@@ -36,10 +36,14 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection { Picked, Abstained }
+
 // Keep rank evidence separate from command text so it can outlive the request.
 #[derive(Clone, Debug)]
 pub struct Rank {
     pub source: Source,
+    pub selection: Option<Selection>,
     pub reason: String,
     pub score: f64,
     history: Option<History>,
@@ -66,9 +70,18 @@ impl History {
 }
 
 impl Rank {
+    pub fn selection_label(&self) -> &'static str {
+        match self.selection {
+            Some(Selection::Picked) => " · model selection",
+            Some(Selection::Abstained) => " · model abstained",
+            None => "",
+        }
+    }
+
     pub fn new(reason: String, score: f64) -> Self {
         Self {
             source: Source::Context,
+            selection: None,
             reason,
             score,
             history: None,
@@ -92,6 +105,7 @@ impl Rank {
             source,
             reason: reason.into(),
             score,
+            selection: None,
             history: Some(history),
             feedback: 0,
         }
@@ -101,13 +115,11 @@ impl Rank {
 impl std::fmt::Display for Rank {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let source = if self.reason.contains(" · same project · ") {
-            if self.reason.ends_with(" · model selection") { "same project context · model selection" }
-            else if self.reason.ends_with(" · model abstained") { "same project context · model abstained" }
-            else { "same project context" }
+            "same project context"
         } else {
             &self.reason
         };
-        write!(f, "{source}: score={:.3}", self.score)?;
+        write!(f, "{source}{}: score={:.3}", self.selection_label(), self.score)?;
         if let Some(h) = &self.history {
             let [frequency, project, previous, failure] = h.points();
             write!(
@@ -162,6 +174,7 @@ impl Store {
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS consent(kind TEXT PRIMARY KEY,epoch BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS lessons(kind TEXT NOT NULL,data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS preference_history(event INTEGER PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS activation(id INTEGER PRIMARY KEY,current INTEGER,previous INTEGER);
              INSERT OR IGNORE INTO activation VALUES(1,0,0);
              CREATE TABLE IF NOT EXISTS adapters(
@@ -352,7 +365,7 @@ impl Store {
             "PRAGMA synchronous=FULL;
             BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage;
             DELETE FROM output_examples;
-            DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters;
+            DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters; DELETE FROM preference_history;
             UPDATE activation SET current=0,previous=0;
             INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
             PRAGMA wal_checkpoint(TRUNCATE);

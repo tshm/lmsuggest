@@ -11,13 +11,32 @@ struct Pair {
     remaining: usize,
     edited: bool,
     preprocess_us: u64,
+    event: i64,
+    scores: [f64; 2],
 }
 
 impl Pair {
     fn decode(row: &str) -> Result<Self> {
-        let (context, a, b, winner, remaining, edited, preprocess_us): (Key, Key, Key, usize, usize, bool, u64) = serde_json::from_str(row)?;
-        if winner > 1 || a == b || remaining == 0 { return Err("invalid comparison".into()); }
-        Ok(Self { context, options: [a, b], winner, remaining, edited, preprocess_us })
+        let (context, options, winner, remaining, edited, preprocess_us, event, scores):
+            (Key, [Key; 2], usize, usize, bool, u64, i64, [f64; 2]) = serde_json::from_str(row)?;
+        if winner > 1 || options[0] == options[1] || remaining == 0 { return Err("invalid comparison".into()); }
+        Ok(Self { context, options, winner, remaining, edited, preprocess_us, event, scores })
+    }
+
+    fn probe(&self, db: &Store) -> Result<Option<ProbeCase>> {
+        let Some((root, line)) = db.preference_winner(self.event)? else { return Ok(None) };
+        let prefix = replay::prefix(&line);
+        if context_key(&root, prefix) != self.context || key(&line[prefix.len()..]) != self.options[self.winner] {
+            return Ok(None);
+        }
+        let prior = db.preference_choices(self.event, &root, prefix)?;
+        let mut lines = Vec::new();
+        for option in self.options {
+            let Some(text) = prior.iter().find(|s| s.strip_prefix(prefix).is_some_and(|suffix| key(suffix) == option))
+                else { return Ok(None) };
+            lines.push(text.clone());
+        }
+        Ok(Some(ProbeCase { root, prefix: prefix.into(), lines, pick: self.winner, scores: self.scores.to_vec() }))
     }
 }
 
@@ -38,6 +57,7 @@ pub(in crate::daemon) struct Choice {
     accepted: usize,
     manual: bool,
     preprocess_us: u64,
+    scores: [f64; 2],
 }
 
 impl Choice {
@@ -47,7 +67,7 @@ impl Choice {
             || r.input.is_empty() || r.lines.len() != 2 || r.input.contains(crate::SHELL_OPERATORS) { return None; }
         let why = session.explanation.as_ref()?;
         if why.filtered > 0 || why.ranks.len() != 2 || why.ranks.iter().any(|rank|
-            !matches!(rank.source, Source::History | Source::Project) || rank.reason.contains("model selection")) { return None; }
+            !matches!(rank.source, Source::History | Source::Project) || rank.selection.is_some()) { return None; }
         let accepted = r.lines.iter().position(|line| line == accepted)?;
         if r.lines.iter().any(|line| is_ssh(line) || replay::prefix(line) != r.input) { return None; }
         let root = project(&r.cwd);
@@ -56,6 +76,7 @@ impl Choice {
         Some(Self {
             context, candidates, preprocess_us: start.elapsed().as_micros() as u64,
             prefix_len: r.input.len(), accepted, manual: r.cycles > 0,
+            scores: [why.ranks[0].score, why.ranks[1].score],
         })
     }
 
@@ -68,8 +89,9 @@ impl Choice {
         let Some(winner) = self.candidates.iter().position(|&k| k == key(suffix)) else { return Ok(()) };
         let edit = origin == "edited" && winner != self.accepted;
         if edit || (origin == "accepted" && self.manual && winner == self.accepted) {
-            let pair = (self.context, self.candidates[0], self.candidates[1], winner, suffix.chars().count(), edit, self.preprocess_us);
-            db.lesson(KIND, &format!("v2:{}", serde_json::to_string(&pair)?))?;
+            let pair = (self.context, self.candidates, winner, suffix.chars().count(), edit,
+                self.preprocess_us, db.preference_event(), self.scores);
+            db.lesson(KIND, &format!("v3:{}", serde_json::to_string(&pair)?))?;
         }
         Ok(())
     }
@@ -94,7 +116,7 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
     let db = Store::open(&home().join("history.sqlite3"))?;
     let (epoch, rows) = db.lessons(KIND)?.ok_or("no consent: learn preferences on")?;
     // Earlier records did not prove live eligibility or measure preprocessing.
-    let pairs = rows.iter().filter_map(|row| row.strip_prefix("v2:")).map(Pair::decode).collect::<Result<Vec<_>>>()?;
+    let pairs = rows.iter().filter_map(|row| row.strip_prefix("v3:")).map(Pair::decode).collect::<Result<Vec<_>>>()?;
     let n = pairs.len();
     if n != rows.len() { println!("excluded legacy comparisons={}", rows.len() - n); }
     let edits = pairs.iter().filter(|p| p.edited).count();
@@ -119,21 +141,25 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
     let mut reference = [Comparison::default(), Comparison::default()];
     let mut optimized = [Comparison::default(), Comparison::default()];
     let mut versus_light = [Comparison::default(), Comparison::default()];
+    let mut sample = None;
     for (i, pair) in pairs.iter().enumerate().skip(train) {
         let part = usize::from(i >= n * 4 / 5);
-        let keys = pair.remaining.saturating_sub(1);
+        let rank = |pick| Some(usize::from(pick != pair.winner));
         let start = Instant::now();
-        let base = pair.winner == 0;
-        reference[part].add(base, base, keys, start, start);
+        let base = rank(0);
+        reference[part].add([base, base], pair.remaining, start, start);
         let cost = Duration::from_micros(pair.preprocess_us);
         let start = Instant::now().checked_sub(cost).ok_or("invalid preprocessing duration")?;
-        let voted = votes.pick(pair) == pair.winner;
-        light[part].add(base, voted, keys, start, start);
+        let voted = rank(votes.pick(pair));
+        light[part].add([base, voted], pair.remaining, start, start);
         if with_dpo {
             let start = Instant::now().checked_sub(cost).ok_or("invalid preprocessing duration")?;
-            let chosen = policy.pick(&pair.context, &pair.options) == pair.winner;
-            optimized[part].add(base, chosen, keys, start, start);
-            versus_light[part].add(voted, chosen, keys, start, start);
+            let chosen = rank(policy.pick(&pair.context, &pair.options));
+            optimized[part].add([base, chosen], pair.remaining, start, start);
+            versus_light[part].add([voted, chosen], pair.remaining, start, start);
+            if part == 1 && sample.is_none() && chosen == Some(0) && pair.winner == 1 {
+                sample = pair.probe(&db)?;
+            }
         }
     }
     let mut report = format!("pairs={n} train={train} contexts={contexts} second={second}");
@@ -145,7 +171,7 @@ pub(in crate::daemon) fn evaluate(with_dpo: bool) -> Result<()> {
         if name == "light" && !with_dpo { println!("{report} not applied"); return Ok(()); }
         if matches!(name, "dpo" | "vs-light") { passed &= valid && better; }
     }
-    passed = passed && gate(&optimized, &mut report);
+    passed = passed && sample.is_some_and(|case| probe::gate(KIND, dpo::BASE_ID, &blob, &case, &mut report));
     let version = db.publish(KIND, &epoch, dpo::BASE_ID, &blob, &report, passed)?
         .ok_or("consent changed; discarded")?;
     println!("dpo version={version} {report} eligible={passed} not applied");

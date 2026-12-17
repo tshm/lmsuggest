@@ -61,6 +61,11 @@ def cli(env, action):
     return subprocess.run([BIN, action], env=env, timeout=5, check=True, capture_output=True)
 
 
+def inspect(s, expected):
+    s.type(b'\x18\x02')
+    s.wait_for(expected)
+
+
 def check_lookahead(env, root):
     # Only blank prompts get a completion. An interactive retry cannot pass
     # the cache-hit assertion. check-llm is a barrier on the same worker.
@@ -101,9 +106,6 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
                LMSUGGEST_NO_PTY='1', LMSUGGEST_STATS='1', HISTORY_IGNORE='private*')
     shell = Shell(env, root)
     other = Shell(dict(env, LMSUGGEST_LOOKAHEAD='0'), root)
-    def inspect(s, expected):
-        s.type(b'\x18\x02')
-        s.wait_for(expected)
     try:
         shell.run('true')
         inspect(shell, b'buffer=<> ghost=<>')
@@ -219,6 +221,16 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
                      LMSUGGEST_HOME=str(root/'rules-state'))
     shell = Shell(rules_env, root)
     try:
+        shell.run('function ssh { return 0; }')
+        shell.run('alias remote=ssh')
+        for name in ['left', 'right']:
+            shell.run('remote '+name+'.c')
+            shell.run('print '+name+'.o')
+            shell.run('true '+name+'.c')
+            shell.run('remote '+name+'.o')
+            cli(rules_env, 'check-llm')
+        assert b'<name>' not in shell.run('lmsuggest patterns')
+        cli(rules_env, 'clear')
         for name in ['alpha', 'beta']:
             shell.run('true '+name+'.c')
             shell.run('print '+name+'.o')
@@ -243,6 +255,11 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'rules', '--llm'],
                                          env=rules_env, timeout=10)
         assert b'gained=2 ' in report, report
+        report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'structure', '--llm', '--select'],
+                                         env=rules_env, timeout=10)
+        modes = {row[1]: row for row in (line.split(b'\t') for line in report.splitlines()) if row[0] == b'all'}
+        combined = modes[b'work+select+llm']
+        assert combined[2] == modes[b'personal'][2] and int(combined[9]) > int(modes[b'personal+llm'][9]) > 0, report
         corpus = subprocess.check_output([BIN, 'eval', '--corpus', '--llm'], env=rules_env, timeout=5)
         assert any(b'llm task=select n=2' in line and b'invalid=1' in line for line in corpus.splitlines()), corpus
         assert b'llm task=abstain n=2' in corpus, corpus
@@ -279,15 +296,15 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
 
 
 def can_activate(run, report, version):
-    assert b'pty_n=10' in report, report
+    assert b'pty_n=10' in report and b'hardware=' in report, report
+    values = {k: int(v) for k, v in re.findall(rb'(\w+_us)=(\d+)', report)}
+    assert values[b'cold_us'] > 0 and values[b'warm_p95_us'] > 0, report
     if b'eligible=true not applied' in report:
         return True
     # A slow runner must reject activation. Only the dedicated latency run
     # requires the host to meet the performance targets.
     assert '--latency' not in sys.argv, report
-    values = {k: int(v) for k, v in re.findall(rb'(\w+_max_us)=(\d+)', report)}
-    extra = values[b'adapter_max_us']
-    assert values[b'echo_max_us'] + extra >= 5000 or values[b'ghost_max_us'] + extra > 30000, report
+    assert values[b'added_echo_p95_us'] >= 5000 or values[b'ghost_p95_us'] > 30000, report
     run('adapter', 'use', version, ok=False)
     print('Activation correctly rejected on slow host:', report)
     return False
@@ -306,7 +323,7 @@ def check_preferences(env, root):
             shell.run(line)
         assert b'no consent' in run('eval', '--preferences', ok=False)
         run('learn', 'preferences', 'on')
-        for line in ['true .env', 'true safe', 'true safe', 'pwd']:
+        for line in ['true ~/.ssh/config', 'true safe', 'true safe', 'pwd']:
             shell.run(line)
         shell.type(b'true ')
         shell.wait_for(b'safe')
@@ -383,6 +400,7 @@ def check_preferences(env, root):
                 shell.run('\x1b[Cer')
         report = run('eval', '--dpo')
         assert b'vs-light validation=[improved' in report, report
+        assert b'base_keys=8 net_keys=12 gained=2 lost=0' in report, report
         version = re.search(rb'dpo version=(\d+)', report)[1].decode()
         if not can_activate(run, report, version):
             return
@@ -416,6 +434,16 @@ def check_preferences(env, root):
         cli(env, 'stop')
 
 
+def adapter_trace():
+    # Distinct predecessors keep these held-out rankings eligible for a reorder.
+    train = ['print legacy'] * 7 + ['true']
+    for n in range(5):
+        train.extend([f'true {n} start', 'print recent'])
+    for name in ('a', 'b'):
+        train.extend([f'true {name} start', 'print recent'] + ['pwd'] * 4)
+    return train
+
+
 def check_adapter(env, root):
     env = dict(env, LMSUGGEST_HOME=str(root/'personal'), LMSUGGEST_NO_PTY='1',
                LMSUGGEST_STATS='0', HISTORY_IGNORE='print private*')
@@ -429,12 +457,20 @@ def check_adapter(env, root):
         shell.run('function ssh { return 0; }')
         assert b'no consent' in run('eval', '--lora', ok=False)
         run('learn', 'lora', 'on')
-        for line in ['false', 'print private-data', ' print hidden', r'\ssh user@staging', "'ssh' user@staging", 'lmsuggest-pause',
+        assert str(root/'.ssh/config').encode() in shell.run('print ~/.ssh/config')
+        for line in ['false', 'print private-data', ' print hidden', "print '~/.ssh/config'", r'\ssh user@staging', "'ssh' user@staging", 'lmsuggest-pause',
                      'print paused', 'lmsuggest-resume']:
             shell.run(line)
         assert b'0/10' in run('eval', '--lora')
-        # Keep the leader below the history frequency cap in both held-out blocks.
-        for line in ['print legacy'] * 7 + ['print recent'] * 5 + ['print recent', 'pwd', 'true', 'pwd'] * 2:
+        run('clear')
+        run('learn', 'lora', 'on')
+        # Repeated transitions are already preferred by the fast ranker.
+        for line in ['print legacy'] * 7 + ['print recent'] * 13:
+            shell.run(line)
+        assert b'insufficient comparable examples' in run('eval', '--lora')
+        run('clear')
+        run('learn', 'lora', 'on')
+        for line in adapter_trace():
             shell.run(line)
         shell.type(b'print rec')
         shell.wait_for(b'ent')
@@ -444,7 +480,7 @@ def check_adapter(env, root):
         shell.run('\x1b[C-edited')
         assert b'incompatible' in run('eval', '--lora', 'other', ok=False)
         report = run('eval', '--lora')
-        assert b'events=20' in report and b'test=[improved' in report, report
+        assert b'events=30' in report and b'test=[improved' in report, report
         if not can_activate(run, report, '1'):
             return
         for _ in range(2):
@@ -502,11 +538,13 @@ def check_work(env, root):
                             check=True, capture_output=True, timeout=5)
     assert b'Student unavailable' in result.stderr and b'fast task=select' in result.stdout
     vectors = root/'operations.vec'
-    vectors.write_text('verify 1 0\ncheck 0.99 0.01\npublish 0 1\n')
+    vectors.write_text('verify 1 0\ncheck 0.99 0.01\npublish 0 1\nswitch 0 1\n')
     for mode in ['structure', 'embedding', 'both']:
         output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', mode],
                                          env=dict(env, LMSUGGEST_VECTORS=str(vectors)))
         assert (b'gained=1 ' if mode == 'structure' else b'gained=2 ') in output, output
+        if mode == 'embedding':
+            assert b'structure_only=0 embedding_used=3' in output, output
     pipe = root/'vectors-fifo'
     os.mkfifo(pipe)
     report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'embedding'],
@@ -516,6 +554,22 @@ def check_work(env, root):
                LMSUGGEST_HOME=str(root/'work-state'))
     shell = Shell(env, root)
     try:
+        shell.run('function ssh { return 0; }')
+        shell.run('alias remote=ssh')
+        for name in ['alpha', 'beta']:
+            shell.run('remote verify feature/'+name)
+            shell.run('print diagnose '+name)
+            shell.run('true verify feature/'+name)
+            shell.run('remote diagnose '+name)
+        shell.run('unalias remote')
+        shell.run('function remote { return 0; }')
+        for source, target in [('remote', 'print'), ('true', 'remote')]:
+            shell.run(source+' verify feature/gamma')
+            shell.type((target+' diagnose ga').encode())
+            shell.wait_for(b'diagnose ga')
+            inspect(shell, b'ghost=<>')
+            shell.type(b'\x15')
+        cli(env, 'clear')
         for name in ['alpha', 'beta']:
             shell.run('false verify feature/'+name)
             shell.run('print diagnose '+name)

@@ -1,6 +1,6 @@
 use crate::{
     home, model, now, predict, sensitive, socket,
-    store::{stats, Rank, Source, Store},
+    store::{stats, Rank, Selection, Source, Store},
     Candidate, Context, Event,
 };
 use std::collections::{HashMap, VecDeque};
@@ -166,10 +166,10 @@ impl Request {
         let mut result = format!("{kind}\t{}\t{}\t{}\t{}", self.id, self.began.elapsed().as_micros(),
                                  self.cycles, self.revision);
         for c in items.iter().take(CHOICE_LIMIT) {
-            let source = if c.rank.reason.ends_with(" · model selection") {
+            let source = if c.rank.selection == Some(Selection::Picked) {
                 format!("selected:{}", c.rank.source.id())
             } else { c.rank.source.id().into() };
-            result.push_str(&format!("\t{}\t{}\t{}", c.line, c.rank.reason, source));
+            result.push_str(&format!("\t{}\t{}{}\t{}", c.line, c.rank.reason, c.rank.selection_label(), source));
         }
         result.push('\n');
         (&self.stream).write_all(result.as_bytes())
@@ -186,7 +186,7 @@ struct Explanation {
 
 impl Explanation {
     fn write(&self, mut out: &UnixStream) -> io::Result<()> {
-        if self.ranks.first().is_some_and(|r| r.reason.ends_with(" · model abstained")) {
+        if self.ranks.first().is_some_and(|r| r.selection == Some(Selection::Abstained)) {
             writeln!(out, "Model abstained; use Ctrl+X Ctrl+N to reveal candidates.")?;
         } else if self.tied {
             writeln!(out, "Top score tied; automatic display suppressed. Use Ctrl+X Ctrl+N.")?;
@@ -216,7 +216,7 @@ struct Session {
     commands: String,
     request: Option<Request>,
     running: Option<Arc<AtomicBool>>,
-    lookahead: Option<String>,
+    lookahead: Option<(String, Source)>,
     prepare: bool,
     speculative: bool,
     select_next: bool,
@@ -236,7 +236,7 @@ impl Session {
             return Ok(());
         }
         let mut candidate = candidate;
-        if !r.input.is_empty() && self.lookahead.as_ref() == Some(&candidate.line) {
+        if !r.input.is_empty() && matches!(&self.lookahead, Some((line, Source::Lookahead)) if line == &candidate.line) {
             candidate.rank.source = Source::Lookahead;
             candidate.rank.reason = "local model lookahead".into();
         }
@@ -248,7 +248,8 @@ impl Session {
             self.explanation.get_or_insert_with(Explanation::default).ranks.push(candidate.rank);
         }
         if r.input.is_empty() {
-            self.lookahead = Some(candidate.line.clone());
+            let source = if self.prepare { Source::Lookahead } else { Source::Model };
+            self.lookahead = Some((candidate.line.clone(), source));
         }
         // Keep overflow replies through a racing selection, not across new replies.
         r.alternatives.retain(|line| r.lines.contains(line));
@@ -296,6 +297,7 @@ enum Work {
 
 struct State {
     active: Option<adapt::live::Active>,
+    trial: Option<adapt::live::Trial>,
     sessions: HashMap<String, Session>,
     recent: VecDeque<Observed>,
     transfers: predict::transfer::Transfers,
@@ -316,6 +318,13 @@ impl State {
     fn message(&mut self, conn: &UnixStream, fields: &[&str]) -> Result<()> {
         match fields {
             ["protocol"] => writeln!(&*conn, "{}", crate::PROTOCOL)?,
+            [action @ ("probe-on" | "probe-off")] if self.trial.is_some() => {
+                if self.active.is_some() != (*action == "probe-on") {
+                    std::mem::swap(&mut self.active, &mut self.trial.as_mut().unwrap().inactive);
+                    for s in self.sessions.values_mut() { s.cancel(); }
+                }
+                writeln!(&*conn, "ok")?;
+            }
             ["doctor", sid] => {
                 let status = (self.sessions.contains_key(*sid), self.worker.is_some(), self.server.running()?);
                 writeln!(&*conn, "{}", serde_json::json!(status))?;
@@ -512,10 +521,13 @@ impl State {
                 let previous = last.map(|e| e.event.command.as_str());
                 let status = status.parse()?;
                 let views = s.views.take();
-                s.prepare = edit.get(3) == Some(&"1") && !is_ssh(line);
+                // Only the shell sees alias expansion. Lack of permission is a
+                // learning boundary on both sides, not a missing success label.
+                let eligible = s.eligible_seq.take().as_deref() == Some(*seq) && !is_ssh(line);
+                s.prepare = eligible && edit.get(3) == Some(&"1");
                 let origin = *origin;
-                let typed = origin == "typed";
-                let original = edit.first().copied().filter(|old| origin == "edited" && old != line && !sensitive(old));
+                let typed = eligible && origin == "typed";
+                let original = edit.first().copied().filter(|old| eligible && origin == "edited" && old != line && !sensitive(old) && !is_ssh(old));
                 let event = Event {
                     command: line.to_string(),
                     cwd: cwd.to_string(),
@@ -526,6 +538,17 @@ impl State {
                     same_session: true,
                 };
                 let stamp = now();
+                if typed && status == 0 && self.store.allowed("lora")? {
+                    let events = recent_events(&self.recent, sid, root, stamp);
+                    let ctx = Context {
+                        input: replay::prefix(line), cwd: Some(cwd), recent: &events, aliases: &s.aliases, commands: &s.commands,
+                    };
+                    let fast = Fast {
+                        db: &self.store, transfers: &self.transfers, root, stamp,
+                        source: prior.map(|e| &e.event), typed: prior.is_some_and(|e| e.typed), gap: s.gap,
+                    };
+                    adapt::observe(&fast, &ctx, &self.patterns, &s.work, line)?;
+                }
                 if status == 0 && (typed || original.is_some()) {
                     let source = last.filter(|e| e.typed && !s.gap);
                     self.patterns.observe(root, source.map(|e| e.event.command.as_str()), original, line, stamp, |patterns, input| {
@@ -546,10 +569,10 @@ impl State {
                         fast.improves(&context, patterns, line)
                     })?;
                 }
-                if status == 0 && origin == "accepted" && edit.first() == Some(line) {
+                if eligible && status == 0 && origin == "accepted" && edit.first() == Some(line) {
                     self.store.feedback(line, true)?;
                 }
-                let previous = previous.filter(|_| !s.gap && last.is_some_and(|e| e.typed));
+                let previous = previous.filter(|_| eligible && !s.gap && last.is_some_and(|e| e.typed));
                 if s.work.mode == "rules" && typed && status == 0 {
                     if let Some(prev) = last.map(|e| &e.event).filter(|e| previous.is_some() && e.cwd == *cwd) {
                         let proposal = s.work.rules.observe(root, prev, line, |input| {
@@ -566,15 +589,16 @@ impl State {
                 }
                 self.store.record(&event, root, previous, stamp, Some(origin))?;
                 let choice = s.choice.take();
-                if s.eligible_seq.take().as_deref() == Some(*seq) && status == 0 && !is_ssh(line) {
-                    if typed && self.store.allowed("lora")? {
-                        self.store.lesson("lora", &serde_json::to_string(&(line, root, stamp))?)?;
+                if eligible && status == 0 {
+                    if typed {
+                        self.store.mark_preference_history()?;
                     } else if let (Some(choice), Some(original)) = (choice, edit.first()) {
                         choice.finish(&self.store, root, line, origin, original)?;
                     }
                 }
+                if !eligible { s.work.interrupt(); }
                 s.work.advance(root, &event, typed);
-                s.gap = false;
+                s.gap = !eligible;
                 if typed && status == 0 {
                     if let Some(e) = prior.filter(|e| e.typed) {
                         s.work.observe(root, &e.event, line);
@@ -664,7 +688,7 @@ impl State {
                 } else {
                     s.before_l = None;
                 }
-                let cached = s.lookahead.take().filter(|line| {
+                let cached = s.lookahead.take().filter(|(line, _)| {
                     s.request.as_ref().is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input))
                         && line.len() > input.len() && line.starts_with(input)
                 });
@@ -725,6 +749,10 @@ impl State {
             commands: &session.commands,
         };
         let (mut choices, filtered, from_column) = fast.enhanced(&ctx, &self.patterns, &session.work)?;
+        let root = if let Some(trial) = self.trial.as_ref().filter(|t| t.prefix == ctx.input) {
+            choices.clone_from(&trial.choices);
+            trial.root.as_str()
+        } else { root };
         let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
         if eligible && !session.gap && !explicit {
@@ -738,11 +766,11 @@ impl State {
                 match replay::decision(&answer, choices.len()) {
                     replay::Decision::Pick(i) => {
                         choices[..=i].rotate_right(1);
-                        choices[0].rank.reason.push_str(" · model selection");
+                        choices[0].rank.selection = Some(Selection::Picked);
                     }
                     replay::Decision::Abstain => {
                         manual = true;
-                        choices[0].rank.reason.push_str(" · model abstained");
+                        choices[0].rank.selection = Some(Selection::Abstained);
                     }
                     _ => {}
                 }
@@ -759,7 +787,7 @@ impl State {
         let room = choices.len() < CHOICE_LIMIT && (!explicit || r.lines.len() < CHOICE_LIMIT);
         let allowed = eligible && room && (more || choices.is_empty());
         let reuse = allowed && !more && !r.input.is_empty() && session.lookahead.as_ref()
-            .is_some_and(|line| model_allowed(&r.input, &llm(line.clone())));
+            .is_some_and(|(line, _)| model_allowed(&r.input, &llm(line.clone())));
         let speculative = !allowed && !more && session.prepare && last.is_some_and(|e| e.event.cwd == r.cwd)
             && prepare_on_blank(&ctx, &choices, filtered, from_column);
         let mut interactive = false;
@@ -808,7 +836,7 @@ impl State {
                 return Ok(());
             }
         } else if reuse {
-            session.append_model(session.lookahead.clone().unwrap())?;
+            session.append_model(session.lookahead.as_ref().unwrap().0.clone())?;
         }
         if interactive {
             for other in self.sessions.values_mut().filter(|s| s.speculative) {
@@ -952,8 +980,7 @@ fn tied(choices: &[Candidate]) -> bool {
     matches!(choices, [first, second, ..] if first.rank.score == second.rank.score)
 }
 fn is_ssh(cmd: &str) -> bool {
-    cmd.split_whitespace()
-        .any(|s| matches!(s.rsplit('/').next(), Some("ssh" | "ssh-copy-id" | "mosh" | "scp" | "sftp")))
+    shlex::Shlex::new(cmd).any(|s| crate::SSH_TOOLS.contains(&s.rsplit('/').next().unwrap()))
 }
 fn clean_output(s: &str) -> (String, bool) {
     let mut incomplete = s.len() > 8192;
@@ -1107,7 +1134,7 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
             if let Some(key) = s.selecting.take() {
                 s.prepared = result.ok().map(|answer| (key, answer));
             } else {
-                s.lookahead = result.ok().filter(|line| !line.is_empty());
+                s.lookahead = result.ok().filter(|line| !line.is_empty()).map(|line| (line, Source::Lookahead));
             }
         } else if let Ok(line) = result {
             let _ = s.append_model(line);
@@ -1156,17 +1183,24 @@ fn client(conn: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
     Ok(())
 }
 
-pub fn serve() -> Result<()> {
-    work::preload();
+pub fn serve(probing: bool) -> Result<()> {
+    let trial = if probing {
+        Some(adapt::live::Trial::read()?)
+    } else {
+        work::preload();
+        None
+    };
     let lock = File::create(home().join("daemon.lock"))?;
     lock.try_lock()?;
-    let store = Store::open(&home().join("history.sqlite3"))?;
+    let store = if probing { Store::open(Path::new(":memory:"))? }
+        else { Store::open(&home().join("history.sqlite3"))? };
     let _ = fs::remove_file(socket());
     let listener = UnixListener::bind(socket())?;
     let (tx, rx) = mpsc::channel();
-    let enabled = model::model_path().is_file() && model::server_installed();
+    let enabled = !probing && model::model_path().is_file() && model::server_installed();
     let state = Arc::new(Mutex::new(State {
         active: None,
+        trial,
         sessions: HashMap::new(),
         recent: VecDeque::new(),
         transfers: Default::default(),

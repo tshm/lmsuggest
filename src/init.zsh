@@ -108,8 +108,12 @@ _as_taken() {
 _as_learning_allowed() {
   local word
   for word in ${(z)1}; do
-    case ${${(Q)word}:t} in
-      ssh|ssh-copy-id|mosh|scp|sftp|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault|*'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 1;;
+    word=${(Q)word}
+    case $word in
+      *'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 1;;
+    esac
+    case ${word:t} in
+      @SSH_TOOLS@|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault) return 1;;
     esac
   done
   return 0
@@ -135,16 +139,8 @@ _as_before() {
   _as_check_edit "$1"
   _AS_CMD=$1 _AS_CWD=$PWD _AS_PREPARE=0
   (( ++_AS_SEQ ))
-  local word
-  if [[ ${LMSUGGEST_LOOKAHEAD-0} == 1 ]]; then
-    _AS_PREPARE=1
-    for word in ${(z)3}; do
-      case ${${(Q)word}:t} in
-        ssh|ssh-copy-id|mosh|scp|sftp) _AS_PREPARE=0; break ;;
-      esac
-    done
-  fi
   _as_learning_allowed "$3" || return 0
+  [[ ${LMSUGGEST_LOOKAHEAD-0} != 1 ]] || _AS_PREPARE=1
   [[ $1 == lmsuggest\ * ]] || _as_send eligible $_AS_SESSION $_AS_SEQ
   [[ -n $_AS_TOKEN || -n $_AS_PANE ]] || return 0
   if [[ -n $_AS_PANE ]]; then

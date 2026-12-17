@@ -1,11 +1,12 @@
 use super::*;
 pub(super) mod live;
 pub(super) mod preference;
+mod probe;
 use sha2::{Digest, Sha256};
 
 // The fixed base is the native history ranker's logits, not an arbitrary GGUF.
 // The two factors add B[continuation] · A[prefix] to a frozen logit.
-const BASE: &str = "history-v1-sha256-128-r2";
+const BASE: &str = "history-v2-sha256-128-r2";
 const WIDTH: usize = 128;
 type Factors = Vec<[f64; 2]>;
 struct Adapter { a: Factors, b: Factors }
@@ -23,6 +24,11 @@ impl Adapter {
     fn new() -> Self {
         let a = (0..WIDTH).map(|i| [0.5, if i % 2 == 0 { 0.5 } else { -0.5 }]).collect();
         Self { a, b: vec![[0.; 2]; WIDTH] }
+    }
+    fn decode(weights: &str) -> Result<Self> {
+        let (a, b): (Factors, Factors) = serde_json::from_str(weights)?;
+        if a.len() != WIDTH || b.len() != WIDTH { return Err("invalid adapter dimensions".into()); }
+        Ok(Self { a, b })
     }
     fn delta(&self, x: usize, y: usize) -> f64 {
         self.a[x][0] * self.b[y][0] + self.a[x][1] * self.b[y][1]
@@ -63,12 +69,15 @@ struct Comparison {
 }
 
 impl Comparison {
-    fn add(&mut self, before: bool, after: bool, keys: usize, start: Instant, inference: Instant) {
+    fn add(&mut self, ranks: [Option<usize>; 2], remaining: usize, start: Instant, inference: Instant) {
         self.elapsed.push((inference.elapsed().as_micros(), start.elapsed().as_micros()));
         self.n += 1;
-        for (i, hit) in [before, after].into_iter().enumerate() {
-            self.hits[i] += usize::from(hit);
-            if hit { self.keys[i] += keys; }
+        let [before, after] = ranks.map(|rank| rank == Some(0));
+        for (i, rank) in ranks.into_iter().enumerate() {
+            if let Some(rank) = rank {
+                self.hits[i] += usize::from(rank == 0);
+                self.keys[i] += remaining.saturating_sub(1 + 2 * rank);
+            }
         }
         self.gained += usize::from(!before && after);
         self.lost += usize::from(before && !after);
@@ -87,23 +96,41 @@ impl Comparison {
     }
 }
 
-// Add the measured ranking overhead conservatively to the full isolated PTY time.
-fn gate(scores: &[Comparison], report: &mut String) -> bool {
-    let probe = || -> Option<(u128, u128)> {
-        let out = std::process::Command::new("python3").args(["-I", "-c", include_str!("probe.py")])
-            .arg(std::env::current_exe().ok()?).output().ok()?;
-        if !out.status.success() { return None; }
-        let text = std::str::from_utf8(&out.stdout).ok()?;
-        let (echo, display) = text.trim().split_once(' ')?;
-        Some((echo.parse().ok()?, display.parse().ok()?))
-    };
-    let Some((echo, display)) = probe() else { report.push_str(" pty=unmeasured"); return false };
-    let extra = scores.iter().flat_map(|s| &s.elapsed).map(|t| t.0).max().unwrap_or(u128::MAX);
-    report.push_str(&format!(" pty_n=10 echo_max_us={echo} ghost_max_us={display} adapter_max_us={extra}"));
-    echo.saturating_add(extra) < 5000 && display.saturating_add(extra) <= 30000
+#[test]
+fn swapping_long_and_short_second_choices_does_not_improve_net_savings() {
+    let mut score = Comparison::default();
+    let start = Instant::now();
+    score.add([Some(1), Some(0)], 30, start, start);
+    score.add([Some(0), Some(1)], 4, start, start);
+    assert_eq!(score.keys, [30, 30]);
+    assert!(!score.report().0);
 }
 
+struct ProbeCase {
+    root: String,
+    prefix: String,
+    lines: Vec<String>,
+    pick: usize,
+    scores: Vec<f64>,
+}
+
+type Lesson = (String, String, Vec<([u8; 32], f64)>);
 type Scores = HashMap<String, [f64; 2]>;
+
+// Snapshot the real fast ranking before the execution changes history or patterns.
+// Only earlier consenting executions can resolve these digests during replay.
+pub(super) fn observe(fast: &Fast<'_>, ctx: &Context<'_>, patterns: &Patterns, work: &Workflows, line: &str) -> Result<()> {
+    let mut ranking = Vec::new();
+    if !fast.gap && !ctx.input.is_empty() {
+        let (mut items, filtered, column) = fast.enhanced(ctx, patterns, work)?;
+        items.truncate(CHOICE_LIMIT);
+        if model_allowed_in_context(ctx, tied(&items), filtered, column) && comparable(ctx.input, &items) {
+            ranking = items.iter().map(|c| (<[u8; 32]>::from(Sha256::digest(&c.line)), c.rank.score)).collect();
+        }
+    }
+    fast.db.lesson("lora", &format!("v2:{}", serde_json::to_string(&(line, fast.root, ranking))?))?;
+    Ok(())
+}
 
 fn causal_id(path: &Path) -> Result<String> {
     let mut digest = Sha256::new();
@@ -117,15 +144,14 @@ fn causal_id(path: &Path) -> Result<String> {
         digest.update(reader.metadata()?.len().to_le_bytes());
         io::copy(&mut reader, &mut digest)?;
     }
-    Ok(format!("causal-v1:{:x}", digest.finalize()))
+    Ok(format!("causal-v2:{:x}", digest.finalize()))
 }
 
-fn causal_train(path: &Path, rows: &[String]) -> Result<(String, Scores)> {
+fn causal_train(path: &Path, rows: &[Lesson]) -> Result<(String, Scores)> {
     use std::process::{Command, Stdio};
     let mut examples = Vec::new();
-    for row in rows {
-        let (line, _, _): (String, String, u64) = serde_json::from_str(row)?;
-        let prefix = replay::prefix(&line);
+    for (line, _, _) in rows {
+        let prefix = replay::prefix(line);
         if !prefix.is_empty() { examples.push((prefix.to_string(), line[prefix.len()..].to_string())); }
     }
     let mut child = Command::new("python3").args(["-I", "-c", include_str!("lora.py")]).arg(path)
@@ -163,11 +189,15 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
     crate::private_dir()?;
     let store = Store::open(&home().join("history.sqlite3"))?;
     let (epoch, rows) = store.lessons("lora")?.ok_or("no consent: learn lora on")?;
+    let rows = rows.iter().filter_map(|s| s.strip_prefix("v2:"))
+        .map(serde_json::from_str).collect::<serde_json::Result<Vec<Lesson>>>()?;
     let n = rows.len();
     if n < 10 { println!("insufficient typed successes: {n}/10"); return Ok(()); }
     let train = n * 3 / 5;
     let validation = n * 4 / 5;
-    let history = Store::open(Path::new(":memory:"))?;
+    let mut history = HashMap::<[u8; 32], &str>::new();
+    let mut sample = None;
+    let mut weights = String::new();
     let mut adapter = Adapter::new();
     let compiled = if let Some(path) = &causal {
         let trained = causal_train(path, &rows[..train])?;
@@ -177,20 +207,21 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
     let mut scores = [Comparison::default(), Comparison::default()];
     let mut deployed = [Comparison::default(), Comparison::default()];
     let mut updates = 0;
-    for (i, data) in rows.iter().enumerate() {
-        let (line, root, stamp): (String, String, u64) = serde_json::from_str(data)?;
-        let prefix = replay::prefix(&line);
+    for (i, (line, root, ranking)) in rows.iter().enumerate() {
+        if i == train && compiled.is_none() {
+            weights = serde_json::to_string(&(&adapter.a, &adapter.b))?;
+            adapter = Adapter::decode(&weights)?;
+        }
+        let prefix = replay::prefix(line);
         let start = Instant::now();
-        let mut items = vec![];
-        history.rank(&mut items, prefix, &root, None, stamp)?;
-        let removed = select(&mut items, prefix);
-        items.truncate(CHOICE_LIMIT);
-        if removed == 0 && comparable(prefix, &items) {
+        let items = ranking.iter().filter_map(|(key, score)| history.get(key).map(|prior|
+            Candidate::new((*prior).into(), "history".into(), *score).sourced(Source::Project))).collect::<Vec<_>>();
+        if items.len() == ranking.len() && comparable(prefix, &items) {
             if i < train {
-                if let Some(target) = items.iter().find(|c| c.line == line && compiled.is_none()) {
+                if let Some(target) = items.iter().find(|c| c.line == *line && compiled.is_none()) {
                     let x = slot(prefix);
                     let y = slot(&line[prefix.len()..]);
-                    for other in items.iter().filter(|c| c.line != line) {
+                    for other in items.iter().filter(|c| c.line != *line) {
                         updates += usize::from(adapter.step(x, y, slot(&other.line[prefix.len()..]), (target.rank.score - other.rank.score) / 8.));
                     }
                 }
@@ -201,13 +232,21 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
                     None => [0, adapter.pick(prefix, &items)],
                 };
                 let part = usize::from(i >= validation);
-                let keys = line[prefix.len()..].chars().count().saturating_sub(1);
-                scores[part].add(items[before].line == line, items[pick].line == line, keys, start, inference);
-                if compiled.is_some() { deployed[part].add(items[0].line == line, items[pick].line == line, keys, start, inference); }
+                let remaining = line[prefix.len()..].chars().count();
+                let original = items.iter().position(|c| c.line == *line);
+                let rank = |index| original.map(|old| if old == index { 0 } else { old + usize::from(old < index) });
+                scores[part].add([rank(before), rank(pick)], remaining, start, inference);
+                if compiled.is_some() { deployed[part].add([original, rank(pick)], remaining, start, inference); }
+                if part == 1 && sample.is_none() && pick > 0 && original == Some(pick) {
+                    sample = Some(ProbeCase {
+                        root: root.clone(), prefix: prefix.into(), pick,
+                        lines: items.iter().map(|c| c.line.clone()).collect(),
+                        scores: items.iter().map(|c| c.rank.score).collect(),
+                    });
+                }
             }
         }
-        let event = Event { command: line, cwd: String::new(), status: 0, output: String::new(), incomplete: false, age: 0, same_session: true };
-        history.record(&event, &root, None, stamp, Some("typed"))?;
+        history.insert(Sha256::digest(line).into(), line);
     }
     if (compiled.is_none() && updates == 0) || scores.iter().any(|s| s.n == 0) { println!("insufficient comparable examples: events={n}"); return Ok(()); }
     let (valid, validation_report) = scores[0].report();
@@ -221,11 +260,8 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
             report.push_str(&format!(" vs-fast=[{detail}]"));
         }
     }
-    eligible = eligible && gate(&scores, &mut report);
-    let weights = match compiled {
-        Some((weights, _)) => weights,
-        None => serde_json::to_string(&(adapter.a, adapter.b))?,
-    };
+    if let Some((blob, _)) = compiled { weights = blob; }
+    eligible = eligible && sample.is_some_and(|case| probe::gate("lora", &base, &weights, &case, &mut report));
     let version = store.publish("lora", &epoch, &base, &weights, &report, eligible)?.ok_or("consent changed; discarded")?;
     println!("lora version={version} base={base} {report} eligible={eligible} not applied");
     Ok(())

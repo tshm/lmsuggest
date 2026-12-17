@@ -193,6 +193,7 @@ pub(super) fn test_state(name: &str) -> State {
     fs::remove_file(path).unwrap();
     State {
         active: None,
+        trial: None,
         sessions: HashMap::new(),
         recent: VecDeque::new(),
         transfers: Default::default(),
@@ -204,6 +205,13 @@ pub(super) fn test_state(name: &str) -> State {
     }
 }
 
+fn permitted_message(state: &mut State, conn: &UnixStream, fields: &[&str]) {
+    if let ["finish", sid, seq, ..] = fields {
+        state.message(conn, &["eligible", sid, seq]).unwrap();
+    }
+    state.message(conn, fields).unwrap();
+}
+
 #[test]
 fn git_add_uses_unstaged_status_paths() {
     let mut state = test_state("git-add");
@@ -211,7 +219,7 @@ fn git_add_uses_unstaged_status_paths() {
     state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
     let mut predict = |seq: &str, cmd: &str, output: &str, input: &str| {
         state.message(&conn, &["capture", "s", seq, &serde_json::to_string(output).unwrap()]).unwrap();
-        state.message(&conn, &["finish", "s", seq, "/", "0", cmd, "typed"]).unwrap();
+        permitted_message(&mut state, &conn, &["finish", "s", seq, "/", "0", cmd, "typed"]);
         state.message(&conn, &["predict", "s", seq, "/", input]).unwrap();
         state.sessions["s"].request.as_ref().unwrap().lines.clone()
     };
@@ -235,7 +243,7 @@ fn learned_output_survives_restart_but_not_forget_or_clear() {
     let (conn, _peer) = UnixStream::pair().unwrap();
     let mut state = test_state("output");
     state.store = Store::open(&path).unwrap();
-    let send = |state: &mut State, fields: &[&str]| state.message(&conn, fields).unwrap();
+    let send = |state: &mut State, fields: &[&str]| permitted_message(state, &conn, fields);
     send(&mut state, &[crate::PROTOCOL, "s", "", "", ""]);
     for (seq, value, origin) in [
         ("1", "first", "typed"), ("3", "again", "accepted"), ("5", "edited", "edited"),
@@ -282,12 +290,12 @@ fn git_add_learns_which_rows_and_when_to_stage_all() {
     state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
     let mut step = |seq: &str, output: &str, selection: &str| {
         state.message(&conn, &["capture", "s", seq, &serde_json::to_string(output).unwrap()]).unwrap();
-        state.message(&conn, &["finish", "s", seq, "/", "0", "git st", "typed"]).unwrap();
+        permitted_message(&mut state, &conn, &["finish", "s", seq, "/", "0", "git st", "typed"]);
         state.message(&conn, &["predict", "s", seq, "/", "git add "]).unwrap();
         let request = state.sessions["s"].request.as_ref().unwrap();
         let top = (!request.tied).then(|| request.lines[0].clone());
         if !selection.is_empty() {
-            state.message(&conn, &["finish", "s", "next", "/", "0", selection, "typed"]).unwrap();
+            permitted_message(&mut state, &conn, &["finish", "s", "next", "/", "0", selection, "typed"]);
         }
         top
     };
@@ -312,7 +320,7 @@ fn tie_cancels_pending_completion() {
         &["finish", "s", "1", "/", "0", "docker ps", "typed"],
         &["predict", "s", "1", "/", "docker x"],
     ] {
-        state.message(&conn, fields).unwrap();
+        permitted_message(&mut state, &conn, fields);
     }
     let Work::Predict(pending) = jobs.try_recv().unwrap() else {
         panic!("expected pending completion");
@@ -331,7 +339,7 @@ fn inference_requires_a_miss_or_explicit_request_and_respects_cancellation() {
     let (worker, jobs) = mpsc::channel();
     state.worker = Some(worker);
     let (conn, _peer) = UnixStream::pair().unwrap();
-    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    let mut send = |fields: &[&str]| permitted_message(&mut state, &conn, fields);
     send(&[crate::PROTOCOL, "s", "", "", ""]);
     send(&["finish", "s", "1", "/", "0", "echo hello", "typed"]);
     send(&["predict", "s", "1", "/", "echo h"]);
@@ -356,7 +364,7 @@ fn learned_column_uses_only_current_rows_and_manual_project_evidence() {
     let (conn, peer) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut results = BufReader::new(peer).lines();
-    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    let mut send = |fields: &[&str]| permitted_message(&mut state, &conn, fields);
     send(&[crate::PROTOCOL, "a", "", "", ""]);
     send(&[crate::PROTOCOL, "b", "", "", ""]);
     for (sid, seq, value, origin) in [
@@ -412,7 +420,7 @@ fn learned_column_uses_only_current_rows_and_manual_project_evidence() {
 fn assisted_commands_and_existing_hits_dont_teach_patterns() {
     let mut state = test_state("validation");
     let (conn, _peer) = UnixStream::pair().unwrap();
-    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    let mut send = |fields: &[&str]| permitted_message(&mut state, &conn, fields);
     send(&[crate::PROTOCOL, "s", "", "", ""]);
     for _ in 0..2 {
         send(&["finish", "s", "1", "/", "0", "true start", "typed"]);
@@ -444,8 +452,8 @@ fn refreshed_ties_and_appended_replies_match_explanations() {
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let mut results = BufReader::new(peer).lines().map(|line| line.unwrap());
     state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
-    state.message(&conn, &["finish", "s", "1", "/", "0", "docker logs old", "typed"]).unwrap();
-    state.message(&conn, &["finish", "s", "2", "/", "0", "docker ps", "typed"]).unwrap();
+    permitted_message(&mut state, &conn, &["finish", "s", "1", "/", "0", "docker logs old", "typed"]);
+    permitted_message(&mut state, &conn, &["finish", "s", "2", "/", "0", "docker ps", "typed"]);
     state.message(&conn, &["predict", "s", "1", "/", "docker logs "]).unwrap();
     assert!(results.next().unwrap().contains("docker logs old"));
     let session = state.sessions.get_mut("s").unwrap();
@@ -458,7 +466,7 @@ fn refreshed_ties_and_appended_replies_match_explanations() {
     state.message(&conn, &["select", "s", "1", "3", "docker logs other"]).unwrap();
     // Two history results and a new container would otherwise evict the model reply.
     state.message(&conn, &[crate::PROTOCOL, "other", "", "", ""]).unwrap();
-    state.message(&conn, &["finish", "other", "1", "/", "0", "docker logs backup", "typed"]).unwrap();
+    permitted_message(&mut state, &conn, &["finish", "other", "1", "/", "0", "docker logs backup", "typed"]);
     state.message(&conn, &["capture", "s", "2", r#""NAMES\nnew""#]).unwrap();
     let full = results.next().unwrap();
     assert_eq!(full.split('\t').nth(3), Some("1"));
@@ -476,7 +484,7 @@ fn history_and_model(state: &mut State, conn: &UnixStream) {
     state.message(conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
     for (seq, command) in [("1", "docker logs old"), ("2", "docker logs old"),
                            ("3", "docker logs backup"), ("4", "docker ps")] {
-        state.message(conn, &["finish", "s", seq, "/", "0", command, "typed"]).unwrap();
+        permitted_message(state, conn, &["finish", "s", seq, "/", "0", command, "typed"]);
     }
     state.message(conn, &["predict", "s", "1", "/", "docker logs "]).unwrap();
     state.sessions.get_mut("s").unwrap().append_model("docker logs other".into()).unwrap();
@@ -490,7 +498,7 @@ fn explicit_inference_survives_crossed_refresh_and_selection() {
     let (conn, _peer) = UnixStream::pair().unwrap();
     let (worker, jobs) = mpsc::channel();
     state.worker = Some(worker);
-    let mut send = |fields: &[&str]| state.message(&conn, fields).unwrap();
+    let mut send = |fields: &[&str]| permitted_message(&mut state, &conn, fields);
     send(&[crate::PROTOCOL, "s", "", "", ""]);
     send(&["finish", "s", "1", "/", "0", "docker logs old", "typed"]);
     send(&["finish", "s", "2", "/", "0", "docker ps", "typed"]);
@@ -546,7 +554,7 @@ fn speculative_work_yields_to_interactive_requests_in_another_shell() {
     for sid in ["a", "b"] {
         state.message(&conn, &[crate::PROTOCOL, sid, "", "", ""]).unwrap();
     }
-    state.message(&conn, &["finish", "a", "1", "/", "0", "echo hello", "typed", "", "", "", "1"]).unwrap();
+    permitted_message(&mut state, &conn, &["finish", "a", "1", "/", "0", "echo hello", "typed", "", "", "", "1"]);
     state.message(&conn, &["predict", "a", "1", "/", ""]).unwrap();
     let Work::Predict(idle) = jobs.try_recv().unwrap() else { panic!() };
     state.message(&conn, &["predict", "b", "2", "/", "unknowncmd "]).unwrap();
@@ -566,6 +574,7 @@ fn completed_lookahead_survives_only_compatible_edits() {
     state.message(&conn, &["predict", "s", "2", "/", "git s"]).unwrap();
     assert!(jobs.try_recv().is_err());
     assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines, ["git status"]);
+    assert_eq!(state.sessions["s"].explanation.as_ref().unwrap().ranks[0].source, Source::Model);
     state.message(&conn, &["predict", "s", "3", "/", "git l"]).unwrap();
     assert!(matches!(jobs.try_recv(), Ok(Work::Predict(_))));
 }
@@ -578,8 +587,8 @@ fn truncated_tables_cannot_establish_a_unique_match() {
     for (seq, value) in [("1", "841"), ("3", "852")] {
         let data = format!("ID NAME\n{value} a\n{}{value} b", "0 other\n".repeat(94));
         state.message(&conn, &["capture", "s", seq, &serde_json::to_string(&data).unwrap()]).unwrap();
-        state.message(&conn, &["finish", "s", seq, "/", "0", "tool list", "typed"]).unwrap();
-        state.message(&conn, &["finish", "s", "next", "/", "0", &format!("tool logs {value}"), "typed"]).unwrap();
+        permitted_message(&mut state, &conn, &["finish", "s", seq, "/", "0", "tool list", "typed"]);
+        permitted_message(&mut state, &conn, &["finish", "s", "next", "/", "0", &format!("tool logs {value}"), "typed"]);
     }
     let src = &state.recent[1].event;
     assert!(src.incomplete && predict::columns::candidates(&state.store, "/", src, "tool logs ", Some("/")).unwrap().is_none());

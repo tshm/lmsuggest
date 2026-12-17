@@ -36,13 +36,16 @@ pub(super) fn preload() {
     LazyLock::force(&VECTORS);
 }
 
-fn similar(a: &str, b: &str) -> bool {
-    let Some(vectors) = VECTORS.as_ref() else { return false };
-    let (Some((a, sa)), Some((b, sb))) = (a.rsplit_once(' '), b.rsplit_once(' ')) else { return false };
-    let (Some((ta, a)), Some((tb, b))) = (a.rsplit_once(' '), b.rsplit_once(' ')) else { return false };
-    if ta != tb || sa != sb { return false; }
-    let (Some(va), Some(vb)) = (vectors.get(a), vectors.get(b)) else { return false };
-    va.iter().zip(vb).map(|(x,y)| x*y).sum::<f32>() >= 0.9
+// None means no usable vector, not a negative match.
+fn similar(a: &str, b: &str) -> Option<bool> {
+    let vectors = VECTORS.as_ref()?;
+    let (a, sa) = a.rsplit_once(' ')?;
+    let (b, sb) = b.rsplit_once(' ')?;
+    let (ta, a) = a.rsplit_once(' ')?;
+    let (tb, b) = b.rsplit_once(' ')?;
+    if ta != tb || sa != sb { return Some(false); }
+    let (va, vb) = (vectors.get(a)?, vectors.get(b)?);
+    Some(va.iter().zip(vb).map(|(x,y)| x*y).sum::<f32>() >= 0.9)
 }
 
 struct Example {
@@ -126,10 +129,11 @@ impl Workflows {
         for ex in &self.examples {
             if ex.project != project || ex.status != source.status || head != ex.target { continue; }
             let exact = ex.shape == shape;
-            let embedded = self.mode != "structure" && similar(&shape, &ex.shape);
-            if !embedded && !exact { continue; }
-            semantic |= embedded && (!exact || self.mode == "embedding");
-            structural |= exact;
+            let similarity = if self.mode == "structure" { None } else { similar(&shape, &ex.shape) };
+            let use_shape = exact && (self.mode != "embedding" || similarity.is_none());
+            if !use_shape && similarity != Some(true) { continue; }
+            semantic |= similarity == Some(true);
+            structural |= use_shape;
             if first.is_none() { first = Some(&ex.sample); continue; }
             if first == Some(&ex.sample) { continue; }
             let line = format!("{head} {value}");

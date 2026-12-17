@@ -6,7 +6,7 @@ from pathlib import Path
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
 import torch
-from shell import BIN, Shell, cli
+from shell import BIN, Shell, adapter_trace, cli
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
@@ -26,13 +26,13 @@ with tempfile.TemporaryDirectory() as directory:
     shell = Shell(env, root)
     try:
         subprocess.run([BIN, 'learn', 'lora', 'on'], env=env, check=True)
-        for cmd in ['print legacy'] * 7 + ['print recent'] * 5 + ['print recent', 'pwd', 'true', 'pwd'] * 2:
+        for cmd in adapter_trace():
             shell.run(cmd)
         job = subprocess.Popen([BIN, 'eval', '--lora'], env=env, stdout=subprocess.PIPE)
         shell.type(b'print rec')
         shell.wait_for(b'ent')
         report = job.communicate(timeout=45)[0]
-        assert job.returncode == 0 and b'base=causal-v1:' in report and b'not applied' in report, report
+        assert job.returncode == 0 and b'base=causal-v2:' in report and b'not applied' in report, report
         print(report.decode())
         if b'eligible=false' in report:
             rejected = subprocess.run([BIN, 'adapter', 'use', '1'], env=env, capture_output=True)

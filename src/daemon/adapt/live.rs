@@ -23,17 +23,19 @@ fn base_id() -> Result<String> {
 impl Active {
     fn load(db: &Store, version: i64) -> Result<Self> {
         let (kind, base, weights) = db.adapter(version)?.ok_or("missing or ineligible version")?;
+        Self::decode(version, kind, &base, &weights)
+    }
+
+    fn decode(version: i64, kind: String, base: &str, weights: &str) -> Result<Self> {
         let policy = if kind == preference::KIND {
             if base != dpo::BASE_ID { return Err("incompatible preference policy".into()); }
-            Policy::Dpo(dpo::Dpo::load(&weights)?)
+            Policy::Dpo(dpo::Dpo::load(weights)?)
         } else if base_id()? != base {
             return Err("incompatible model base".into());
         } else if base == BASE {
-            let (a, b): (Factors, Factors) = serde_json::from_str(&weights)?;
-            if a.len() != WIDTH || b.len() != WIDTH { return Err("invalid adapter dimensions".into()); }
-            Policy::Rank(Adapter { a, b })
+            Policy::Rank(Adapter::decode(weights)?)
         } else {
-            let (_, _, scores): (serde_json::Value, serde_json::Value, Scores) = serde_json::from_str(&weights)?;
+            let (_, _, scores): (serde_json::Value, serde_json::Value, Scores) = serde_json::from_str(weights)?;
             if scores.is_empty() { return Err("empty model".into()); }
             Policy::Causal(scores)
         };
@@ -55,6 +57,34 @@ impl Active {
             items[0].rank.reason.push_str(&format!(" · {method} v{}", self.version));
             items[0].rank.source = Source::Personal;
         }
+    }
+}
+
+// The isolated ZLE probe gets one authorized held-out ranking over a private
+// pipe. No pending adapter or candidate text is written to the history database.
+pub(in crate::daemon) struct Trial {
+    pub(in crate::daemon) root: String,
+    pub(in crate::daemon) prefix: String,
+    pub(in crate::daemon) choices: Vec<Candidate>,
+    pub(in crate::daemon) inactive: Option<Active>,
+}
+
+impl Trial {
+    pub(in crate::daemon) fn read() -> Result<Self> {
+        let (kind, base, weights, root, prefix, lines, pick, scores):
+            (String, String, String, String, String, Vec<String>, usize, Vec<f64>) =
+            serde_json::from_reader(io::stdin().lock())?;
+        if !matches!(kind.as_str(), "lora" | "preferences") || lines.len() != scores.len()
+            || lines.len() > CHOICE_LIMIT || pick == 0 || pick >= lines.len() {
+            return Err("invalid probe input".into());
+        }
+        let mut choices: Vec<_> = lines.into_iter().zip(scores).map(|(line, score)|
+            Candidate::new(line, "history".into(), score).sourced(Source::Project)).collect();
+        if select(&mut choices, &prefix) != 0 || !comparable(&prefix, &choices) {
+            return Err("ineligible probe input".into());
+        }
+        let adapter = Active::decode(1, kind, &base, &weights)?;
+        Ok(Self { root, prefix, choices, inactive: Some(adapter) })
     }
 }
 

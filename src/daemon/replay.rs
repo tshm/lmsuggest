@@ -181,7 +181,7 @@ impl Report {
         }
     }
 
-    fn print(&self, with_model: bool, selection: bool, budget: Option<u64>, synthetic: bool) {
+    fn print(&self, with_model: bool, selection: bool, work: bool, budget: Option<u64>, synthetic: bool) {
         println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only\tcalls\tlate\tmean_ms\tgained\tlost\ttimely_hits\tlate_hits");
         for (group, scores) in GROUPS.iter().zip(&self.scores) {
             if !synthetic && *group == "after-failure" {
@@ -190,7 +190,14 @@ impl Report {
             }
             for (mode, s) in MODES.iter().zip(scores) {
                 if !with_model && matches!(*mode, "context+llm" | "fallback" | "personal+llm") { continue; }
-                if !selection && *mode == "select" { continue; }
+                if !selection && *mode == "select" && !(work && with_model) { continue; }
+                let mode = if *mode == "select" && with_model {
+                    match (work, selection) {
+                        (true, true) => "work+select+llm",
+                        (true, false) => "work+llm",
+                        _ => "select+llm",
+                    }
+                } else { mode };
                 println!(
                     "{group}\t{mode}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}/{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     s.cases, s.top1, s.targets, s.top3, s.targets, s.shown, s.cases,
@@ -218,11 +225,15 @@ impl Report {
                 s.llm_only, s.wrong, s.saved.saturating_sub(2 * s.calls));
         }
         let fast = self.scores[0][PERSONAL];
-        let current = self.scores[0][if selection { SELECT } else { CURRENT }];
+        let current = self.scores[0][if selection || (work && with_model) { SELECT } else { CURRENT }];
         if selection {
             println!("Selection: abstained={} invalid={} failed={}", current.abstained, current.invalid, current.failed);
         } else if !with_model {
             println!("LLM not evaluated; add --llm to include the local model.");
+        }
+        if with_model && (selection || work) {
+            println!("Combined vs personal: cases={} calls={} late={} gained={} lost={} wrong={} saved_keys={}",
+                current.cases, current.calls, current.late, current.gained, current.lost, current.wrong, current.saved);
         }
         let verdict = if current.calls > current.failed &&
             (current.saved <= fast.saved || current.wrong > fast.wrong) { "reject" } else { "pending" };
@@ -243,6 +254,8 @@ struct Replay {
     stamp: u64,
     model: Option<BufReader<UnixStream>>,
     selection: bool,
+    selection_supported: bool,
+    generation: bool,
     lookahead_ms: Option<u64>,
     budget: u64,
     edits: Option<Vec<u64>>,
@@ -316,6 +329,8 @@ impl Replay {
             stamp: 1,
             model,
             selection: false,
+            selection_supported: true,
+            generation: with_model,
             lookahead_ms: None,
             budget: 500,
             edits: None,
@@ -439,41 +454,40 @@ impl Replay {
         let remaining = expected.strip_prefix(input).unwrap_or_default().chars().count();
         let can_reuse = personal.is_empty() && model_allowed_in_context(&ctx, false, removed, from_column);
         let original = Outcome::new(&personal, expected);
-        if !self.work.mode.is_empty() {
+        let mut policy_ms = personal_ms;
+        let mut policy_removed = removed;
+        let enhanced = if self.work.mode.is_empty() {
+            None
+        } else {
             let start = Instant::now();
-            let (options, _, _) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
-            let result = Outcome::new(&options, expected).before(start.elapsed().as_millis(), self.budget);
+            let (options, excluded, _) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
+            policy_ms = start.elapsed().as_millis();
+            policy_removed = excluded;
+            let result = Outcome::new(&options, expected).before(policy_ms, self.budget);
             if let Some(item) = options.iter().find(|c| c.rank.reason.starts_with("similar work")) {
                 self.retrieval[usize::from(item.rank.reason.contains("embedding"))] += 1;
             }
             self.work_score.add(&result, remaining, original.before(personal_ms, self.budget).correct());
-        }
-        if self.selection {
-            let reference = original.before(personal_ms, self.budget);
-            let decision = if reference.shown && (self.lookahead_ms.is_some() || personal_ms + u128::from(delay) < u128::from(self.budget))
-                && (self.lookahead_ms.is_none() || (input.ends_with(' ')
-                    && !self.recent.first().is_some_and(|e| is_ssh(&e.command))))
-                && model_allowed_in_context(&ctx, tied(&personal), removed, from_column)
-            {
-                self.model.as_mut().map(|conn| {
-                    let start = Instant::now();
-                    let answer = choose(conn, &ctx, &personal);
-                    let elapsed = start.elapsed().as_millis();
-                    self.report.record_latency(elapsed);
-                    (answer, self.lookahead_ms.map_or(personal_ms + u128::from(delay) + elapsed,
-                        |idle| if elapsed + u128::from(delay) < u128::from(idle) { personal_ms } else { self.budget.into() }))
-                })
-            } else { None };
-            // Replies have no request ID. A timed-out stream can never be reused safely.
-            if matches!(decision, Some((Decision::Failed, _))) {
-                self.model = None;
-            }
-            for (scores, include) in self.report.scores.iter_mut().zip(groups) {
-                if include {
-                    scores[SELECT].selection(original, reference, remaining, decision, self.budget);
-                }
-            }
-        }
+            Some(options)
+        };
+        let choices = enhanced.as_deref().unwrap_or(&personal);
+        let eligible = model_allowed_in_context(&ctx, tied(choices), policy_removed, from_column);
+        let policy = Outcome::new(choices, expected);
+        let ready = policy.before(policy_ms, self.budget);
+        let decision = if self.selection && self.selection_supported && eligible && ready.shown
+            && self.lookahead_ms.map_or(policy_ms + u128::from(delay) < u128::from(self.budget),
+                |_| input.ends_with(' ') && !self.recent.first().is_some_and(|e| is_ssh(&e.command))) {
+            self.model.as_mut().map(|conn| {
+                let start = Instant::now();
+                let answer = choose(conn, &ctx, choices);
+                let elapsed = start.elapsed().as_millis();
+                self.report.record_latency(elapsed);
+                let time = self.lookahead_ms.map_or(policy_ms + u128::from(delay) + elapsed,
+                    |idle| if elapsed + u128::from(delay) < u128::from(idle) { policy_ms } else { self.budget.into() });
+                (answer, time)
+            })
+        } else { None };
+        if matches!(decision, Some((Decision::Failed, _))) { self.model = None; }
         let personal = original;
         let explicit = request && allowed && !fast.is_empty() && self.budget > 0;
         self.report.legacy_calls += usize::from(legacy);
@@ -501,7 +515,7 @@ impl Replay {
             }
         }
         // Both policies use the same prompt on misses. Share its measured response.
-        let combined = if let Some(model) = self.model.as_mut().filter(|_| legacy && !self.selection) {
+        let combined = if let Some(model) = self.model.as_mut().filter(|_| legacy && self.generation) {
             let start = Instant::now();
             let reply = generate(model, &ctx, &fast)?;
             let elapsed = start.elapsed().as_millis();
@@ -511,9 +525,27 @@ impl Replay {
         } else {
             None
         };
-        if explicit && !self.selection {
+        // A selection and a generated fallback are disjoint on a single event.
+        // Share the measured reply with the conditional baseline on a safe miss.
+        if self.selection || (enhanced.is_some() && self.generation) {
+            let reference = original.before(personal_ms, self.budget).correct();
+            let fallback = combined.filter(|_| eligible && choices.is_empty() && fast.is_empty()
+                && policy_ms + u128::from(delay) < u128::from(self.budget));
+            for (scores, include) in self.report.scores.iter_mut().zip(groups) {
+                if !include { continue; }
+                let score = &mut scores[SELECT];
+                if let Some((reply, ms)) = fallback {
+                    let mut timed = baseline;
+                    timed[CONTEXT] = ready;
+                    score.model(&timed, remaining, Some((reply, policy_ms + ms)), self.budget, reference);
+                } else {
+                    score.selection(policy, ready, remaining, decision, self.budget, reference);
+                }
+            }
+        }
+        if explicit {
             self.report.requests += 1;
-            if let Some(model) = &mut self.model {
+            if let Some(model) = self.model.as_mut().filter(|_| self.generation) {
                 let start = Instant::now();
                 let reply = generate(model, &ctx, &[])?;
                 let ms = start.elapsed().as_millis();
@@ -726,7 +758,7 @@ impl Decision {
 
 impl Score {
     fn selection(&mut self, original: Outcome, reference: Outcome, remaining: usize,
-                 decision: Option<(Decision, u128)>, budget: u64) {
+                 decision: Option<(Decision, u128)>, budget: u64, personal_hit: bool) {
         let mut result = reference;
         if original.correct() && !reference.correct() { self.late_hits += 1; }
         if let Some((answer, ms)) = decision {
@@ -744,7 +776,7 @@ impl Score {
             self.failed += usize::from(matches!(answer, Decision::Failed));
         }
         self.timely_hits += usize::from(result.correct());
-        self.add(&result, remaining, reference.correct());
+        self.add(&result, remaining, personal_hit);
     }
 }
 
@@ -752,7 +784,7 @@ pub(super) fn selection_prompt(ctx: &Context<'_>, choices: &[Candidate]) -> Stri
     let items: Vec<_> = choices.iter().take(CHOICE_LIMIT).map(|c| c.line.as_str()).collect();
     let data = serde_json::json!({
         "prefix":ctx.input, "candidates":items,
-        "previous":ctx.recent.first().map(|e| serde_json::json!({
+        "previous":ctx.recent.iter().find(|e| e.same_session).map(|e| serde_json::json!({
             "command":e.command.chars().take(140).collect::<String>(),
             "exit":e.status, "output":e.output.chars().take(240).collect::<String>()
         }))
@@ -804,7 +836,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if args == ["--preferences"] || args == ["--dpo"] { return adapt::preference::evaluate(args[0] == "--dpo"); }
     if args.first().is_some_and(|a| a == "--lora") { return adapt::evaluate(&args[1..]); }
     if args.first().is_some_and(|arg| arg == "--corpus") { return corpus::run(&args[1..]); }
-    let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm [--lookahead-ms N] | --select] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
+    let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm] [--select] [--work MODE] [--lookahead-ms N] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
     let mut selection = false;
     let mut lookahead = None;
     let mut work = None;
@@ -817,8 +849,8 @@ pub fn run(args: &[String]) -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--work" if work.is_none() => work = Some(args.next().ok_or(usage)?.as_str()),
-            "--llm" if !with_model && !selection => with_model = true,
-            "--select" if !selection && !with_model => selection = true,
+            "--llm" if !with_model => with_model = true,
+            "--select" if !selection => selection = true,
             "--lookahead-ms" if lookahead.is_none() => lookahead = Some(args.next().ok_or(usage)?.parse::<u64>()?),
             "--next-ms" if budget.is_none() && edits.is_none() => budget = Some(args.next().ok_or(usage)?.parse::<u64>()?),
             "--edit-ms-file" if budget.is_none() && edits.is_none() => edits = Some(args.next().ok_or(usage)?),
@@ -844,7 +876,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut replay = if selection {
         if model::terllm() {
             eprintln!("Selection unavailable: terllm is generation-only; retaining fast suggestions.");
-            Replay::new(false)?
+            Replay::new(with_model)?
         } else {
             Replay::new(true).or_else(|err| {
                 eprintln!("Selection unavailable: {err}; retaining fast suggestions.");
@@ -855,6 +887,8 @@ pub fn run(args: &[String]) -> Result<()> {
         Replay::new(with_model)?
     };
     replay.selection = selection;
+    replay.selection_supported = !model::terllm();
+    replay.generation = with_model;
     if let Some(mode) = work {
         if source != "--synthetic" || !Workflows::supported(mode) {
             return Err("use --synthetic --work structure|embedding|both (ordinary history lacks input origin)".into());
@@ -879,7 +913,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let output = if source == "--synthetic" { "synthetic" } else { "NA (status assumed successful)" };
     println!("Dataset={source:?} holdout={} terminal_output={output}", holdout.map_or("NA".into(), |n| n.to_string()));
-    replay.report.print(with_model, selection, edits.is_none().then_some(replay.budget), source == "--synthetic");
+    replay.report.print(with_model, selection, work.is_some(), edits.is_none().then_some(replay.budget), source == "--synthetic");
     if let Some(mode) = work {
         let s = replay.work_score;
         println!("Retrieved cases: structure_only={} embedding_used={}", replay.retrieval[0], replay.retrieval[1]);
@@ -903,6 +937,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn combined_selection_generates_on_work_miss_and_counts_call() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.selection = true;
+        replay.generation = true;
+        replay.work.mode = "structure".into();
+        replay.budget = 5000;
+        let (client, server) = UnixStream::pair().unwrap();
+        replay.model = Some(BufReader::new(client));
+        let worker = thread::spawn(move || {
+            let mut requests = BufReader::new(server);
+            let mut line = String::new();
+            assert!(requests.read_line(&mut line).unwrap() > 0);
+            let request = line.split_once('\t').unwrap().1;
+            let (_prompt, input): (String, String) = serde_json::from_str(request).unwrap();
+            assert_eq!(input, "echo ");
+            writeln!(requests.get_mut(), "{}", serde_json::json!([true, "echo target"])).unwrap();
+        });
+        replay.observe("printf unrelated".into(), 0, "").unwrap();
+        replay.compare("echo ", "echo target").unwrap();
+        worker.join().unwrap();
+        let score = replay.report.scores[0][SELECT];
+        assert_eq!((score.cases, score.calls, score.top1), (1, 1, 1));
+        assert_eq!(replay.report.scores[0][CURRENT].top1, 1);
+    }
+
+    #[test]
+    fn selection_prompt_uses_only_same_session_output() {
+        let old = Event {
+            command: "echo stale".into(), status: 0, output: "old output".into(),
+            incomplete: false, cwd: String::new(), age: 0, same_session: false,
+        };
+        let current = Event { command: "echo current".into(), output: "current output".into(), same_session: true, ..old.clone() };
+        let ctx = Context { input: "echo ", cwd: None, recent: &[old.clone(), current], aliases: "", commands: "" };
+        let candidate = Candidate::new("echo result".into(), "test".into(), 1.);
+        let prompt = selection_prompt(&ctx, &[candidate]);
+        assert!(prompt.contains("echo current"));
+        assert!(prompt.contains("current output"));
+        assert!(!prompt.contains("echo stale"));
+        assert!(!prompt.contains("old output"));
+        let ctx = Context { recent: &[old], ..ctx };
+        assert!(!selection_prompt(&ctx, &[]).contains("old output"));
+    }
+
+    #[test]
     fn selection_cannot_override_a_deadline_or_hidden_candidates() {
         let mut replay = Replay::new(false).unwrap();
         replay.selection = true;
@@ -922,7 +1000,7 @@ mod tests {
         let mut score = replay.report.scores[0][SELECT];
         assert_eq!((score.calls, score.shown, score.top3), (0, 0, 1));
         let hit = Outcome { shown: true, rank: Some(0) };
-        score.selection(hit, hit, 5, Some((Decision::Abstain, 500)), 500);
+        score.selection(hit, hit, 5, Some((Decision::Abstain, 500)), 500, true);
         assert_eq!((score.top1, score.abstained, score.late), (1, 0, 1));
     }
 
@@ -1082,6 +1160,7 @@ mod tests {
     #[test]
     fn explicit_request_can_add_a_match_before_automatic_debounce() {
         let mut replay = Replay::new(false).unwrap();
+        replay.generation = true;
         replay.budget = 150;
         let (client, server) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

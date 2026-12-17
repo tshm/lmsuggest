@@ -150,7 +150,8 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v10";
+const PROTOCOL: &str = "hello-v11";
+const SSH_TOOLS: &[&str] = &["ssh", "ssh-copy-id", "mosh", "scp", "sftp"];
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -216,7 +217,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("init") if args.get(1).map(String::as_str) == Some("zsh") => {
-            let (before, after) = include_str!("init.zsh").split_once("@PROTOCOL@").unwrap();
+            let script = include_str!("init.zsh").replace("@SSH_TOOLS@", &SSH_TOOLS.join("|"));
+            let (before, after) = script.split_once("@PROTOCOL@").unwrap();
             print!("{before}{PROTOCOL}{after}")
         }
         Some("pane") => pane::run(&args[1..])?,
@@ -232,7 +234,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
         }
         Some("daemon") => {
             private_dir()?;
-            daemon::serve()?;
+            daemon::serve(false)?;
+        }
+        Some("probe-daemon") => {
+            private_dir()?;
+            daemon::serve(true)?;
         }
         Some("update") => {
             if args.len() != 1 {

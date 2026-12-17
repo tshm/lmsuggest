@@ -9,6 +9,7 @@ impl Store {
             let tx = self.0.unchecked_transaction()?;
             tx.execute("DELETE FROM consent WHERE kind=?", [kind])?;
             tx.execute("DELETE FROM lessons WHERE kind=?", [kind])?;
+            if kind == "preferences" { tx.execute("DELETE FROM preference_history", [])?; }
             tx.execute("UPDATE activation SET current=0 WHERE current IN (SELECT version FROM adapters WHERE kind=?)", [kind])?;
             tx.execute("UPDATE activation SET previous=0 WHERE previous IN (SELECT version FROM adapters WHERE kind=?)", [kind])?;
             tx.execute("DELETE FROM adapters WHERE kind=?", [kind])?;
@@ -27,6 +28,29 @@ impl Store {
         self.0.prepare_cached("INSERT INTO lessons(kind,data) SELECT kind,? FROM consent WHERE kind=?")?
             .execute(params![data, kind])?;
         Ok(())
+    }
+
+    // Called directly after recording an eligible typed success. Only keep
+    // references, not a second copy of the command or any candidate text.
+    pub fn mark_preference_history(&self) -> Result<()> {
+        self.0.prepare_cached("INSERT INTO preference_history SELECT last_insert_rowid()
+            FROM consent WHERE kind='preferences'")?.execute([])?;
+        Ok(())
+    }
+
+    pub fn preference_event(&self) -> i64 { self.0.last_insert_rowid() }
+
+    pub fn preference_winner(&self, event: i64) -> Result<Option<(String, String)>> {
+        self.0.query_row("SELECT project,line FROM history WHERE rowid=?", [event],
+            |r| Ok((r.get(0)?, r.get(1)?))).optional()
+    }
+
+    pub fn preference_choices(&self, event: i64, root: &str, prefix: &str) -> Result<Vec<String>> {
+        let mut query = self.0.prepare("SELECT DISTINCT line FROM history h JOIN preference_history p
+            ON h.rowid=p.event WHERE p.event<? AND project=? AND line>? AND line<?")?;
+        let alternatives = query.query_map(params![event, root, prefix, format!("{prefix}\u{10ffff}")],
+            |r| r.get(0))?.collect::<Result<Vec<_>>>()?;
+        Ok(alternatives)
     }
 
     pub fn slots(&self) -> Result<(i64, i64)> {
