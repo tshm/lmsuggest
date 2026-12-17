@@ -158,6 +158,8 @@ eval "$(lmsuggest init zsh)"
 ```sh
 lmsuggest eval ./history.zsh
 lmsuggest eval --corpus          # synthetic-copy-v1。起動済みのローカルモデルは --llm で比較
+lmsuggest eval --corpus --distill copy.json   # 合成例の蒸留実験。新規ファイルのみ
+lmsuggest eval --corpus --student copy.json
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select

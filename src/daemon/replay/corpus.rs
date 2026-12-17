@@ -1,4 +1,6 @@
 use super::*;
+mod student;
+use student::Student;
 
 // Split, producer, prefix, completion value, selection value, missing value.
 const FLOWS: [(&str, &str, &str, &str, &str, &str); 6] = [
@@ -104,26 +106,60 @@ impl Metrics {
 }
 
 pub(super) fn run(args: &[String]) -> Result<()> {
-    let mut replay = match args {
-        [] => Replay::new(false)?,
-        [flag] if flag == "--llm" => Replay::new(true)?,
-        _ => return Err("usage: lmsuggest eval --corpus [--llm]".into()),
+    let llm = args.first().is_some_and(|a| a == "--llm");
+    let args = &args[usize::from(llm)..];
+    let licensed = args.last().is_some_and(|a| a == "--licensed-teacher");
+    let args = &args[..args.len() - usize::from(licensed)];
+    let (train, path) = match args {
+        [] if !licensed => (false, None),
+        [flag, file] if flag == "--student" && !licensed => (false, Some(file)),
+        [flag, file] if flag == "--distill" => (true, Some(file)),
+        _ => return Err("usage: lmsuggest eval --corpus [--llm] [--student FILE | --distill FILE [--licensed-teacher]]".into()),
     };
+    if licensed && model::terllm() { return Err("teacher must support ChatML selection".into()); }
+    let mut replay = Replay::new(llm || licensed).or_else(|err| {
+        if licensed { return Err(err); }
+        eprintln!("LLM unavailable: {err}; retaining fast predictions");
+        Replay::new(false)
+    })?;
     let mut rows = examples();
     let n = rows.len();
     rows.retain(|row| row.verified(&row.teach()));
     println!("synthetic-copy-v1 teacher=local-transducer-v1 rejected={} cpu={} adoption=NA deadline=NA top3=NA (single answer) distribution=blocked", n - rows.len(), std::env::consts::ARCH);
+    let trained = if train {
+        let student = Student::fit(&rows, replay.model.as_mut().filter(|_| licensed))?;
+        let validation = rows.iter().filter(|r| r.split == "validation");
+        let hits = validation.clone().filter(|row| student.infer(row) == row.answer).count();
+        println!("validation={hits}/{} rollout=blocked (synthetic only)", validation.count());
+        student.export(path.unwrap())?;
+        Some(student)
+    } else { None };
+    let quantized = path.and_then(|file| match Student::load(file) {
+        Ok(model) => Some(model),
+        Err(err) => {
+            eprintln!("Student unavailable: {err}; retaining fast predictions");
+            None
+        }
+    });
     if replay.model.is_none() { println!("LLM=NA (use --llm)"); }
     if model::terllm() { println!("LLM selection=unsupported (generation only)"); }
     for task in ["complete", "select", "abstain"] {
         let mut fast = Metrics::default();
         let mut current = Metrics::default();
+        let mut students = [Metrics::default(), Metrics::default()];
         for row in rows.iter().filter(|r| r.split == "test" && r.task == task) {
             let start = Instant::now();
             let mut options = if row.choices.is_empty() { predict::candidates(&row.context()) } else { row.choices.clone() };
             select(&mut options, row.prefix);
             let baseline = options.first().map_or("", |c| c.line.as_str());
             fast.record(row, baseline, baseline, start.elapsed().as_nanos());
+            for (student, metrics) in [&trained, &quantized].into_iter().zip(&mut students) {
+                if let Some(student) = student {
+                    let start = Instant::now();
+                    let answer = student.infer(row);
+                    metrics.record(row, &answer, baseline, start.elapsed().as_nanos());
+                }
+            }
             if let Some(conn) = replay.model.as_mut().filter(|_| task == "complete" || !model::terllm()) {
                 let start = Instant::now();
                 match row.infer(conn) {
@@ -141,6 +177,8 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         }
         fast.print("fast", task);
         current.print("llm", task);
+        if train { students[0].print("copy-f32", task); }
+        if path.is_some() { students[1].print("copy-int8", task); }
     }
     Ok(())
 }

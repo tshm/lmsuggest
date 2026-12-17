@@ -245,6 +245,10 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         corpus = subprocess.check_output([BIN, 'eval', '--corpus', '--llm'], env=rules_env, timeout=5)
         assert any(b'llm task=select n=2' in line and b'invalid=1' in line for line in corpus.splitlines()), corpus
         assert b'llm task=abstain n=2' in corpus, corpus
+        rejected = root/'unverified.json'
+        result = subprocess.run([BIN, 'eval', '--corpus', '--distill', rejected, '--licensed-teacher'],
+                                env=rules_env, capture_output=True, timeout=5)
+        assert result.returncode and b'insufficient verified' in result.stderr and not rejected.exists(), result
         for action in ['forget-patterns', 'clear']:
             shell.run('true slow.c')
             shell.run('print slow.o')
@@ -273,6 +277,15 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
 
 
 def check_work(env, root):
+    student = root/'student.json'
+    for mode in ['--distill', '--student']:
+        report = subprocess.check_output([BIN, 'eval', '--corpus', mode, student], env=env, timeout=5)
+        for task in [b'complete', b'select', b'abstain']:
+            assert b'copy-int8 task='+task+b' n=2 correct=2' in report, report
+    student.write_text('[]')
+    result = subprocess.run([BIN, 'eval', '--corpus', '--student', student], env=env,
+                            check=True, capture_output=True, timeout=5)
+    assert b'Student unavailable' in result.stderr and b'fast task=select' in result.stdout
     vectors = root/'operations.vec'
     vectors.write_text('verify 1 0\ncheck 0.99 0.01\npublish 0 1\n')
     for mode in ['structure', 'embedding', 'both']:
