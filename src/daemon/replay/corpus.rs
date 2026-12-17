@@ -116,9 +116,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         [flag, file] if flag == "--distill" => (true, Some(file)),
         _ => return Err("usage: lmsuggest eval --corpus [--llm] [--student FILE | --distill FILE [--licensed-teacher]]".into()),
     };
-    if licensed && model::terllm() { return Err("teacher must support ChatML selection".into()); }
-    let mut replay = Replay::new(llm || licensed).or_else(|err| {
-        if licensed { return Err(err); }
+    let mut replay = Replay::new(llm).or_else(|err| {
         eprintln!("LLM unavailable: {err}; retaining fast predictions");
         Replay::new(false)
     })?;
@@ -126,15 +124,20 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let n = rows.len();
     rows.retain(|row| row.verified(&row.teach()));
     println!("synthetic-copy-v1 teacher=local-transducer-v1 rejected={} cpu={} adoption=NA deadline=NA top3=NA (single answer) distribution=blocked", n - rows.len(), std::env::consts::ARCH);
-    let trained = if train {
-        let student = Student::fit(&rows, replay.model.as_mut().filter(|_| licensed))?;
+    let mut training_error = None;
+    let trained = if let Some(file) = path.filter(|_| train) {
+        match Student::fit(&rows, licensed) {
+        Ok(student) => {
         let validation = rows.iter().filter(|r| r.split == "validation");
         let hits = validation.clone().filter(|row| student.infer(row) == row.answer).count();
         println!("validation={hits}/{} rollout=blocked (synthetic only)", validation.count());
-        student.export(path.unwrap())?;
+        student.export(file)?;
         Some(student)
+        }
+        Err(err) => { training_error = Some(err); None }
+        }
     } else { None };
-    let quantized = path.and_then(|file| match Student::load(file) {
+    let quantized = path.filter(|_| training_error.is_none()).and_then(|file| match Student::load(file) {
         Ok(model) => Some(model),
         Err(err) => {
             eprintln!("Student unavailable: {err}; retaining fast predictions");
@@ -180,7 +183,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         if train { students[0].print("copy-f32", task); }
         if path.is_some() { students[1].print("copy-int8", task); }
     }
-    Ok(())
+    training_error.map_or(Ok(()), Err)
 }
 
 #[test]

@@ -249,6 +249,7 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         result = subprocess.run([BIN, 'eval', '--corpus', '--distill', rejected, '--licensed-teacher'],
                                 env=rules_env, capture_output=True, timeout=5)
         assert result.returncode and b'insufficient verified' in result.stderr and not rejected.exists(), result
+        assert b'fast task=complete' in result.stdout
         for action in ['forget-patterns', 'clear']:
             shell.run('true slow.c')
             shell.run('print slow.o')
@@ -282,6 +283,11 @@ def check_work(env, root):
         report = subprocess.check_output([BIN, 'eval', '--corpus', mode, student], env=env, timeout=5)
         for task in [b'complete', b'select', b'abstain']:
             assert b'copy-int8 task='+task+b' n=2 correct=2' in report, report
+    assert student.stat().st_mode & 0o777 == 0o600
+    fifo = root/'student.pipe'
+    os.mkfifo(fifo)
+    assert b'fast task=select' in subprocess.run([BIN, 'eval', '--corpus', '--student', fifo],
+                                               env=env, capture_output=True, check=True, timeout=5).stdout
     student.write_text('[]')
     result = subprocess.run([BIN, 'eval', '--corpus', '--student', student], env=env,
                             check=True, capture_output=True, timeout=5)
