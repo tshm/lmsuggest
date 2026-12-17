@@ -349,8 +349,11 @@ impl State {
             ["forget-patterns", cwd] => {
                 self.patterns.forget(project(cwd));
                 for session in self.sessions.values_mut() {
-                    session.work.rules.forget(project(cwd));
-                    session.cancel();
+                    let root = project(cwd);
+                    session.work.rules.forget(root);
+                    if session.request.as_ref().is_some_and(|r| project(&r.cwd) == root) {
+                        session.cancel();
+                    }
                 }
                 self.store.forget_output(project(cwd))?;
                 (&*conn).write_all(b"ok\n")?;

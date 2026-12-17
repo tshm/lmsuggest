@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Rules {
     rules: VecDeque<Rule>,
-    pending: Option<Arc<AtomicBool>>,
+    pending: Option<(String, Arc<AtomicBool>)>,
 }
 
 pub(super) struct Rule {
@@ -35,10 +35,10 @@ impl Rule {
 
 impl Rules {
     pub fn cancel(&mut self) {
-        if let Some(token) = self.pending.take() { token.store(true, Ordering::Release); }
+        if let Some((_, token)) = self.pending.take() { token.store(true, Ordering::Release); }
     }
     pub fn forget(&mut self, project: &str) {
-        self.cancel();
+        if self.pending.as_ref().is_some_and(|(p, _)| p == project) { self.cancel(); }
         self.rules.retain(|r| r.project != project);
     }
     pub fn list(&self, project: &str, mut conn: &UnixStream) -> io::Result<()> {
@@ -51,6 +51,8 @@ impl Rules {
     pub fn observe(&mut self, project: &str, prev: &str, next: &str, improves: impl FnOnce(&str) -> Result<bool>) -> Result<Option<Rule>> {
         let Some((producer, sample, source)) = file(prev) else { return Ok(None) };
         let Some((consumer, _)) = next.rsplit_once(' ') else { return Ok(None) };
+        // A later pair may contradict a hypothesis not yet returned by the worker.
+        if self.pending.as_ref().is_some_and(|(p, _)| p == project) { self.cancel(); }
         if let Some(i) = self.rules.iter().position(|r| r.project == project && r.producer == producer && r.consumer == consumer && r.source == source) {
             let rule = &mut self.rules[i];
             if rule.render(sample) != next { self.rules.remove(i); }
@@ -64,8 +66,8 @@ impl Rules {
     pub fn request(&mut self, sid: &str, rule: Rule, worker: &mpsc::Sender<Work>) -> Result<()> {
         self.cancel();
         let token = Arc::new(AtomicBool::new(false));
-        worker.send(Work::Discover(sid.into(), rule, token.clone()))?;
-        self.pending = Some(token);
+        self.pending = Some((rule.project.clone(), token.clone()));
+        worker.send(Work::Discover(sid.into(), rule, token))?;
         Ok(())
     }
     pub fn propose(&mut self, rule: Rule, answer: &str) {

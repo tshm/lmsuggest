@@ -309,6 +309,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             if response != "ok\n" {
                 return Err("daemon request failed".into());
             }
+            if cmd == "stop" {
+                lock_until_ready(&File::open(home().join("daemon.lock"))?)?;
+            }
         }
         _ => {
             println!("lmsuggest init zsh | doctor | start | stop | clear | why | patterns | forget-patterns | stats | eval | download | check-llm | update");

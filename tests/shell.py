@@ -78,6 +78,8 @@ class Handler(BaseHTTPRequestHandler):
         text = "git status" if prompt.endswith("git sta") else "unused"
         if "EXT old new" in prompt:
             text = "EXT c o"
+            if "slow.c" in prompt:
+                time.sleep(.25)
         if "1-based index" in prompt:
             text = "2"
         if prompt.endswith("<|cmd|>"):
@@ -229,6 +231,17 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'rules', '--llm'],
                                          env=rules_env, timeout=10)
         assert b'gained=1 ' in report, report
+        for action in ['forget-patterns', 'clear']:
+            shell.run('true slow.c')
+            shell.run('print slow.o')
+            inspect(shell, b'buffer=<>')
+            subprocess.run([BIN, action], env=rules_env, cwd=root, check=True)
+            cli(rules_env, 'check-llm')
+            assert b'<name>' not in shell.run('lmsuggest patterns')
+        shell.close()
+        cli(rules_env, 'stop')
+        shell = Shell(rules_env, root)
+        assert b'<name>' not in shell.run('lmsuggest patterns')
     finally:
         shell.close()
         cli(rules_env, 'stop')

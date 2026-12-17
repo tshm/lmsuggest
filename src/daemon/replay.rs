@@ -365,7 +365,9 @@ impl Replay {
                     self.history.predictor(&self.recent, self.stamp).improves(&ctx, &self.patterns, &event.command)
                 })?;
                 if let (Some(rule), Some(conn)) = (proposal, &mut self.model) {
+                    let start = Instant::now();
                     let answer = query(conn, rule.prompt(), "")?;
+                    self.report.record_latency(start.elapsed().as_millis());
                     self.work.rules.propose(rule, &answer);
                 }
             }
@@ -654,6 +656,12 @@ impl Replay {
             self.project.clear();
             self.observe("inspect unrelated.o".into(), 0, "")?;
             self.observe("compile final.c".into(), 0, "")?;
+            self.compare("inspect ", "")?;
+            self.observe("inspect ready.o".into(), 0, "")?;
+            self.observe("compile ready.c".into(), 0, "")?;
+            self.compare("inspect ", "inspect ready.o")?;
+            self.observe("inspect ready.o".into(), 0, "")?;
+            self.observe("compile -unsafe.c".into(), 0, "")?;
             self.compare("inspect ", "")?;
         }
         if self.work.mode == "task" {
