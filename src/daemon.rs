@@ -270,6 +270,7 @@ struct State {
     patterns: Patterns,
     store: Store,
     worker: Option<mpsc::Sender<Work>>,
+    server: model::Server,
     listener: UnixListener,
 }
 
@@ -283,6 +284,10 @@ impl State {
     fn message(&mut self, conn: &UnixStream, fields: &[&str]) -> Result<()> {
         match fields {
             ["protocol"] => writeln!(&*conn, "{}", crate::PROTOCOL)?,
+            ["doctor", sid] => {
+                let status = (self.sessions.contains_key(*sid), self.worker.is_some(), self.server.running()?);
+                writeln!(&*conn, "{}", serde_json::json!(status))?;
+            }
             ["eval-model"] => {
                 writeln!(&*conn, "{}", if self.worker.is_some() { "ready" } else { "disabled" })?;
             }
@@ -799,7 +804,7 @@ fn model_allowed(input: &str, c: &Candidate) -> bool {
 }
 
 fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
-    let mut model = model::Model::new();
+    let mut model = model::Model::new(state.lock().unwrap().server.clone());
     loop {
         let job = match rx.recv_timeout(Duration::from_secs(1800)) {
             Ok(Work::Predict(j)) => j,
@@ -895,7 +900,7 @@ pub fn serve() -> Result<()> {
     let _ = fs::remove_file(socket());
     let listener = UnixListener::bind(socket())?;
     let (tx, rx) = mpsc::channel();
-    let enabled = model::Model::available();
+    let enabled = model::model_path().is_file() && model::server_installed();
     let state = Arc::new(Mutex::new(State {
         sessions: HashMap::new(),
         recent: VecDeque::new(),
@@ -903,6 +908,7 @@ pub fn serve() -> Result<()> {
         patterns: Patterns::default(),
         store,
         worker: enabled.then_some(tx),
+        server: Default::default(),
         listener: listener.try_clone()?,
     }));
     let worker = if enabled {

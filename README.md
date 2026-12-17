@@ -67,6 +67,12 @@ Native capture requires `timeout` and the terminal's CLI. Kitty needs an existin
 
 **Try it:** In a directory with exactly one subdirectory, run `ls`. Then type `cd` followed by a space. You should see the subdirectory name after the cursor.
 
+### Check your setup
+
+Run `lmsuggest doctor` directly in the Zsh you want to check. It reports installed components, what's running, and what's enabled, without starting the daemon, loading the model, or reading history. `-` means not applicable. The daemon's **enabled** column means this shell initializes it. A paused shell stays connected but stops suggestions, capture, and statistics.
+
+The LLM rows check files in your current environment and report whether the running daemon enabled inference at startup. If stopped, they show what a new daemon would enable. An enabled `llama-server` can be idle: it starts on demand. Use `lmsuggest check-llm` to test inference.
+
 ## Keyboard shortcuts
 
 | Keys | Action |

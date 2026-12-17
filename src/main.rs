@@ -1,4 +1,5 @@
 mod daemon;
+mod doctor;
 mod model;
 mod pane;
 mod predict;
@@ -9,11 +10,12 @@ use std::env;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::{
+    ffi::OsStrExt,
     fs::{DirBuilderExt, MetadataExt},
     net::UnixStream,
     process::CommandExt,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -89,6 +91,10 @@ fn private_dir() -> io::Result<()> {
         .mode(0o700)
         .recursive(true)
         .create(&root)?;
+    check_dir(&root)
+}
+
+fn check_dir(root: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(root)?;
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err(io::Error::other(
@@ -96,6 +102,25 @@ fn private_dir() -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+fn is_executable(name: impl AsRef<Path>) -> bool {
+    let name = name.as_ref();
+    let executable = |path: &Path| {
+        path.is_file() && std::ffi::CString::new(path.as_os_str().as_bytes())
+            .is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) == 0 })
+    };
+    if name.as_os_str().as_bytes().contains(&b'/') {
+        return executable(name);
+    }
+    env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|p| executable(&p.join(name))))
+}
+
+// A nested process must not inherit access to the parent shell's prediction.
+fn shell_session() -> Option<String> {
+    let sid = env::var("LMSUGGEST_SESSION").ok()?;
+    (sid.starts_with(&format!("{}-", unsafe { libc::getppid() }))
+        && sid.bytes().all(|b| b.is_ascii_digit() || b == b'-')).then_some(sid)
 }
 
 const SHELL_OPERATORS: [char; 9] = [';', '&', '|', '`', '$', '<', '>', '!', '\\'];
@@ -224,14 +249,15 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             model::download()?;
         }
         Some("eval") => daemon::replay::run(&args[1..])?,
-        Some("why") => {
-            let sid = env::var("LMSUGGEST_SESSION").unwrap_or_default();
-            // A nested process must not inherit access to the parent shell's prediction.
-            if args.len() != 1 || !sid.starts_with(&format!("{}-", unsafe { libc::getppid() }))
-                || !sid.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            {
-                return Err("run lmsuggest why directly in an initialized Zsh session".into());
+        Some("doctor") => {
+            if args.len() != 1 {
+                return Err("usage: lmsuggest doctor".into());
             }
+            doctor::run();
+        }
+        Some("why") => {
+            let sid = shell_session().filter(|_| args.len() == 1)
+                .ok_or("run lmsuggest why directly in an initialized Zsh session")?;
             let mut conn = UnixStream::connect(socket())?;
             conn.set_read_timeout(Some(Duration::from_secs(3)))?;
             writeln!(conn, "why\t{sid}")?;
@@ -285,7 +311,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | start | stop | clear | why | patterns | forget-patterns | stats | eval | download | check-llm | update");
+            println!("lmsuggest init zsh | doctor | start | stop | clear | why | patterns | forget-patterns | stats | eval | download | check-llm | update");
         }
     }
     Ok(0)

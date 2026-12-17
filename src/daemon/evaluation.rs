@@ -17,7 +17,7 @@ fn compare(with_model: bool) {
         std::env::temp_dir().join(format!("lmsuggest-{}-{}", std::process::id(), with_model));
     fs::create_dir(&root).unwrap();
     let cwd = root.to_str().unwrap();
-    let mut model = model::Model::new();
+    let mut model = model::Model::new(Default::default());
     let mut samples = Vec::new();
     let mut scores = [[0usize; 5]; 3];
     let mut count = 0;
@@ -198,6 +198,7 @@ pub(super) fn test_state(name: &str) -> State {
         patterns: Patterns::default(),
         store: Store::open(Path::new(":memory:")).unwrap(),
         worker: None,
+        server: Default::default(),
         listener,
     }
 }

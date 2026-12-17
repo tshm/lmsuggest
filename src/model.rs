@@ -6,11 +6,12 @@ use std::os::unix::{net::UnixStream, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const NAME: &str = "lxask-round4-Q4_K_M.gguf";
 const SHA256: &str = "023ee206403c7fc96a9be13e1aec761dd798d73c6d2f876a6c09c392dbf9cbc5";
-fn model_path() -> PathBuf {
+pub fn model_path() -> PathBuf {
     std::env::var_os("LMSUGGEST_MODEL")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::home().join(NAME))
@@ -21,29 +22,39 @@ fn executable() -> PathBuf {
         .unwrap_or_else(|| "llama-server".into())
 }
 
+pub fn server_installed() -> bool {
+    crate::is_executable(&executable())
+}
+
+#[derive(Clone, Default)]
+pub struct Server {
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl Server {
+    // The daemon can check the child without queueing behind a long inference.
+    pub fn running(&self) -> io::Result<bool> {
+        match self.child.lock().unwrap().as_mut() {
+            Some(child) => Ok(child.try_wait()?.is_none()),
+            None => Ok(false),
+        }
+    }
+}
+
 pub struct Model {
-    child: Option<Child>,
+    server: Server,
     socket: PathBuf,
 }
 impl Model {
-    pub fn new() -> Self {
+    pub fn new(server: Server) -> Self {
         Self {
-            child: None,
+            server,
             socket: crate::home().join(format!("model-{}.sock", std::process::id())),
         }
     }
-    pub fn available() -> bool {
-        let exe = executable();
-        model_path().is_file()
-            && (exe.is_file()
-                || std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                    .any(|p| p.join(&exe).is_file()))
-    }
     fn start(&mut self) -> io::Result<()> {
-        if let Some(child) = self.child.as_mut() {
-            if child.try_wait()?.is_none() {
-                return Ok(());
-            }
+        if self.server.running()? {
+            return Ok(());
         }
         crate::private_dir()?;
         self.unload();
@@ -65,7 +76,7 @@ impl Model {
                 Ok(())
             });
         }
-        self.child = Some(cmd.spawn()?);
+        *self.server.child.lock().unwrap() = Some(cmd.spawn()?);
         Ok(())
     }
     pub fn generate(
@@ -95,7 +106,7 @@ impl Model {
             if cancelled.load(Ordering::Acquire) {
                 return Ok(String::new());
             }
-            if let Some(status) = self.child.as_mut().unwrap().try_wait()? {
+            if let Some(status) = self.server.child.lock().unwrap().as_mut().unwrap().try_wait()? {
                 return Err(io::Error::other(format!("llama-server exited: {status}")));
             }
             if let Ok(mut stream) = UnixStream::connect(&self.socket) {
@@ -145,7 +156,8 @@ impl Model {
         Err(io::Error::other("llama-server did not become ready"))
     }
     pub fn unload(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        let child = self.server.child.lock().unwrap().take();
+        if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -174,6 +186,20 @@ fn completion(prefix: &str, response: &Value) -> io::Result<String> {
         return Ok(String::new());
     }
     Ok(format!("{prefix}{suffix}"))
+}
+
+#[test]
+fn server_status_tracks_child_exit_without_restarting_it() {
+    let server = Server::default();
+    let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+    let input = child.stdin.take();
+    *server.child.lock().unwrap() = Some(child);
+    assert!(server.running().unwrap());
+    drop(input);
+    let mut guard = server.child.lock().unwrap();
+    guard.as_mut().unwrap().wait().unwrap();
+    drop(guard);
+    assert!(!server.running().unwrap());
 }
 
 #[test]

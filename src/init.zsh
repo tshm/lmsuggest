@@ -21,6 +21,8 @@ if [[ -z $_AS_TOKEN && -t 0 && -t 1 && -z ${ZSH_EXECUTION_STRING-} && ${LMSUGGES
     _AS_PANE=wrap
   fi
 fi
+typeset -g _AS_CAPTURE=${_AS_PANE:-off}
+[[ -z $_AS_TOKEN && $_AS_CAPTURE != wrap ]] || _AS_CAPTURE=pty
 if [[ $_AS_PANE == wrap ]]; then
   _AS_PANE=''
   typeset -g _as_login=0
@@ -104,10 +106,15 @@ _as_taken() {
 }
 _as_before() {
   _AS_CMD='' _AS_ABANDON=0 _AS_BOUNDARY=''
-  # Only the inspector needs the session handle. Never capture its own output.
-  if [[ $3 == 'lmsuggest why' ]]; then
+  # Never capture inspector output or export the PTY token.
+  if [[ $3 == 'lmsuggest why' || $3 == 'lmsuggest doctor' ]]; then
     (( _AS_TRACK && !_AS_PAUSED )) && _as_send abandon $_AS_SESSION
     export LMSUGGEST_SESSION=$_AS_SESSION
+    if [[ $3 == 'lmsuggest doctor' ]]; then
+      local active=0
+      [[ -n $_AS_TOKEN || -n $_AS_PANE ]] && active=1
+      export LMSUGGEST_DOCTOR="$_AS_PAUSED:$_AS_TRACK:$_AS_CAPTURE:$active"
+    fi
     return 0
   fi
   [[ -n $_AS_FD && -n $1 ]] || return 0
@@ -135,7 +142,7 @@ _as_before() {
 }
 _as_after() {
   local rc=$?
-  unset LMSUGGEST_SESSION
+  unset LMSUGGEST_SESSION LMSUGGEST_DOCTOR
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
     if [[ -n $_AS_BOUNDARY ]]; then

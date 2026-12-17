@@ -61,6 +61,49 @@ def cli(env, action):
     return subprocess.run([BIN, action], env=env, timeout=5, check=True, capture_output=True)
 
 
+def check_doctor(env, root):
+    state = root/'doctor-state'
+    model = root/'local.gguf'
+    server = root/'llama-server'
+    env = dict(env, LMSUGGEST_HOME=str(state), LMSUGGEST_MODEL=str(model),
+               LMSUGGEST_LLAMA_SERVER=str(server), LMSUGGEST_STATS='1')
+
+    def report(shell=None):
+        text = shell.run('lmsuggest doctor') if shell else cli(env, 'doctor').stdout
+        return ' '.join(text.decode().split())
+
+    cold = report()
+    assert 'daemon yes no no' in cold and 'llama-server no no no' in cold, cold
+    assert 'GGUF model no - no' in cold and not state.exists(), cold
+    model.touch()
+    server.touch()
+    try:
+        cli(env, 'start')
+        server.unlink()
+        server.symlink_to(ZSH)
+        stale = report()
+        assert 'llama-server yes no no' in stale and 'GGUF model yes - no' in stale, stale
+        cli(env, 'stop')
+        cli(env, 'start')
+        idle = report()
+        assert 'llama-server yes no yes' in idle and 'GGUF model yes - yes' in idle, idle
+        cli(env, 'stop')
+
+        shell = Shell(dict(env, LMSUGGEST_MODEL=str(root/'absent')), root)
+        try:
+            active = report(shell)
+            assert 'daemon yes yes yes' in active and 'zsh integration yes yes yes' in active, active
+            assert 'capture (pty) yes yes yes' in active and 'stats yes yes yes' in active, active
+            shell.run('lmsuggest-pause')
+            paused = report(shell)
+            assert 'zsh integration yes yes no' in paused and 'stats yes no yes' in paused, paused
+            assert 'capture (pty) yes no yes' in paused, paused
+        finally:
+            shell.close()
+    finally:
+        cli(env, 'stop')
+
+
 def measure_suggestion(shell, repeat):
     samples = []
     for i in range(20 if repeat else 1):
@@ -596,9 +639,10 @@ zle -N zle-line-pre-redraw track_redraw
         shell.run('true')
         shell.close()
         assert (root/'initializations').read_text().count('init') == 4
-
-        # Multiplexers derive automatic titles from the outer PTY's foreground job.
+        
         (root/'.zshrc').write_text(startup)
+        check_doctor(env, root)
+        # Multiplexers derive automatic titles from the outer PTY's foreground job.
         for mux in ({'TMUX': '/tmp/tmux-test,1,0'}, {'HERDR_ENV': '1'},
                     {'TERM': 'xterm-kitty'}, {'TERM_PROGRAM': 'WezTerm'}):
             shell = Shell(dict(env, **mux), root)
