@@ -150,6 +150,9 @@ For `LMSUGGEST_WORK=embedding` or `both`, set `LMSUGGEST_VECTORS` before daemon 
 Set `LMSUGGEST_WORK=structure` before initialization to retrieve similar operations by project, status and argument shape from up to 256 typed pairs in this session. Pause, clear and exit discard examples. Compare with `lmsuggest eval --synthetic --work structure`; ordinary history lacks input provenance.
 
 ```sh
+lmsuggest learn lora on    # prospective consent, independent of stats
+lmsuggest eval --lora      # train and compare offline; never activates a version
+lmsuggest learn lora off   # revoke and erase personal examples and versions
 lmsuggest eval ./history.zsh
 lmsuggest eval --corpus          # synthetic-copy-v1; add --llm for a running local model
 lmsuggest eval --corpus --distill copy.json   # offline experiment; new file only

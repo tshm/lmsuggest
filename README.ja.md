@@ -156,6 +156,9 @@ eval "$(lmsuggest init zsh)"
 ## 履歴で予測を比較する
 
 ```sh
+lmsuggest learn lora on    # 以降の実行が対象。統計とは別の同意
+lmsuggest eval --lora      # オフライン学習と比較。自動適用なし
+lmsuggest learn lora off   # 同意撤回と学習例・個人版の削除
 lmsuggest eval ./history.zsh
 lmsuggest eval --corpus          # synthetic-copy-v1。起動済みのローカルモデルは --llm で比較
 lmsuggest eval --corpus --distill copy.json   # 合成例の蒸留実験。新規ファイルのみ

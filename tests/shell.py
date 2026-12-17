@@ -277,6 +277,41 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
         cli(env, 'stop')
 
 
+def check_adapter(env, root):
+    env = dict(env, LMSUGGEST_HOME=str(root/'personal'), LMSUGGEST_NO_PTY='1',
+               LMSUGGEST_STATS='0', HISTORY_IGNORE='print private*')
+    def run(*args, ok=True):
+        p = subprocess.run([BIN, *args], env=env, timeout=5, capture_output=True)
+        assert (p.returncode == 0) == ok, p
+        return p.stdout + p.stderr
+    shell = Shell(env, root)
+    try:
+        shell.run('print earlier')
+        assert b'no consent' in run('eval', '--lora', ok=False)
+        run('learn', 'lora', 'on')
+        for line in ['false', 'print private-data', ' print hidden', 'lmsuggest-pause',
+                     'print paused', 'lmsuggest-resume']:
+            shell.run(line)
+        assert b'0/10' in run('eval', '--lora')
+        # Keep the leader below the history frequency cap in both held-out blocks.
+        for line in ['print legacy'] * 7 + ['print recent'] * 5 + ['print recent', 'pwd', 'true', 'pwd'] * 2:
+            shell.run(line)
+        shell.type(b'print rec')
+        shell.wait_for(b'ent')
+        shell.run('\x1b[C')
+        shell.type(b'print rec')
+        shell.wait_for(b'ent')
+        shell.run('\x1b[C-edited')
+        assert b'incompatible' in run('eval', '--lora', 'other', ok=False)
+        report = run('eval', '--lora')
+        assert b'events=20' in report and b'eligible=true not applied' in report, report
+        run('learn', 'lora', 'off')
+        assert b'no consent' in run('eval', '--lora', ok=False)
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_work(env, root):
     student = root/'student.json'
     for mode in ['--distill', '--student']:
@@ -981,6 +1016,7 @@ zle -N zle-line-pre-redraw track_redraw
             shell.close()
         check_lookahead(env, root)
         check_work(env, root)
+        check_adapter(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:
         if (state/'daemon.sock').exists():

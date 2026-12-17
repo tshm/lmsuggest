@@ -1,4 +1,5 @@
 pub mod stats;
+mod learning;
 
 use crate::{sensitive, Candidate, Event};
 use rusqlite::{params, Connection, Result};
@@ -159,6 +160,12 @@ impl Store {
                  source TEXT, micros INTEGER, shown INTEGER, full INTEGER, partial INTEGER,
                  rejected INTEGER, edited INTEGER, saved INTEGER, PRIMARY KEY(source,micros)
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS consent(kind TEXT PRIMARY KEY,epoch BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS lessons(kind TEXT NOT NULL,data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS adapters(
+                 version INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,base TEXT NOT NULL,
+                 weights TEXT NOT NULL,report TEXT NOT NULL,passed INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY);",
         )?;
         // Imported and pre-opt-in history has unknown provenance, not typed input.
@@ -343,6 +350,7 @@ impl Store {
             "PRAGMA synchronous=FULL;
             BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage;
             DELETE FROM output_examples;
+            DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters;
             INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA synchronous=NORMAL;",

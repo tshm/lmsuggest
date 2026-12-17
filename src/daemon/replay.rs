@@ -784,7 +784,7 @@ fn query(conn: &mut BufReader<UnixStream>, prompt: String, input: &str) -> Resul
     if ok { Ok(reply) } else { Err(reply.into()) }
 }
 
-fn prefix(command: &str) -> &str {
+pub(super) fn prefix(command: &str) -> &str {
     // Stop before the last shell word, including when it contains quoted spaces.
     for (i, _) in command.trim_end().rmatch_indices(' ') {
         let head = &command[..=i];
@@ -801,6 +801,7 @@ fn prefix(command: &str) -> &str {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|a| a == "--lora") { return adapt::evaluate(&args[1..]); }
     if args.first().is_some_and(|arg| arg == "--corpus") { return corpus::run(&args[1..]); }
     let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm [--lookahead-ms N] | --select] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
     let mut selection = false;

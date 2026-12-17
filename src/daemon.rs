@@ -19,6 +19,7 @@ mod evaluation;
 mod patterns;
 mod work;
 mod transform;
+mod adapt;
 use work::Workflows;
 use patterns::Patterns;
 pub mod replay;
@@ -208,6 +209,7 @@ impl Explanation {
 
 #[derive(Default)]
 struct Session {
+    eligible_seq: Option<String>,
     work: Workflows,
     aliases: String,
     commands: String,
@@ -256,6 +258,7 @@ impl Session {
 
     fn reset(&mut self) {
         self.work.rules.cancel();
+        self.eligible_seq = None;
         let mode = std::mem::take(&mut self.work.mode);
         self.work = Workflows::default();
         self.work.mode = mode;
@@ -357,6 +360,16 @@ impl State {
                 }
                 self.store.forget_output(project(cwd))?;
                 (&*conn).write_all(b"ok\n")?;
+            }
+            ["learn", "lora", state @ ("on" | "off")] => {
+                self.store.consent("lora", *state == "on")?;
+                for session in self.sessions.values_mut() { session.eligible_seq = None; }
+                writeln!(&*conn, "ok")?;
+            }
+            ["eligible", sid, seq] => {
+                if let Some(session) = self.sessions.get_mut(*sid) {
+                    session.eligible_seq = Some(seq.to_string());
+                }
             }
             ["clear"] => {
                 self.store.clear()?;
@@ -531,6 +544,9 @@ impl State {
                     }
                 }
                 self.store.record(&event, root, previous, stamp, Some(origin))?;
+                if s.eligible_seq.take().as_deref() == Some(*seq) && status == 0 && typed && !is_ssh(line) {
+                    self.store.lesson("lora", &serde_json::to_string(&(line, root, stamp))?)?;
+                }
                 s.work.advance(root, &event, typed);
                 s.gap = false;
                 if typed && status == 0 {

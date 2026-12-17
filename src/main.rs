@@ -150,7 +150,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v6";
+const PROTOCOL: &str = "hello-v7";
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -293,6 +293,18 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
             print!("{response}");
         }
+        Some("learn") => {
+            if args.len() != 3 || args[1] != "lora" || !matches!(args[2].as_str(), "on" | "off") {
+                return Err("usage: lmsuggest learn lora on|off".into());
+            }
+            start()?;
+            let mut conn = UnixStream::connect(socket())?;
+            conn.set_read_timeout(Some(Duration::from_secs(5)))?;
+            writeln!(conn, "learn\tlora\t{}", args[2])?;
+            let mut reply = String::new();
+            BufReader::new(conn).read_line(&mut reply)?;
+            if reply != "ok\n" { return Err("consent change failed".into()); }
+        }
         Some(cmd @ ("clear" | "stop")) => {
             if cmd == "clear" {
                 start()?;
@@ -314,7 +326,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | doctor | start | stop | clear | why | patterns | forget-patterns | stats | eval | download | check-llm | update");
+            println!("lmsuggest init zsh | doctor | start | stop | clear | why | patterns | forget-patterns | stats | learn | eval | download | check-llm | update");
         }
     }
     Ok(0)

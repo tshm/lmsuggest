@@ -135,13 +135,14 @@ _as_before() {
       esac
     done
   fi
-  [[ -n $_AS_TOKEN || -n $_AS_PANE ]] || return 0
   # Exclude interactive, nested, compound and sensitive commands, including aliases.
   for word in ${(z)3}; do
     case ${word:t} in
       ssh|ssh-copy-id|mosh|scp|sftp|sudo|su|doas|login|*sh|env|printenv|set|read|fc|history|less|more|man|vim|vi|nvim|emacs|nano|top|htop|tmux|screen|gpg|pass|op|vault|*'&'*|*';'*|*'|'*|*'$('*|*'`'*|*'.env'*|*'.ssh'*|*'id_rsa'*|*'id_ed25519'*) return 0;;
     esac
   done
+  [[ $1 == lmsuggest\ * ]] || _as_send eligible $_AS_SESSION $_AS_SEQ
+  [[ -n $_AS_TOKEN || -n $_AS_PANE ]] || return 0
   if [[ -n $_AS_PANE ]]; then
     _AS_BOUNDARY=$(_as_snapshot begin <<< "$_AS_CMD")
   else
