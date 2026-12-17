@@ -2,6 +2,9 @@ use super::*;
 use std::collections::HashSet;
 
 const GROUPS: [&str; 4] = ["all", "unseen-arg", "after-failure", "ambiguous"];
+const PERSONAL: usize = 5;
+const CURRENT: usize = 6;
+const CONTEXT: usize = 2;
 const MODES: [&str; 7] = ["history", "previous", "context", "context+llm", "fallback", "personal", "personal+llm"];
 
 #[derive(Default, Clone, Copy)]
@@ -31,6 +34,10 @@ struct Outcome {
 }
 
 impl Outcome {
+    fn before(self, elapsed: u128, budget: u64) -> Self {
+        if elapsed < u128::from(budget) { self } else { Self { shown: false, rank: None } }
+    }
+
     fn correct(self) -> bool {
         self.shown && self.rank == Some(0)
     }
@@ -57,7 +64,7 @@ impl Outcome {
 
 impl Score {
     fn model(&mut self, baseline: &[Outcome; 3], remaining: usize, combined: Option<(Outcome, u128)>, budget: u64, reference: bool) {
-        let mut outcome = baseline[2];
+        let mut outcome = baseline[CONTEXT];
         if let Some((reply, ms)) = combined {
             self.calls += 1;
             self.latency_ms += ms;
@@ -117,22 +124,44 @@ impl Report {
         personal: Outcome,
         current_call: bool,
         budget: u64,
+        elapsed: [u128; 4],
     ) {
+        let reference = personal.before(elapsed[3], budget).correct();
+        let mut timed = baseline;
+        for (outcome, ms) in timed.iter_mut().zip(elapsed) {
+            *outcome = outcome.before(ms, budget);
+        }
         for (scores, include) in self.scores.iter_mut().zip(groups) {
             if !include {
                 continue;
             }
-            let reference = personal.correct();
-            for (score, outcome) in scores.iter_mut().zip(&baseline) {
-                score.add(outcome, remaining, reference);
+            for (i, score) in scores.iter_mut().enumerate() {
+                let fast = match i {
+                    PERSONAL | CURRENT => 3,
+                    3 | 4 => CONTEXT,
+                    _ => i,
+                };
+                let original = if fast == 3 { personal } else { baseline[fast] };
+                let result = original.before(elapsed[fast], budget);
+                if original.correct() {
+                    score.timely_hits += usize::from(result.correct());
+                    score.late_hits += usize::from(!result.correct());
+                }
+                let enabled = match i {
+                    3 => true,
+                    4 => fallback,
+                    CURRENT => current_call,
+                    _ => false,
+                };
+                if enabled && elapsed[fast] < u128::from(budget) {
+                    let mut base = timed;
+                    base[CONTEXT] = result;
+                    let reply = combined.map(|(outcome, ms)| (outcome, ms + elapsed[fast]));
+                    score.model(&base, remaining, reply, budget, reference);
+                } else {
+                    score.add(&result, remaining, reference);
+                }
             }
-            for (score, enabled) in scores[3..].iter_mut().zip([true, fallback]) {
-                score.model(&baseline, remaining, combined.filter(|_| enabled), budget, reference);
-            }
-            scores[5].add(&personal, remaining, reference);
-            let mut current = baseline;
-            current[2] = personal;
-            scores[6].model(&current, remaining, combined.filter(|_| current_call), budget, reference);
         }
     }
 
@@ -145,9 +174,13 @@ impl Report {
         }
     }
 
-    fn print(&self, with_model: bool, budget: Option<u64>) {
+    fn print(&self, with_model: bool, budget: Option<u64>, synthetic: bool) {
         println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only\tcalls\tlate\tmean_ms\tgained\tlost\ttimely_hits\tlate_hits");
         for (group, scores) in GROUPS.iter().zip(&self.scores) {
+            if !synthetic && *group == "after-failure" {
+                println!("after-failure\tNA (exit status unavailable)");
+                continue;
+            }
             for (mode, s) in MODES.iter().zip(scores) {
                 if !with_model && matches!(*mode, "context+llm" | "fallback" | "personal+llm") { continue; }
                 println!(
@@ -179,8 +212,8 @@ impl Report {
         if !with_model {
             println!("LLM not evaluated; add --llm to include the local model.");
         }
-        let fast = self.scores[0][5];
-        let current = self.scores[0][6];
+        let fast = self.scores[0][PERSONAL];
+        let current = self.scores[0][CURRENT];
         let verdict = if with_model && current.calls > 0 &&
             (current.saved <= fast.saved || current.wrong > fast.wrong) { "reject" } else { "pending" };
         println!("Replay vs personal (not acceptance): rollout={verdict} (requires held-out saved_keys increase, no extra wrong displays, safety and stability checks)");
@@ -312,16 +345,22 @@ impl Replay {
             aliases: "",
             commands: "",
         };
+        let start = Instant::now();
         let mut history = vec![];
         self.history.db.rank(&mut history, input, "", None, self.stamp)?;
         select(&mut history, input);
+        let history_ms = start.elapsed().as_millis();
+        let start = Instant::now();
         let mut previous = match self.previous() {
             Some(cmd) => self.history.db.successors(input, cmd)?,
             None => vec![],
         };
         select(&mut previous, input);
+        let previous_ms = start.elapsed().as_millis();
+        let start = Instant::now();
         let predictor = self.history.predictor(&self.recent, self.stamp);
         let (fast, filtered, from_column) = predictor.rank(&ctx, None)?;
+        let context_ms = start.elapsed().as_millis();
         let ambiguous = tied(&fast);
         // A transferred argument is known to the producer but new to the consumer.
         let mut words = shlex::Shlex::new(expected);
@@ -339,7 +378,9 @@ impl Replay {
             && !input.contains(crate::SHELL_OPERATORS);
         let allowed = fast.len() < CHOICE_LIMIT && model_allowed_in_context(&ctx, ambiguous, filtered, from_column);
         let fallback = legacy && fast.is_empty() && allowed;
+        let start = Instant::now();
         let (personal, removed, _) = predictor.rank(&ctx, Some(&self.patterns))?;
+        let personal_ms = start.elapsed().as_millis();
         // Personal rules can add candidates but never remove a safe fast candidate.
         let current_call = fallback && personal.is_empty() && removed == 0;
         let personal = Outcome::new(&personal, expected);
@@ -379,6 +420,7 @@ impl Replay {
             personal,
             current_call,
             self.budget,
+            [history_ms, previous_ms, context_ms, personal_ms],
         );
         Ok(())
     }
@@ -526,13 +568,23 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let output = if source == "--synthetic" { "synthetic" } else { "NA (status assumed successful)" };
     println!("Dataset={source:?} holdout={} terminal_output={output}", holdout.map_or("NA".into(), |n| n.to_string()));
-    replay.report.print(with_model, edits.is_none().then_some(replay.budget));
+    replay.report.print(with_model, edits.is_none().then_some(replay.budget), source == "--synthetic");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immediate_edit_excludes_even_a_correct_fast_suggestion() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.edits = Some(vec![500, 0]);
+        replay.history(&b"echo first\necho first\n"[..]).unwrap();
+        for s in &replay.report.scores[0][PERSONAL..] {
+            assert_eq!((s.shown, s.saved, s.top3, s.late_hits), (0, 0, 0, 1));
+        }
+    }
 
     #[test]
     fn holdout_uses_sorted_prior_events_and_each_edits_deadline() {
@@ -680,11 +732,11 @@ mod tests {
         let absent = Outcome::new(&[], expected);
         let hit = absent.with_reply(0, "pkg info ", expected, expected.into());
         let groups = [true, true, true, false];
-        report.add(groups, 6, [absent; 3], Some((hit, 499)), true, absent, true, 500);
-        report.add(groups, 6, [hit, absent, absent], Some((hit, 500)), true, absent, true, 500);
-        report.add(groups, 6, [hit; 3], Some((hit, 200)), false, hit, false, 500);
+        report.add(groups, 6, [absent; 3], Some((hit, 499)), true, absent, true, 500, [0; 4]);
+        report.add(groups, 6, [hit, absent, absent], Some((hit, 500)), true, absent, true, 500, [0; 4]);
+        report.add(groups, 6, [hit; 3], Some((hit, 200)), false, hit, false, 500, [0; 4]);
         let current = report.scores[0][6];
-        assert_eq!((current.gained, current.lost, current.timely_hits, current.late_hits), (1, 0, 1, 1));
+        assert_eq!((current.gained, current.lost, current.timely_hits, current.late_hits), (1, 0, 2, 1));
         let fallback = report.scores[0][4];
         assert_eq!((fallback.calls, fallback.late, fallback.top1, fallback.llm_only), (2, 1, 2, 1));
         assert_eq!(report.scores[0][3].calls, 3);
