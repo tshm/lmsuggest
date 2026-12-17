@@ -1062,6 +1062,7 @@ fn client(conn: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
 }
 
 pub fn serve() -> Result<()> {
+    work::preload();
     let lock = File::create(home().join("daemon.lock"))?;
     lock.try_lock()?;
     let store = Store::open(&home().join("history.sqlite3"))?;

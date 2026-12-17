@@ -221,21 +221,27 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
 
 
 def check_work(env, root):
-    env = dict(env, LMSUGGEST_WORK='structure', LMSUGGEST_NO_PTY='1',
+    vectors = root/'operations.vec'
+    vectors.write_text('verify 1 0\ncheck 0.99 0.01\npublish 0 1\n')
+    for mode in ['structure', 'embedding', 'both']:
+        output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', mode],
+                                         env=dict(env, LMSUGGEST_VECTORS=str(vectors)))
+        assert (b'gained=1 ' if mode == 'structure' else b'gained=2 ') in output, output
+    env = dict(env, LMSUGGEST_WORK='both', LMSUGGEST_VECTORS=str(vectors), LMSUGGEST_NO_PTY='1',
                LMSUGGEST_HOME=str(root/'work-state'))
     shell = Shell(env, root)
     try:
         for name in ['alpha', 'beta']:
-            shell.run('false feature/'+name)
+            shell.run('false verify feature/'+name)
             shell.run('print diagnose '+name)
-        shell.run('false feature/gamma')
+        shell.run('false check feature/gamma')
         shell.type(b'print diagnose ')
         shell.wait_for(b'gamma')
         shell.type(b'\x18\x05')
-        shell.wait_for(b'similar work')
+        shell.wait_for(b'embedding')
         shell.run('\x15lmsuggest-pause')
         shell.run('lmsuggest-resume')
-        shell.run('false feature/delta')
+        shell.run('false check feature/delta')
         shell.type(b'print diagnose ')
         shell.wait_for(b'print diagnose ')
         shell.type(b'\x18\x02')
@@ -244,7 +250,8 @@ def check_work(env, root):
         shell.close()
         cli(env, 'stop')
         shell = Shell(env, root)
-        shell.run('false feature/again')
+        assert vectors.is_file()
+        shell.run('false check feature/again')
         shell.type(b'print diagnose ')
         shell.wait_for(b'print diagnose ')
         shell.type(b'\x18\x02')

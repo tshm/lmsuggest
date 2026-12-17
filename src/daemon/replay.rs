@@ -612,6 +612,10 @@ impl Replay {
                 self.compare("ci diagnose ", &expected)?;
                 self.observe(expected, 0, "")?;
             }
+            self.observe("ci check feature/widget".into(), 1, "")?;
+            self.compare("ci diagnose ", "ci diagnose widget")?;
+            self.observe("ci publish feature/other".into(), 1, "")?;
+            self.compare("ci diagnose ", "")?;
             self.observe("ci verify feature/elsewhere".into(), 1, "")?;
             self.project = "other".into();
             self.compare("ci diagnose ", "")?;
@@ -779,8 +783,8 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     replay.selection = selection;
     if let Some(mode) = work {
-        if source != "--synthetic" || mode != "structure" {
-            return Err("use --synthetic --work structure (ordinary history lacks input origin)".into());
+        if source != "--synthetic" || !matches!(mode, "structure" | "embedding" | "both") {
+            return Err("use --synthetic --work structure|embedding|both (ordinary history lacks input origin)".into());
         }
         replay.work.mode = mode.into();
     }

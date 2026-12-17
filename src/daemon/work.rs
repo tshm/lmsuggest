@@ -6,6 +6,42 @@ pub(super) struct Workflows {
     examples: VecDeque<Example>,
 }
 
+type Vectors = HashMap<String, Vec<f32>>;
+
+fn load_vectors() -> Option<Vectors> {
+    let path = std::env::var_os("LMSUGGEST_VECTORS")?;
+    let file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() || file.metadata().ok()?.len() > 16 * 1024 * 1024 { return None; }
+    let mut vectors = Vectors::new();
+    let mut width = None;
+    for row in BufReader::new(file).lines() {
+        let row = row.ok()?;
+        let mut fields = row.split_whitespace();
+        let word = fields.next()?;
+        let mut v = fields.map(str::parse::<f32>).collect::<std::result::Result<Vec<_>, _>>().ok()?;
+        let norm = v.iter().map(|x| x*x).sum::<f32>().sqrt();
+        if !norm.is_finite() || norm == 0. || *width.get_or_insert(v.len()) != v.len() { return None; }
+        for x in &mut v { *x /= norm; }
+        vectors.insert(word.into(), v);
+    }
+    (!vectors.is_empty()).then_some(vectors)
+}
+
+static VECTORS: LazyLock<Option<Vectors>> = LazyLock::new(load_vectors);
+
+pub(super) fn preload() {
+    LazyLock::force(&VECTORS);
+}
+
+fn similar(a: &str, b: &str) -> bool {
+    let Some(vectors) = VECTORS.as_ref() else { return false };
+    let (Some((a, sa)), Some((b, sb))) = (a.rsplit_once(' '), b.rsplit_once(' ')) else { return false };
+    let (Some((ta, a)), Some((tb, b))) = (a.rsplit_once(' '), b.rsplit_once(' ')) else { return false };
+    if ta != tb || sa != sb { return false; }
+    let (Some(va), Some(vb)) = (vectors.get(a), vectors.get(b)) else { return false };
+    va.iter().zip(vb).map(|(x,y)| x*y).sum::<f32>() >= 0.9
+}
+
 struct Example {
     project: String,
     shape: String,
@@ -30,7 +66,7 @@ fn shape(line: &str) -> Option<(String, &str)> {
 
 impl Workflows {
     pub fn observe(&mut self, project: &str, source: &Event, next: &str) {
-        if self.mode != "structure" { return; }
+        if !matches!(self.mode.as_str(), "structure" | "embedding" | "both") { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
         let Some((target, arg)) = next.rsplit_once(' ') else { return };
         if arg != value || target.contains(crate::SHELL_OPERATORS) || is_ssh(next) { return; }
@@ -40,18 +76,31 @@ impl Workflows {
     }
 
     pub(super) fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
-        if self.mode != "structure" { return; }
+        if !matches!(self.mode.as_str(), "structure" | "embedding" | "both") { return; }
         let Some((shape, value)) = shape(&source.command) else { return };
-        let mut seen = HashMap::new();
+        let Some((head, _)) = input.rsplit_once(' ') else { return };
+        let mut first = None;
+        let mut semantic = false;
+        let mut structural = false;
         for ex in &self.examples {
-            if ex.project != project || ex.status != source.status || ex.shape != shape { continue; }
-            if input.rsplit_once(' ').map(|(head, _)| head) != Some(ex.target.as_str()) { continue; }
-            let first = seen.entry(&ex.target).or_insert(&ex.sample);
-            if **first == ex.sample { continue; }
-            let line = format!("{} {value}", ex.target);
+            if ex.project != project || ex.status != source.status || head != ex.target { continue; }
+            let exact = ex.shape == shape;
+            let embedded = self.mode != "structure" && similar(&shape, &ex.shape);
+            if !embedded && !exact { continue; }
+            semantic |= embedded && (!exact || self.mode == "embedding");
+            structural |= exact;
+            if first.is_none() { first = Some(&ex.sample); continue; }
+            if first == Some(&ex.sample) { continue; }
+            let line = format!("{head} {value}");
             if line.len() > input.len() && line.starts_with(input) {
-                items.push(Candidate::new(line, "similar work · same project structure".into(), 98.).sourced(Source::Personal));
+                let (method, score) = match (structural, semantic) {
+                    (true, true) if self.mode == "both" => ("structure + embedding", 99.),
+                    (_, true) => ("embedding", 96.),
+                    _ => ("structure", 98.),
+                };
+                items.push(Candidate::new(line, format!("similar work · {method}"), score).sourced(Source::Personal));
             }
+            break;
         }
     }
 }
