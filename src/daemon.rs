@@ -286,6 +286,11 @@ impl State {
                 let status = (self.sessions.contains_key(*sid), self.worker.is_some(), self.server.running()?);
                 writeln!(&*conn, "{}", serde_json::json!(status))?;
             }
+            ["eval-info"] => {
+                let path = model::model_path();
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                writeln!(&*conn, "{}", serde_json::json!([file, self.server.running()?]))?;
+            }
             ["eval-model"] => {
                 let status = if self.worker.is_none() { "disabled" } else if model::terllm() { "terllm" } else { "ready" };
                 writeln!(&*conn, "{status}")?;

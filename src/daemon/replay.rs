@@ -2,7 +2,7 @@ use super::*;
 use std::collections::HashSet;
 
 const GROUPS: [&str; 4] = ["all", "unseen-arg", "after-failure", "ambiguous"];
-const MODES: [&str; 6] = ["history", "previous", "context", "context+llm", "fallback", "personal"];
+const MODES: [&str; 7] = ["history", "previous", "context", "context+llm", "fallback", "personal", "personal+llm"];
 
 #[derive(Default, Clone, Copy)]
 struct Score {
@@ -18,6 +18,10 @@ struct Score {
     calls: usize,
     late: usize,
     latency_ms: u128,
+    gained: usize,
+    lost: usize,
+    timely_hits: usize,
+    late_hits: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +31,10 @@ struct Outcome {
 }
 
 impl Outcome {
+    fn correct(self) -> bool {
+        self.shown && self.rank == Some(0)
+    }
+
     fn new(items: &[Candidate], expected: &str) -> Self {
         Self {
             shown: !items.is_empty() && !tied(items),
@@ -48,29 +56,33 @@ impl Outcome {
 }
 
 impl Score {
-    fn model(&mut self, baseline: &[Outcome; 3], remaining: usize, combined: Option<(Outcome, u128)>, budget: u64) {
+    fn model(&mut self, baseline: &[Outcome; 3], remaining: usize, combined: Option<(Outcome, u128)>, budget: u64, reference: bool) {
         let mut outcome = baseline[2];
         if let Some((reply, ms)) = combined {
             self.calls += 1;
             self.latency_ms += ms;
             if ms >= budget as u128 {
                 self.late += 1;
+                self.late_hits += usize::from(reply.correct() && !outcome.correct());
             } else {
+                self.timely_hits += usize::from(reply.correct() && !outcome.correct());
                 outcome = reply;
                 if outcome.rank.is_some() && baseline.iter().all(|b| b.rank.is_none()) {
                     self.llm_only += 1;
                 }
             }
         }
-        self.add(&outcome, remaining);
+        self.add(&outcome, remaining, reference);
     }
 
-    fn add(&mut self, outcome: &Outcome, remaining: usize) {
+    fn add(&mut self, outcome: &Outcome, remaining: usize, reference: bool) {
         self.cases += 1;
         self.targets += usize::from(remaining > 0);
         self.remaining += remaining;
         self.shown += usize::from(outcome.shown);
-        let correct = outcome.shown && outcome.rank == Some(0);
+        let correct = outcome.correct();
+        self.gained += usize::from(correct && !reference);
+        self.lost += usize::from(!correct && reference);
         self.top1 += usize::from(correct);
         self.wrong += usize::from(outcome.shown && !correct);
         if let Some(rank) = outcome.rank {
@@ -84,11 +96,14 @@ impl Score {
 
 #[derive(Default)]
 struct Report {
-    scores: [[Score; 6]; 4],
+    scores: [[Score; 7]; 4],
     legacy_calls: usize,
     fallback_calls: usize,
     requests: usize,
     explicit: Score,
+    first_ms: Option<u128>,
+    subsequent_ms: u128,
+    subsequent_calls: u128,
 }
 
 impl Report {
@@ -99,36 +114,63 @@ impl Report {
         baseline: [Outcome; 3],
         combined: Option<(Outcome, u128)>,
         fallback: bool,
+        personal: Outcome,
+        current_call: bool,
         budget: u64,
     ) {
         for (scores, include) in self.scores.iter_mut().zip(groups) {
             if !include {
                 continue;
             }
+            let reference = personal.correct();
             for (score, outcome) in scores.iter_mut().zip(&baseline) {
-                score.add(outcome, remaining);
+                score.add(outcome, remaining, reference);
             }
             for (score, enabled) in scores[3..].iter_mut().zip([true, fallback]) {
-                score.model(&baseline, remaining, combined.filter(|_| enabled), budget);
+                score.model(&baseline, remaining, combined.filter(|_| enabled), budget, reference);
             }
+            scores[5].add(&personal, remaining, reference);
+            let mut current = baseline;
+            current[2] = personal;
+            scores[6].model(&current, remaining, combined.filter(|_| current_call), budget, reference);
         }
     }
 
-    fn print(&self, with_model: bool, budget: u64) {
-        println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only\tcalls\tlate\tmean_ms");
+    fn record_latency(&mut self, ms: u128) {
+        if self.first_ms.is_none() {
+            self.first_ms = Some(ms);
+        } else {
+            self.subsequent_ms += ms;
+            self.subsequent_calls += 1;
+        }
+    }
+
+    fn print(&self, with_model: bool, budget: Option<u64>) {
+        println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only\tcalls\tlate\tmean_ms\tgained\tlost\ttimely_hits\tlate_hits");
         for (group, scores) in GROUPS.iter().zip(&self.scores) {
             for (mode, s) in MODES.iter().zip(scores) {
-                if !with_model && matches!(*mode, "context+llm" | "fallback") { continue; }
+                if !with_model && matches!(*mode, "context+llm" | "fallback" | "personal+llm") { continue; }
                 println!(
-                    "{group}\t{mode}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}/{}\t{}\t{}\t{}\t{}",
+                    "{group}\t{mode}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}/{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     s.cases, s.top1, s.targets, s.top3, s.targets, s.shown, s.cases,
                     s.wrong, s.saved, s.remaining, s.llm_only, s.calls, s.late,
-                    s.latency_ms.checked_div(s.calls as u128).unwrap_or_default()
+                    s.latency_ms.checked_div(s.calls as u128).map_or("NA".into(), |n| n.to_string()),
+                    s.gained, s.lost, s.timely_hits, s.late_hits
                 );
             }
         }
-        println!("Simulated next input: {budget} ms; eligible calls: context+llm={}, fallback={}", self.legacy_calls, self.fallback_calls);
-        if self.requests > 0 {
+        match budget {
+            Some(ms) => println!("Simulated next input: {ms} ms; observed_next_edit=NA"),
+            None => println!("Next edit: supplied per-event intervals (ms)"),
+        }
+        println!("Eligible calls: context+llm={}, fallback={}", self.legacy_calls, self.fallback_calls);
+        if with_model {
+            let warm = self.subsequent_ms.checked_div(self.subsequent_calls);
+            println!("Shared inference: first_ms={} subsequent_mean_ms={}",
+                self.first_ms.map_or("NA".into(), |v| v.to_string()),
+                warm.map_or("NA".into(), |v| v.to_string()));
+        }
+        if self.requests > 0 && with_model {
             let s = &self.explicit;
             println!("Explicit requests: {}; calls={} late={} mean_ms={} llm_only={} wrong={} saved_keys={}",
                 self.requests, s.calls, s.late, s.latency_ms.checked_div(s.calls as u128).unwrap_or_default(),
@@ -137,6 +179,11 @@ impl Report {
         if !with_model {
             println!("LLM not evaluated; add --llm to include the local model.");
         }
+        let fast = self.scores[0][5];
+        let current = self.scores[0][6];
+        let verdict = if with_model && current.calls > 0 &&
+            (current.saved <= fast.saved || current.wrong > fast.wrong) { "reject" } else { "pending" };
+        println!("Replay vs personal (not acceptance): rollout={verdict} (requires held-out saved_keys increase, no extra wrong displays, safety and stability checks)");
     }
 }
 
@@ -153,6 +200,8 @@ struct Replay {
     stamp: u64,
     model: Option<BufReader<UnixStream>>,
     budget: u64,
+    edits: Option<Vec<u64>>,
+    holdout: Option<usize>,
     report: Report,
 }
 
@@ -181,6 +230,15 @@ impl Replay {
             if !matches!(status.trim(), "ready" | "terllm") {
                 return Err("--llm requires a local GGUF model and llama-server; restart the daemon after installation".into());
             }
+            writeln!(conn.get_mut(), "eval-info")?;
+            status.clear();
+            conn.read_line(&mut status)?;
+            let (file, running): (String, bool) = serde_json::from_str(&status)?;
+            let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+            let machine = cpu.lines().find_map(|line| line.strip_prefix("model name")
+                .and_then(|s| s.split_once(':')).map(|(_, name)| name.trim())).unwrap_or(std::env::consts::ARCH);
+            let details = if file == "terllm-v5-q4_k_m.gguf" { "v5 Q4_K_M" } else { "NA" };
+            println!("Model={file:?} version/quantization={details} cpu={machine} already_running={running}");
             Some(conn)
         } else {
             None
@@ -196,6 +254,8 @@ impl Replay {
             stamp: 1,
             model,
             budget: 500,
+            edits: None,
+            holdout: None,
             report: Report::default(),
         })
     }
@@ -279,6 +339,10 @@ impl Replay {
             && !input.contains(crate::SHELL_OPERATORS);
         let allowed = fast.len() < CHOICE_LIMIT && model_allowed_in_context(&ctx, ambiguous, filtered, from_column);
         let fallback = legacy && fast.is_empty() && allowed;
+        let (personal, removed, _) = predictor.rank(&ctx, Some(&self.patterns))?;
+        // Personal rules can add candidates but never remove a safe fast candidate.
+        let current_call = fallback && personal.is_empty() && removed == 0;
+        let personal = Outcome::new(&personal, expected);
         let explicit = request && allowed && !fast.is_empty() && self.budget > 0;
         self.report.legacy_calls += usize::from(legacy);
         self.report.fallback_calls += usize::from(fallback);
@@ -286,7 +350,9 @@ impl Replay {
         let combined = if let Some(model) = self.model.as_mut().filter(|_| legacy) {
             let start = Instant::now();
             let reply = generate(model, &ctx, &fast)?;
-            let ms = start.elapsed().as_millis() + delay as u128;
+            let elapsed = start.elapsed().as_millis();
+            self.report.record_latency(elapsed);
+            let ms = elapsed + delay as u128;
             Some((baseline[2].with_reply(fast.len(), input, expected, reply), ms))
         } else {
             None
@@ -298,25 +364,20 @@ impl Replay {
                 let start = Instant::now();
                 let reply = generate(model, &ctx, &[])?;
                 let ms = start.elapsed().as_millis();
+                self.report.record_latency(ms);
                 let outcome = baseline[2].with_reply(fast.len(), input, expected, reply);
-                self.report.explicit.model(&baseline, remaining, Some((outcome, ms)), self.budget);
+                self.report.explicit.model(&baseline, remaining, Some((outcome, ms)), self.budget, personal.correct());
             }
         }
         let groups = [true, unseen, failed, ambiguous];
-        let personal = if from_column {
-            baseline[2]
-        } else {
-            Outcome::new(&predictor.rank(&ctx, Some(&self.patterns))?.0, expected)
-        };
-        for (scores, include) in self.report.scores.iter_mut().zip(groups) {
-            if include { scores[5].add(&personal, remaining); }
-        }
         self.report.add(
             groups,
             remaining,
             baseline,
             combined,
             fallback,
+            personal,
+            current_call,
             self.budget,
         );
         Ok(())
@@ -340,7 +401,15 @@ impl Replay {
         if rows.iter().all(|(stamp, _)| *stamp > 0) {
             rows.sort_by_key(|(stamp, _)| *stamp);
         }
-        for (stamp, command) in rows {
+        let count = self.holdout.unwrap_or(rows.len());
+        if count == 0 || count > rows.len() {
+            return Err("holdout must contain 1..=eligible events".into());
+        }
+        if self.edits.as_ref().is_some_and(|ms| ms.len() != rows.len()) {
+            return Err("expected one next-edit interval per eligible event".into());
+        }
+        let split = rows.len() - count;
+        for (index, (stamp, command)) in rows.into_iter().enumerate() {
             if stamp > 0 {
                 let elapsed = (stamp as u64).checked_sub(self.stamp)
                     .ok_or("cannot order mixed history with decreasing timestamps")?;
@@ -349,7 +418,12 @@ impl Replay {
                 }
                 self.stamp = stamp as u64;
             }
-            self.compare(prefix(&command), &command)?;
+            if index >= split {
+                if let Some(ms) = &self.edits {
+                    self.budget = ms[index];
+                }
+                self.compare(prefix(&command), &command)?;
+            }
             self.observe(command, 0, "")?;
         }
         Ok(())
@@ -409,7 +483,9 @@ fn prefix(command: &str) -> &str {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
-    let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm] [--next-ms N]";
+    let usage = "usage: lmsuggest eval <history-file>|--synthetic [--llm] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
+    let mut edits = None;
+    let mut holdout = None;
     let mut source = None;
     let mut with_model = false;
     let mut budget = None;
@@ -417,7 +493,9 @@ pub fn run(args: &[String]) -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--llm" if !with_model => with_model = true,
-            "--next-ms" if budget.is_none() => budget = Some(args.next().ok_or(usage)?.parse::<u64>()?),
+            "--next-ms" if budget.is_none() && edits.is_none() => budget = Some(args.next().ok_or(usage)?.parse::<u64>()?),
+            "--edit-ms-file" if budget.is_none() && edits.is_none() => edits = Some(args.next().ok_or(usage)?),
+            "--holdout" if holdout.is_none() => holdout = Some(args.next().ok_or(usage)?.parse::<usize>()?),
             "--llm" | "--next-ms" => return Err(usage.into()),
             _ if source.is_none() => source = Some(arg),
             _ => return Err(usage.into()),
@@ -427,7 +505,14 @@ pub fn run(args: &[String]) -> Result<()> {
     if source.starts_with('-') && source != "--synthetic" {
         return Err(usage.into());
     }
+    if source == "--synthetic" && (edits.is_some() || holdout.is_some()) {
+        return Err(usage.into());
+    }
     let mut replay = Replay::new(with_model)?;
+    replay.holdout = holdout;
+    if let Some(path) = edits {
+        replay.edits = Some(fs::read_to_string(path)?.lines().map(str::parse).collect::<std::result::Result<_, _>>()?);
+    }
     if let Some(ms) = budget {
         replay.budget = ms;
     }
@@ -439,13 +524,26 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         replay.history(BufReader::new(File::open(source)?))?;
     }
-    replay.report.print(with_model, replay.budget);
+    let output = if source == "--synthetic" { "synthetic" } else { "NA (status assumed successful)" };
+    println!("Dataset={source:?} holdout={} terminal_output={output}", holdout.map_or("NA".into(), |n| n.to_string()));
+    replay.report.print(with_model, edits.is_none().then_some(replay.budget));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holdout_uses_sorted_prior_events_and_each_edits_deadline() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.holdout = Some(2);
+        replay.edits = Some(vec![500, 150, 151]);
+        replay.history(&b": 3:0;echo first\n: 1:0;echo first\n: 2:0;run new\n"[..]).unwrap();
+        let fast = replay.report.scores[0][5];
+        assert_eq!((fast.cases, fast.top1, replay.report.legacy_calls), (2, 1, 1));
+        assert!(replay.history(&b"echo first\nrun new\n"[..]).is_err());
+    }
 
     #[test]
     fn order_and_no_future_matches() {
@@ -559,9 +657,20 @@ mod tests {
         let hit = miss.with_reply(1, "pkg info ", "pkg info adapter", "pkg info adapter".into());
         for (ms, correct) in [(149, 1), (150, 0)] {
             let mut s = Score::default();
-            s.model(&[miss; 3], 7, Some((hit, ms)), 150);
+            s.model(&[miss; 3], 7, Some((hit, ms)), 150, false);
             assert_eq!((s.top1, s.top3, s.llm_only, s.wrong), (0, correct, correct, 1));
         }
+    }
+
+    #[test]
+    fn equal_totals_do_not_hide_swapped_hits_or_late_answers() {
+        let miss = Outcome { shown: true, rank: None };
+        let hit = Outcome { shown: true, rank: Some(0) };
+        let mut score = Score::default();
+        score.add(&hit, 6, false);
+        score.add(&miss, 6, true);
+        score.model(&[miss; 3], 6, Some((hit, 500)), 500, false);
+        assert_eq!((score.gained, score.lost, score.wrong, score.late_hits), (1, 1, 2, 1));
     }
 
     #[test]
@@ -571,9 +680,11 @@ mod tests {
         let absent = Outcome::new(&[], expected);
         let hit = absent.with_reply(0, "pkg info ", expected, expected.into());
         let groups = [true, true, true, false];
-        report.add(groups, 6, [absent; 3], Some((hit, 499)), true, 500);
-        report.add(groups, 6, [hit, absent, absent], Some((hit, 500)), true, 500);
-        report.add(groups, 6, [hit; 3], Some((hit, 200)), false, 500);
+        report.add(groups, 6, [absent; 3], Some((hit, 499)), true, absent, true, 500);
+        report.add(groups, 6, [hit, absent, absent], Some((hit, 500)), true, absent, true, 500);
+        report.add(groups, 6, [hit; 3], Some((hit, 200)), false, hit, false, 500);
+        let current = report.scores[0][6];
+        assert_eq!((current.gained, current.lost, current.timely_hits, current.late_hits), (1, 0, 1, 1));
         let fallback = report.scores[0][4];
         assert_eq!((fallback.calls, fallback.late, fallback.top1, fallback.llm_only), (2, 1, 2, 1));
         assert_eq!(report.scores[0][3].calls, 3);
