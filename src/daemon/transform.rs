@@ -8,6 +8,7 @@ pub(super) struct Rules {
 
 pub(super) struct Rule {
     project: String,
+    cwd: String,
     producer: String,
     consumer: String,
     sample: String,
@@ -58,22 +59,22 @@ impl Rules {
         }
         Ok(())
     }
-    pub fn observe(&mut self, project: &str, prev: &str, next: &str, improves: impl FnOnce(&str) -> Result<bool>) -> Result<Option<Rule>> {
-        let Some((producer, directory, sample, source)) = file(prev) else { return Ok(None) };
+    pub fn observe(&mut self, project: &str, prev: &Event, next: &str, improves: impl FnOnce(&str) -> Result<bool>) -> Result<Option<Rule>> {
+        let Some((producer, directory, sample, source)) = file(&prev.command) else { return Ok(None) };
         let Some((consumer, _)) = next.rsplit_once(' ') else { return Ok(None) };
         // A later pair may contradict a hypothesis not yet returned by the worker.
         if self.pending.as_ref().is_some_and(|(p, _)| p == project) { self.cancel(); }
-        if let Some(i) = self.rules.iter().position(|r| r.project == project && r.producer == producer && r.consumer == consumer && r.source == source && r.directory == directory) {
+        let dest_file = file(next).filter(|(_, _, value, _)| value.contains(sample) && value.find(sample) == value.rfind(sample));
+        if let Some(i) = self.rules.iter().position(|r| r.project == project && r.cwd == prev.cwd && r.producer == producer && r.consumer == consumer && r.source == source && r.directory == directory) {
             let rule = &mut self.rules[i];
             if rule.render(sample) != next { self.rules.remove(i); }
-            else if !rule.active && sample != rule.sample && improves(&format!("{consumer} "))? { rule.active = true; }
+            else if dest_file.is_some() && !rule.active && sample != rule.sample && improves(&format!("{consumer} "))? { rule.active = true; }
             return Ok(None);
         }
-        let Some((_, dest, value, ext)) = file(next) else { return Ok(None) };
-        if value.find(sample).is_none() || value.find(sample) != value.rfind(sample)
-            || (value == sample && source == ext && directory == dest) { return Ok(None); }
+        let Some((_, dest, value, ext)) = dest_file else { return Ok(None) };
+        if value == sample && source == ext && directory == dest { return Ok(None); }
         let target = format!("{dest}{}.{ext}", value.replace(sample, "{}"));
-        Ok(Some(Rule { project: project.into(), producer: producer.into(), consumer: consumer.into(),
+        Ok(Some(Rule { project: project.into(), cwd: prev.cwd.clone(), producer: producer.into(), consumer: consumer.into(),
             directory: directory.into(), sample: sample.into(), source: source.into(), target, active: false }))
     }
     pub fn request(&mut self, sid: &str, rule: Rule, worker: &mpsc::Sender<Work>) -> Result<()> {
@@ -94,9 +95,9 @@ impl Rules {
             self.rules.push_front(rule);
         }
     }
-    pub fn suggest(&self, project: &str, prev: &str, input: &str, items: &mut Vec<Candidate>) {
-        let Some((op, directory, name, ext)) = file(prev) else { return };
-        for rule in &self.rules {
+    pub fn suggest(&self, project: &str, prev: &Event, input: &str, items: &mut Vec<Candidate>) {
+        let Some((op, directory, name, ext)) = file(&prev.command) else { return };
+        for rule in self.rules.iter().filter(|rule| rule.cwd == prev.cwd) {
             if !rule.active || rule.project != project || rule.source != ext || rule.producer != op || rule.directory != directory { continue; }
             if input.rsplit_once(' ').map(|(head, _)| head) != Some(rule.consumer.as_str()) { continue; }
             let line = rule.render(name);

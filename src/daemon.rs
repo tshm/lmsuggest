@@ -517,7 +517,7 @@ impl State {
                 }
                 let previous = previous.filter(|_| !s.gap && last.is_some_and(|e| e.typed));
                 if s.work.mode == "rules" && typed && status == 0 {
-                    if let Some(prev) = previous {
+                    if let Some(prev) = last.map(|e| &e.event).filter(|e| previous.is_some() && e.cwd == *cwd) {
                         let proposal = s.work.rules.observe(root, prev, line, |input| {
                             let events = recent_events(&self.recent, sid, root, stamp);
                             let ctx = Context { input, cwd: Some(cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
@@ -850,7 +850,9 @@ impl Fast<'_> {
                 patterns.suggest(self.root, manual, ctx.input, self.stamp, &mut items);
             }
             if let (Some(work), Some(source)) = (work, self.source.filter(|_| self.typed && !self.gap)) {
-                work.suggest(self.root, source, ctx.input, &mut items);
+                if work.mode != "rules" || ctx.cwd.unwrap_or_default() == source.cwd {
+                    work.suggest(self.root, source, ctx.input, &mut items);
+                }
             }
             if let Some(line) = trial {
                 items.push(patterns::candidate(line.into(), 0, "validation"));

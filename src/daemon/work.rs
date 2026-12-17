@@ -106,7 +106,7 @@ impl Workflows {
     pub(super) fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
         if !Self::supported(&self.mode) { return; }
         if self.mode == "rules" {
-            if source.status == 0 { self.rules.suggest(project, &source.command, input, items); }
+            if source.status == 0 { self.rules.suggest(project, source, input, items); }
             return;
         }
         if self.mode == "task" {

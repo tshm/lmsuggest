@@ -360,7 +360,7 @@ impl Replay {
         if let Some(prev) = self.recent.first().filter(|_| status == 0) {
             self.work.observe("", prev, &event.command);
             if self.work.mode == "rules" && prev.status == 0 {
-                let proposal = self.work.rules.observe(&self.project, &prev.command, &event.command, |input| {
+                let proposal = self.work.rules.observe(&self.project, prev, &event.command, |input| {
                     let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
                     self.history.predictor(&self.recent, self.stamp).improves(&ctx, &self.patterns, &event.command)
                 })?;
@@ -671,6 +671,13 @@ impl Replay {
             }
             self.observe("edit other/search.py".into(), 0, "")?;
             self.compare("pytest tests/test_", "")?;
+            self.observe("edit src/remote.py".into(), 0, "")?;
+            self.project = "elsewhere".into();
+            self.compare("pytest tests/test_r", "")?;
+            self.project.clear();
+            self.observe("pytest alternate.py".into(), 0, "")?;
+            self.observe("edit src/final.py".into(), 0, "")?;
+            self.compare("pytest tests/test_f", "")?;
         }
         if self.work.mode == "task" {
             self.compare("git co", "")?;
