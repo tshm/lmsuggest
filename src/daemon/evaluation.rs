@@ -192,6 +192,7 @@ pub(super) fn test_state(name: &str) -> State {
     let listener = UnixListener::bind(&path).unwrap();
     fs::remove_file(path).unwrap();
     State {
+        active: None,
         sessions: HashMap::new(),
         recent: VecDeque::new(),
         transfers: Default::default(),

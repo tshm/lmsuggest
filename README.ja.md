@@ -159,6 +159,9 @@ eval "$(lmsuggest init zsh)"
 lmsuggest learn lora on    # 以降の実行が対象。統計とは別の同意
 # LMSUGGEST_BASE に学習許可のあるローカル Transformers ディレクトリを指定。未指定なら履歴順位を学習
 lmsuggest eval --lora      # オフライン学習と比較。自動適用なし
+lmsuggest adapter list     # 基盤・互換性・評価・現行版と前版（0 は無効）
+lmsuggest adapter use 1    # 互換性のある合格版のみ明示指定
+lmsuggest adapter disable  # adapter rollback で直前の状態に戻す
 lmsuggest learn lora off   # 同意撤回と学習例・個人版の削除
 lmsuggest eval ./history.zsh
 lmsuggest eval --corpus          # synthetic-copy-v1。起動済みのローカルモデルは --llm で比較

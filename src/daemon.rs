@@ -293,6 +293,7 @@ enum Work {
 }
 
 struct State {
+    active: Option<adapt::live::Active>,
     sessions: HashMap<String, Session>,
     recent: VecDeque<Observed>,
     transfers: predict::transfer::Transfers,
@@ -363,6 +364,10 @@ impl State {
             }
             ["learn", "lora", state @ ("on" | "off")] => {
                 self.store.consent("lora", *state == "on")?;
+                if *state == "off" && self.active.as_ref().is_some_and(|a| a.kind == "lora") {
+                    self.active = None;
+                    for s in self.sessions.values_mut() { s.cancel(); }
+                }
                 for session in self.sessions.values_mut() { session.eligible_seq = None; }
                 writeln!(&*conn, "ok")?;
             }
@@ -373,6 +378,7 @@ impl State {
             }
             ["clear"] => {
                 self.store.clear()?;
+                self.active = None;
                 self.recent.clear();
                 self.transfers = Default::default();
                 self.patterns = Patterns::default();
@@ -700,6 +706,9 @@ impl State {
         let (mut choices, filtered, from_column) = fast.enhanced(&ctx, &self.patterns, &session.work)?;
         let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
+        if eligible && !session.gap && !explicit {
+            if let Some(adapter) = &self.active { adapter.apply(ctx.input, &mut choices); }
+        }
         let initial = r.revision == 0 && !explicit && session.select_next && eligible && !session.gap
             && !ctx.input.is_empty() && !choices.is_empty()
             && !last.is_some_and(|e| is_ssh(&e.event.command));
@@ -1102,6 +1111,13 @@ fn client(conn: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
             [op, ..] if op.starts_with("hello") => break,
             _ => (),
         }
+        if let ["adapter", action] = fields.as_slice() {
+            match adapt::live::control(&state, action) {
+                Ok(report) => (&conn).write_all(report.as_bytes())?,
+                Err(err) => writeln!(&conn, "error: {err}")?,
+            }
+            break;
+        }
         let mut guard = state.lock().unwrap();
         if let Err(err) = guard.message(&conn, &fields) {
             eprintln!("lmsuggest: {err}");
@@ -1129,6 +1145,7 @@ pub fn serve() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let enabled = model::model_path().is_file() && model::server_installed();
     let state = Arc::new(Mutex::new(State {
+        active: None,
         sessions: HashMap::new(),
         recent: VecDeque::new(),
         transfers: Default::default(),
@@ -1138,6 +1155,10 @@ pub fn serve() -> Result<()> {
         server: Default::default(),
         listener: listener.try_clone()?,
     }));
+    if state.lock().unwrap().store.slots()?.0 != 0 {
+        let state = state.clone();
+        thread::spawn(move || { let _ = adapt::live::control(&state, "restore"); });
+    }
     let worker = if enabled {
         let state = state.clone();
         Some(thread::spawn(move || infer(state, rx)))

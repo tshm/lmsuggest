@@ -162,6 +162,8 @@ impl Store {
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS consent(kind TEXT PRIMARY KEY,epoch BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS lessons(kind TEXT NOT NULL,data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS activation(id INTEGER PRIMARY KEY,current INTEGER,previous INTEGER);
+             INSERT OR IGNORE INTO activation VALUES(1,0,0);
              CREATE TABLE IF NOT EXISTS adapters(
                  version INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,base TEXT NOT NULL,
                  weights TEXT NOT NULL,report TEXT NOT NULL,passed INTEGER NOT NULL
@@ -351,6 +353,7 @@ impl Store {
             BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage;
             DELETE FROM output_examples;
             DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters;
+            UPDATE activation SET current=0,previous=0;
             INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA synchronous=NORMAL;",

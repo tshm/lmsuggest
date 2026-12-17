@@ -293,6 +293,23 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
             print!("{response}");
         }
+        Some("adapter") => {
+            let action = match &args[1..] {
+                [a] if matches!(a.as_str(), "list" | "disable" | "rollback") => a,
+                [a, id] if a == "use" && id.parse::<i64>().is_ok_and(|n| n > 0) => id,
+                _ => return Err("usage: lmsuggest adapter list|use VERSION|disable|rollback".into()),
+            };
+            start()?;
+            let mut conn = UnixStream::connect(socket())?;
+            conn.set_read_timeout(Some(Duration::from_secs(120)))?;
+            writeln!(conn, "adapter\t{action}")?;
+            conn.shutdown(std::net::Shutdown::Write)?;
+            let mut reply = String::new();
+            io::Read::read_to_string(&mut conn, &mut reply)?;
+            if reply.is_empty() { return Err("adapter request failed".into()); }
+            if reply.starts_with("error:") { return Err(reply.trim_end().into()); }
+            print!("{reply}");
+        }
         Some("learn") => {
             if args.len() != 3 || args[1] != "lora" || !matches!(args[2].as_str(), "on" | "off") {
                 return Err("usage: lmsuggest learn lora on|off".into());
@@ -326,7 +343,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         _ => {
-            println!("lmsuggest init zsh | doctor | start | stop | clear | why | patterns | forget-patterns | stats | learn | eval | download | check-llm | update");
+            println!("lmsuggest init zsh | doctor | start | stop | clear | why | patterns | forget-patterns | stats | learn | adapter | eval | download | check-llm | update");
         }
     }
     Ok(0)

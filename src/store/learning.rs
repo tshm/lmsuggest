@@ -9,6 +9,8 @@ impl Store {
             let tx = self.0.unchecked_transaction()?;
             tx.execute("DELETE FROM consent WHERE kind=?", [kind])?;
             tx.execute("DELETE FROM lessons WHERE kind=?", [kind])?;
+            tx.execute("UPDATE activation SET current=0 WHERE current IN (SELECT version FROM adapters WHERE kind=?)", [kind])?;
+            tx.execute("UPDATE activation SET previous=0 WHERE previous IN (SELECT version FROM adapters WHERE kind=?)", [kind])?;
             tx.execute("DELETE FROM adapters WHERE kind=?", [kind])?;
             tx.commit()?;
             self.0.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
@@ -20,6 +22,37 @@ impl Store {
         self.0.prepare_cached("INSERT INTO lessons(kind,data) SELECT kind,? FROM consent WHERE kind=?")?
             .execute(params![data, kind])?;
         Ok(())
+    }
+
+    pub fn slots(&self) -> Result<(i64, i64)> {
+        self.0.query_row("SELECT current,previous FROM activation", [], |r| Ok((r.get(0)?, r.get(1)?)))
+    }
+
+    pub fn activate(&self, version: i64) -> Result<()> {
+        self.0.execute("UPDATE activation SET previous=current,current=?", [version])?;
+        Ok(())
+    }
+
+    pub fn adapter(&self, version: i64) -> Result<Option<(String, String, String)>> {
+        self.0.query_row("SELECT kind,base,weights FROM adapters JOIN consent USING(kind)
+            WHERE version=? AND passed=1", [version], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()
+    }
+
+    pub fn available(&self, version: i64) -> Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM adapters JOIN consent USING(kind)
+            WHERE version=? AND passed=1)", [version], |r| r.get(0))
+    }
+
+    pub fn versions(&self, base: &str) -> Result<String> {
+        let mut q = self.0.prepare("SELECT version,kind,base,base=?,passed,report FROM adapters ORDER BY version DESC")?;
+        let mut rows = q.query([base])?;
+        let mut out = String::new();
+        while let Some(r) = rows.next()? {
+            out.push_str(&format!("v{} {} base={} compatible={} eligible={} {}\\n",
+                r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+                r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,r.get::<_,String>(5)?));
+        }
+        Ok(out)
     }
 
     pub fn lessons(&self, kind: &str) -> Result<Option<(Vec<u8>, Vec<String>)>> {
