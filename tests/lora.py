@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory() as directory:
     model.save_pretrained(base)
     env = dict(os.environ, HOME=directory, ZDOTDIR=directory, PATH=f'{BIN.parent}:{os.environ["PATH"]}',
                LMSUGGEST_HOME=str(root/'state'), LMSUGGEST_BASE=str(base), LMSUGGEST_NO_PTY='1', TERM='xterm')
+    (root/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
     (root/'.zshrc').write_text('eval "$(lmsuggest init zsh)"\nPS1="AS> "\n')
     shell = Shell(env, root)
     try:
