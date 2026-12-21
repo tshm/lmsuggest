@@ -198,9 +198,9 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
         None => BASE.into(),
     };
     let generalize = args == ["--unseen"];
-    if generalize && causal.is_none() { return Err("--unseen requires a local LMSUGGEST_BASE".into()); }
-    if !generalize && (args.len() > 1 || args.first().is_some_and(|expected| expected != &base)) {
-        return Err("incompatible adapter base".into());
+    if generalize && causal.is_none() { return Err(format!("--unseen requires a local LMSUGGEST_BASE\n{}", crate::help::EVAL).into()); }
+    if !generalize && args.first().is_some_and(|expected| expected != &base) {
+        return Err(format!("incompatible adapter base\n{}", crate::help::EVAL).into());
     }
     crate::private_dir()?;
     let store = Store::open(&home().join("history.sqlite3"))?;

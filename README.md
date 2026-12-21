@@ -13,6 +13,8 @@ lmsuggest suggests the rest of your command as you type in Zsh. It uses your pre
 
 Suggestions appear in faint text after the cursor. Press `→` to accept a suggestion without running it. Tab completion still works as usual.
 
+Run `lmsuggest --help` for the command list, or `lmsuggest eval --help`, `lmsuggest learn --help` and `lmsuggest adapter --help` for examples. Help does not start the daemon or touch prediction data.
+
 ## Install
 
 This Linux proof of concept requires Zsh 5.9 or later. Only source builds require Rust 1.89 or later and a C compiler.
@@ -171,6 +173,8 @@ lmsuggest eval --challenge dev   # fixed conditional-generation workflows, no mo
 lmsuggest eval --challenge test --llm  # held-out comparison with the running daemon
 lmsuggest eval --corpus          # synthetic-copy-v1; add --llm for a running local model
 lmsuggest eval --corpus --distill copy.json   # offline experiment; new file only
+lmsuggest eval --corpus v2 --distill workflow.json  # learn actions and IDs, then reload int8
+lmsuggest eval --corpus v2 --student workflow.json  # fixed unseen workflows; no activation
 lmsuggest eval --corpus --student copy.json
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm

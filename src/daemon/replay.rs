@@ -632,8 +632,8 @@ impl Replay {
             rows.sort_by_key(|(stamp, _)| *stamp);
         }
         let count = self.holdout.unwrap_or(rows.len());
-        if count == 0 || count > rows.len() {
-            return Err("holdout must contain 1..=eligible events".into());
+        if count > rows.len() {
+            return Err(format!("holdout must contain 1..=eligible events\n{}", crate::help::EVAL).into());
         }
         if self.edits.as_ref().is_some_and(|ms| ms.len() != rows.len()) {
             return Err("expected one next-edit interval per eligible event".into());
@@ -995,9 +995,14 @@ fn compare_retrieval() -> Result<()> {
 pub fn run(args: &[String]) -> Result<()> {
     if args == ["--synthetic", "--work", "compare"] { return compare_retrieval(); }
     if args == ["--preferences"] || args == ["--dpo"] { return adapt::preference::evaluate(args[0] == "--dpo"); }
-    if args.first().is_some_and(|a| a == "--lora") { return adapt::evaluate(&args[1..]); }
+    let usage = crate::help::EVAL;
+    if args.first().is_some_and(|a| a == "--lora") {
+        if args.len() > 2 || args.get(1).is_some_and(|s| s.starts_with('-') && s != "--unseen") {
+            return Err(usage.into());
+        }
+        return adapt::evaluate(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--corpus") { return corpus::run(&args[1..]); }
-    let usage = "usage: lmsuggest eval --challenge dev|test [--llm] [--next-ms N]\n       lmsuggest eval <history-file>|--synthetic [--llm] [--select] [--work MODE] [--lookahead-ms N] [--next-ms N | --edit-ms-file FILE] [--holdout N]";
     let mut challenge = None;
     let mut selection = false;
     let mut lookahead = None;
@@ -1017,12 +1022,11 @@ pub fn run(args: &[String]) -> Result<()> {
             "--work" if work.is_none() => work = Some(args.next().ok_or(usage)?.as_str()),
             "--llm" if !with_model => with_model = true,
             "--select" if !selection => selection = true,
-            "--lookahead-ms" if lookahead.is_none() => lookahead = Some(args.next().ok_or(usage)?.parse::<u64>()?),
-            "--next-ms" if budget.is_none() && edits.is_none() => budget = Some(args.next().ok_or(usage)?.parse::<u64>()?),
-            "--edit-ms-file" if budget.is_none() && edits.is_none() => edits = Some(args.next().ok_or(usage)?),
-            "--holdout" if holdout.is_none() => holdout = Some(args.next().ok_or(usage)?.parse::<usize>()?),
-            "--llm" | "--next-ms" => return Err(usage.into()),
-            _ if source.is_none() => source = Some(arg),
+            "--lookahead-ms" if lookahead.is_none() => lookahead = Some(args.next().ok_or(usage)?.parse::<u64>().map_err(|_| usage)?),
+            "--next-ms" if budget.is_none() && edits.is_none() => budget = Some(args.next().ok_or(usage)?.parse::<u64>().map_err(|_| usage)?),
+            "--edit-ms-file" if budget.is_none() && edits.is_none() => edits = Some(args.next().filter(|s| !s.starts_with('-')).ok_or(usage)?),
+            "--holdout" if holdout.is_none() => holdout = Some(args.next().and_then(|s| s.parse::<usize>().ok()).filter(|&n| n > 0).ok_or(usage)?),
+            _ if source.is_none() && (arg == "--synthetic" || !arg.starts_with('-')) => source = Some(arg),
             _ => return Err(usage.into()),
         }
     }
@@ -1032,17 +1036,18 @@ pub fn run(args: &[String]) -> Result<()> {
             || edits.is_some() || holdout.is_some() {
             return Err(usage.into());
         }
-    } else if source.starts_with('-') && source != "--synthetic" {
-        return Err(usage.into());
     }
     if source == "--synthetic" && (edits.is_some() || holdout.is_some()) {
         return Err(usage.into());
     }
     if lookahead.is_some() && !with_model && !selection {
-        return Err("--lookahead-ms N requires --llm".into());
+        return Err(format!("--lookahead-ms N requires --llm or --select\n{usage}").into());
+    }
+    if work.is_some_and(|mode| source != "--synthetic" || !Workflows::supported(mode)) {
+        return Err(format!("use --synthetic --work structure|embedding|sequence|both|task|rules, or --synthetic --work compare alone\n{usage}").into());
     }
     if work == Some("rules") && (!with_model || model::terllm()) {
-        return Err("--work rules requires --llm with a ChatML model".into());
+        return Err(format!("--work rules requires --llm with a ChatML model\n{usage}").into());
     }
     let selection_supported = !model::terllm();
     if selection && !selection_supported {
@@ -1060,9 +1065,6 @@ pub fn run(args: &[String]) -> Result<()> {
     replay.selection_supported = selection_supported;
     replay.generation = with_model;
     if let Some(mode) = work {
-        if source != "--synthetic" || !Workflows::supported(mode) {
-            return Err("use --synthetic --work structure|embedding|sequence|both|compare|task|rules (ordinary history lacks input origin)".into());
-        }
         replay.work.mode = mode.into();
     }
     replay.lookahead_ms = lookahead;

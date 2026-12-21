@@ -1,5 +1,6 @@
 use super::*;
 mod student;
+mod workflows;
 use student::Student;
 
 // Split, producer, prefix, completion value, selection value, missing value.
@@ -108,41 +109,61 @@ impl Metrics {
 }
 
 pub(super) fn run(args: &[String]) -> Result<()> {
+    let v2 = args.first().is_some_and(|a| a == "v2");
+    let args = &args[usize::from(v2)..];
     let llm = args.first().is_some_and(|a| a == "--llm");
     let args = &args[usize::from(llm)..];
     let licensed = args.last().is_some_and(|a| a == "--licensed-teacher");
     let args = &args[..args.len() - usize::from(licensed)];
     let (train, path) = match args {
         [] if !licensed => (false, None),
-        [flag, file] if flag == "--student" && !licensed => (false, Some(file)),
-        [flag, file] if flag == "--distill" => (true, Some(file)),
-        _ => return Err("usage: lmsuggest eval --corpus [--llm] [--student FILE | --distill FILE [--licensed-teacher]]".into()),
+        [flag, file] if flag == "--student" && !licensed && !file.starts_with('-') => (false, Some(file)),
+        [flag, file] if flag == "--distill" && !file.starts_with('-') => (true, Some(file)),
+        _ => return Err(crate::help::EVAL.into()),
     };
     let mut replay = Replay::new(llm).or_else(|err| {
         eprintln!("LLM unavailable: {err}; retaining fast predictions");
         Replay::new(false)
     })?;
-    let mut rows = examples();
+    let (mut rows, version, teacher) = if v2 {
+        (workflows::examples()?, "synthetic-workflows-v2", "local-transducer-v2")
+    } else {
+        (examples(), "synthetic-copy-v1", "local-transducer-v1")
+    };
     let n = rows.len();
-    rows.retain(|row| row.verified(&row.teach()));
-    println!("synthetic-copy-v1 teacher=local-transducer-v1 rejected={} cpu={} adoption=NA deadline=NA top3=NA (single answer) distribution=blocked", n - rows.len(), std::env::consts::ARCH);
+    let mut counts = HashMap::new();
+    rows.retain(|row| {
+        let label = if v2 { workflows::teach(row) } else { row.teach() };
+        let valid = row.verified(&label);
+        counts.entry((row.split, row.task)).or_insert([0; 2])[usize::from(valid)] += 1;
+        valid
+    });
+    for split in ["train", "validation", "test"] {
+        for task in ["complete", "select", "abstain"] {
+            let [rejected, verified] = counts[&(split, task)];
+            println!("split={split} task={task} verified={verified} rejected={rejected}");
+        }
+    }
+    println!("{version} teacher={teacher} rejected={} cpu={} adoption=NA deadline=NA top3=NA (single answer) distribution=blocked", n - rows.len(), std::env::consts::ARCH);
+    let copy = if v2 && path.is_some() { Some(Student::fit(&examples(), false, false)?) } else { None };
     let mut training_error = None;
     let trained = if let Some(file) = path.filter(|_| train) {
-        match Student::fit(&rows, licensed) {
-        Ok(student) => {
-        let validation = rows.iter().filter(|r| r.split == "validation");
-        let hits = validation.clone().filter(|row| student.infer(row) == row.answer).count();
-        println!("validation={hits}/{} rollout=blocked (synthetic only)", validation.count());
-        student.export(file)?;
-        Some(student)
-        }
-        Err(err) => { training_error = Some(err); None }
+        match Student::fit(&rows, licensed, v2) {
+            Ok(student) => {
+                let validation = rows.iter().filter(|r| r.split == "validation");
+                let hits = validation.clone().filter(|row| student.infer(row) == row.answer).count();
+                println!("validation={hits}/{} rollout=blocked (synthetic only)", validation.count());
+                student.export(file)?;
+                Some(student)
+            }
+            Err(err) => { training_error = Some(err); None }
         }
     } else { None };
-    let quantized = path.filter(|_| training_error.is_none()).and_then(|file| match Student::load(file) {
+    let quantized = path.filter(|_| training_error.is_none()).and_then(|file| match Student::load(file, v2) {
         Ok(model) => Some(model),
         Err(err) => {
             eprintln!("Student unavailable: {err}; retaining fast predictions");
+            if train { training_error = Some(err); }
             None
         }
     });
@@ -151,14 +172,15 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     for task in ["complete", "select", "abstain"] {
         let mut fast = Metrics::default();
         let mut current = Metrics::default();
-        let mut students = [Metrics::default(), Metrics::default()];
+        let mut students = [Metrics::default(), Metrics::default(), Metrics::default()];
         for row in rows.iter().filter(|r| r.split == "test" && r.task == task) {
             let start = Instant::now();
             let mut options = if row.choices.is_empty() { predict::candidates(&row.context()) } else { row.choices.clone() };
             select(&mut options, row.prefix);
             let baseline = options.first().map_or("", |c| c.line.as_str());
             fast.record(row, baseline, baseline, start.elapsed().as_nanos());
-            for (student, metrics) in [&trained, &quantized].into_iter().zip(&mut students) {
+            let compatible = copy.as_ref().filter(|_| row.previous.command.ends_with(" list"));
+            for (student, metrics) in [trained.as_ref(), quantized.as_ref(), compatible].into_iter().zip(&mut students) {
                 if let Some(student) = student {
                     let start = Instant::now();
                     let answer = student.infer(row);
@@ -182,8 +204,12 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         }
         fast.print("fast", task);
         current.print("llm", task);
-        if train { students[0].print("copy-f32", task); }
-        if path.is_some() { students[1].print("copy-int8", task); }
+        if copy.is_some() {
+            students[2].print("copy-v1", task);
+            println!("copy-v1 task={task} unsupported={}", fast.score.cases - students[2].score.cases);
+        }
+        if train { students[0].print(if v2 { "workflow-f32" } else { "copy-f32" }, task); }
+        if path.is_some() { students[1].print(if v2 { "workflow-int8" } else { "copy-int8" }, task); }
     }
     training_error.map_or(Ok(()), Err)
 }

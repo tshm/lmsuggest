@@ -13,6 +13,8 @@ Zshで入力中のコマンドの続きを、直前のコマンドとその出�
 
 候補は入力の右側に薄く表示されます。採用しても実行されません。通常のTab補完はそのまま使えます。
 
+コマンド一覧は `lmsuggest --help`、使用例は `lmsuggest eval --help`、`lmsuggest learn --help`、`lmsuggest adapter --help` で確認できます。ヘルプ表示ではデーモンを起動せず、予測データにもアクセスしません。
+
 ## インストール
 
 Linux、Zsh 5.9以降が必要です。Rust 1.89以降とCコンパイラはソースからビルドする場合のみ必要です。**LLMなしで使い始められます。**
@@ -177,6 +179,8 @@ lmsuggest eval --challenge dev   # 条件付き生成の固定開発集合。モ
 lmsuggest eval --challenge test --llm  # 起動済みモデルと高速予測を未使用集合で比較
 lmsuggest eval --corpus          # synthetic-copy-v1。起動済みのローカルモデルは --llm で比較
 lmsuggest eval --corpus --distill copy.json   # 合成例の蒸留実験。新規ファイルのみ
+lmsuggest eval --corpus v2 --distill workflow.json  # 操作とIDを学習し、int8変換後に再読込
+lmsuggest eval --corpus v2 --student workflow.json  # 固定した未見系列で再評価。自動適用なし
 lmsuggest eval --corpus --student copy.json
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm

@@ -1,5 +1,6 @@
 mod daemon;
 mod doctor;
+mod help;
 mod model;
 mod pane;
 mod predict;
@@ -215,54 +216,66 @@ fn start() -> io::Result<()> {
 
 fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("init") if args.get(1).map(String::as_str) == Some("zsh") => {
+    let is_help = |s: &str| matches!(s, "--help" | "-h");
+    if args.is_empty() || (args.len() == 1 && is_help(&args[0])) {
+        help::overview();
+        return Ok(0);
+    }
+    let cmd = args[0].as_str();
+    if args.len() == 2 && is_help(&args[1]) {
+        help::detail(cmd)?;
+        return Ok(0);
+    }
+    match cmd {
+        "init" if args[1..] != ["zsh"] => return Err("usage: lmsuggest init zsh".into()),
+        "pane" if !matches!(&args[1..], [_])
+            && !matches!(&args[1..], [_, action] if action == "begin")
+            && !matches!(&args[1..], [_, action, _, _, _] if action == "end") =>
+            return Err("usage: lmsuggest pane BACKEND [begin | end MARK SESSION SEQ]".into()),
+        "init" | "pane" | "eval" | "adapter" | "learn" => {}
+        _ if args.len() != 1 => return Err(help::usage_error(cmd).into()),
+        _ => {}
+    }
+    match cmd {
+        "init" => {
             let script = include_str!("init.zsh").replace("@SSH_TOOLS@", &SSH_TOOLS.join("|"));
             let (before, after) = script.split_once("@PROTOCOL@").unwrap();
             print!("{before}{PROTOCOL}{after}")
         }
-        Some("pane") => pane::run(&args[1..])?,
-        Some("wrap") => {
+        "pane" => pane::run(&args[1..])?,
+        "wrap" => {
             return Ok(pty::run().unwrap_or_else(|err| {
                 eprintln!("lmsuggest: {err}");
                 125
             }))
         }
-        Some("start") => {
+        "start" => {
             start()?;
             println!("{}", socket().display());
         }
-        Some("daemon") => {
+        "daemon" => {
             private_dir()?;
             daemon::serve(false)?;
         }
-        Some("probe-daemon") => {
+        "probe-daemon" => {
             private_dir()?;
             daemon::serve(true)?;
         }
-        Some("update") => {
-            if args.len() != 1 {
-                return Err("usage: lmsuggest update".into());
-            }
+        "update" => {
             return Err(Command::new("sh")
                 .args(["-c", include_str!("../install.sh"), "lmsuggest", "--update"])
                 .arg(env::current_exe()?)
                 .exec()
                 .into());
         }
-        Some("download") => {
+        "download" => {
             private_dir()?;
             model::download()?;
         }
-        Some("eval") => daemon::replay::run(&args[1..])?,
-        Some("doctor") => {
-            if args.len() != 1 {
-                return Err("usage: lmsuggest doctor".into());
-            }
-            doctor::run();
-        }
-        Some("why") => {
-            let sid = shell_session().filter(|_| args.len() == 1)
+        "eval" => daemon::replay::run(&args[1..])?,
+        "doctor" => doctor::run(),
+        "why" => {
+            let sid = shell_session()
                 .ok_or("run lmsuggest why directly in an initialized Zsh session")?;
             let mut conn = UnixStream::connect(socket())?;
             conn.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -270,7 +283,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             conn.shutdown(std::net::Shutdown::Write)?;
             io::copy(&mut conn, &mut io::stdout())?;
         }
-        Some(cmd @ ("patterns" | "forget-patterns")) => {
+        "patterns" | "forget-patterns" => {
             let cwd = env::current_dir()?;
             let cwd = cwd.to_str().filter(|s| !s.chars().any(char::is_control)).ok_or("invalid directory")?;
             let mut conn = UnixStream::connect(socket())?;
@@ -279,12 +292,12 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             conn.shutdown(std::net::Shutdown::Write)?;
             io::copy(&mut conn, &mut io::stdout())?;
         }
-        Some("stats") => {
+        "stats" => {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
             print!("{}", db.stats()?);
         }
-        Some("check-llm") => {
+        "check-llm" => {
             start()?;
             let mut conn = UnixStream::connect(socket())?;
             conn.set_read_timeout(Some(Duration::from_secs(65)))?;
@@ -299,11 +312,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             }
             print!("{response}");
         }
-        Some("adapter") => {
+        "adapter" => {
             let action = match &args[1..] {
                 [a] if matches!(a.as_str(), "list" | "disable" | "rollback") => a,
                 [a, id] if a == "use" && id.parse::<i64>().is_ok_and(|n| n > 0) => id,
-                _ => return Err("usage: lmsuggest adapter list|use VERSION|disable|rollback".into()),
+                _ => return Err(help::ADAPTER.into()),
             };
             start()?;
             let mut conn = UnixStream::connect(socket())?;
@@ -316,9 +329,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             if reply.starts_with("error:") { return Err(reply.trim_end().into()); }
             print!("{reply}");
         }
-        Some("learn") => {
+        "learn" => {
             if args.len() != 3 || !matches!(args[1].as_str(), "lora" | "preferences" | "patterns") || !matches!(args[2].as_str(), "on" | "off") {
-                return Err("usage: lmsuggest learn lora|preferences|patterns on|off".into());
+                return Err(help::LEARN.into());
             }
             start()?;
             let mut conn = UnixStream::connect(socket())?;
@@ -328,7 +341,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             BufReader::new(conn).read_line(&mut reply)?;
             if reply != "ok\n" { return Err("consent change failed".into()); }
         }
-        Some(cmd @ ("clear" | "stop")) => {
+        "clear" | "stop" => {
             if cmd == "clear" {
                 start()?;
             }
@@ -348,9 +361,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
                 lock_until_ready(&File::open(home().join("daemon.lock"))?)?;
             }
         }
-        _ => {
-            println!("lmsuggest init zsh | doctor | start | stop | clear | why | patterns | forget-patterns | stats | learn | adapter | eval | download | check-llm | update");
-        }
+        _ => return Err("usage: lmsuggest COMMAND [ARGS] (see lmsuggest --help)".into()),
     }
     Ok(0)
 }
