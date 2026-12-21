@@ -164,6 +164,11 @@ def check_lookahead(env, root):
         report = subprocess.check_output([BIN, 'eval', history, '--llm', '--lookahead-ms', '600000',
                                           '--next-ms', '150'], env=env, timeout=5)
         assert b'reused=1 timely_gained=1' in report, report
+        report = subprocess.check_output([BIN, 'eval', '--challenge', 'dev', '--llm'], env=env)
+        assert b'case=runner fast=wrong-first eligible=false calls=0' in report, report
+        assert b'case=queue fast=suppressed eligible=false calls=0' in report, report
+        current = next(row for row in report.splitlines() if row.startswith(b'all\tpersonal+llm\t'))
+        assert current.split(b'\t')[9] == b'2', report
         if '--latency' in sys.argv:
             def key_latency(s):
                 s.run('\x15print slow-check')

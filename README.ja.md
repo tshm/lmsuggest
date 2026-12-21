@@ -168,6 +168,8 @@ lmsuggest eval --preferences    # 軽量ランキングをオフライン比較
 lmsuggest eval --dpo            # 同じ選好例で比較。両基準を上回った版だけ明示選択可能
 lmsuggest learn preferences off # 同意撤回・比較例を消去
 lmsuggest eval ./history.zsh
+lmsuggest eval --challenge dev   # 条件付き生成の固定開発集合。モデル不要
+lmsuggest eval --challenge test --llm  # 起動済みモデルと高速予測を未使用集合で比較
 lmsuggest eval --corpus          # synthetic-copy-v1。起動済みのローカルモデルは --llm で比較
 lmsuggest eval --corpus --distill copy.json   # 合成例の蒸留実験。新規ファイルのみ
 lmsuggest eval --corpus --student copy.json
@@ -175,6 +177,8 @@ lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select
 ```
+
+[challenge-v1 の結果と再現手順](docs/poc-evaluation.md#conditional-generation-challenge-v1)：次の入力まで500msと仮定した固定11例で、terllm v5 による推定削減打鍵は高速予測のみより3打鍵増えました。候補があると生成しないため、誤表示3件は残りました。
 
 `--llm` は起動済みの互換デーモンにのみ接続します。停止中なら評価前に `lmsuggest start` を実行してください。評価自体はデーモンの起動・更新を行いません。
 

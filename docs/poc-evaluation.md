@@ -54,6 +54,73 @@ The synthetic trace also requests an alternative after an incorrect package sugg
 
 The groups overlap: `unseen-arg` means the last argument has never appeared as an argument to that command, `after-failure` uses the previous exit status, and `ambiguous` means the context method tied for first. `top1` counts correct automatic suggestions; `top3` includes manually reachable choices. Both denominators exclude suppression-only checks. `shown` is automatic displays over all cases, and `wrong` counts incorrect automatic displays, including on suppression checks. `saved_keys` compares estimated savings with remaining characters, charging one key to accept and two per cycle (including revealing a tie). Savings never go below zero because the user could type instead. `llm_only` counts additional top-three matches missed by all three baselines. These are replay matches, not acceptance rates.
 
+## Conditional generation: challenge-v1
+
+`eval --challenge dev` and `eval --challenge test` replay separate fixed sequences, each from empty in-memory history. Unlike `--corpus` these go through normal ranking and automatic generation on eligible misses. Unlike `--synthetic` they never request a legacy comparison or a manual alternative that could warm the model. They do not load personal history, inspect the current filesystem for candidates or execute the examples.
+
+The development sequence has a JSON revision, a missing compiler, a competing runner and an ambiguous queue. The final sequence has a Git diff, missing Python package, archive, unfamiliar ticket system, typo recovery, changed file, worker, region, deployment, ambiguous batch and unsafe operator. The preceding commands, status, output, prefix and intended continuation are fixed in `Replay::challenge`. A successful target enters history only after scoring; the two suppression probes have no target. The split is by workflow, not by prefixes. Cases were fixed before evaluating terllm; no model outputs were used to select them.
+
+Read `fast` as the actual `personal` ranking before the deadline: `miss` means no candidate, `wrong-first` means a lower reachable answer, `outside-top3` means a displayed choice but no reachable answer. `suppressed` and `false-display` grade no-target probes. `eligible` indicates whether a conditional call could start before the next edit; `calls` counts actual requests, zero without `--llm`. On this build the development baseline was 0/3 top-one, 1/3 top-three, 1/4 shown, one wrong display and 1/20 keys saved.
+
+### Held-out run
+
+Linux x86-64, Core i5-12600H, release build, CPU only, four generation threads, llama.cpp `llama-server` b12977 (`1579b0254`), terllm v5 Q4_K_M (SHA-256 `e9cf11a99695027566b38b85945d42e05917c25182ab028f0efbaa622d61df97`). One pass over `test`, no training or parameter tuning. The next edit was **simulated at 500 ms**, not observed. Do not pool these results with the older lxask PoC below.
+
+| Policy | Top 1 | Top 3 | Shown | Wrong | Net keys | Calls | Gained / lost | Timely / late correct |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| personal | 2/9 | 3/9 | 5/11 | 3 | 16/65 | 0 | 0 / 0 | 2 / 0 |
+| personal+llm | 4/9 | 5/9 | 7/11 | 3 | 19/65 | 4 | 2 / 0 | 4 / 0 |
+
+The first inference including model startup took 225 ms; the next three averaged 106 ms. Mean request time including debounce and ranking was 286 ms; none missed the simulated edit. Two of four calls added no top-one hit. The wrong region leader and two outside-top-three cases triggered **no** inference, so all three wrong displays remained. Both suppression probes stayed hidden. The extra three estimated keys are not an acceptance rate or evidence for changing defaults. Real edit intervals and generalization to other workflows remain unmeasured. This model generates only; it was not used for selection.
+
+To reproduce with an existing verified file and a fresh daemon, set `LMSUGGEST_LLAMA_SERVER` if needed and run from the repository root:
+
+```sh
+cargo build --locked --release
+(
+  set -e
+  export LMSUGGEST_MODEL=/absolute/path/terllm-v5-q4_k_m.gguf
+  export LLAMA_ARG_N_GPU_LAYERS=0 LLAMA_ARG_THREADS=4
+  state=$(mktemp -d)
+  export LMSUGGEST_HOME=$state
+  bin=target/release/lmsuggest
+  trap '"$bin" stop; rm -rf -- "$state"' EXIT
+  "$bin" eval --challenge dev
+  "$bin" eval --challenge test
+  "$bin" start
+  "$bin" eval --challenge test --llm --next-ms 500
+)
+```
+
+## Real-model Zsh latency
+
+Run this opt-in benchmark separately from ordinary shell tests. Supply the actual files (no model download); set `LMSUGGEST_LLAMA_SERVER` to the absolute executable if not on `PATH`. It needs Git, Zsh, Python 3 and the b12977 slot log format. It starts a private daemon and a fresh interactive shell per condition. Only synthetic input and history are used. No model answer is accepted or executed.
+
+```sh
+cargo build --locked --release
+PROFILE=release python3 tests/model_latency.py \
+  /absolute/path/terllm-v5-q4_k_m.gguf /absolute/path/lxask-round4-Q4_K_M.gguf --trials 20
+```
+
+The control for each model disables **both optional features**, not normal inference. ChatML can already generate on blank-line misses. Only ChatML runs the selector. The isolated Zsh 5.9 PTY uses `TERM=xterm-256color`, no highlighting or nested capture, and opt-in display statistics. Same hardware, engine and CPU settings as challenge-v1; the ChatML file is lxask round4 Q4_K_M (SHA-256 `023ee206403c7fc96a9be13e1aec761dd798d73c6d2f876a6c09c392dbf9cbc5`). Cold and warm times are two fixed `check-llm` probes before the trials; cold includes process startup, not necessarily cold filesystem caches.
+
+Each trial runs `git diff` in an empty repository, waits 50 or 500 ms, types `git sta` to probe reuse, then clears it and executes `true`. After 40 ms, time one `z` until echoed. Separately time Ctrl+U plus `print` until `cobalt` first arrives as ghost text. Send a space after 200 or 750 ms for the next-word selector. Short and long leads alternate. Added echo time subtracts the corresponding control trial, not the control percentile. This is a sequential comparison, not simultaneous paired load.
+
+Calls count actual single-slot task launches, excluding the probes. A task still running at the next sampled edit counts once as overdue; this excludes work cancelled before launch and does not imply that every finished answer was valid. Display counts come from `stats` for `lookahead` and `selected`, not model responses or user acceptances. An invalid answer, abstention or mismatched prefix need not yield a display. After the trials, freeze only the private server across a word boundary, verify the input and visible suffix, resume the server, drain queued inference and verify the same suffix again.
+
+Results for 20 trials per condition. All timings in ms; echo, added echo and initial fast display are median / nearest-rank p95. “Late” counts launched tasks still in flight at an edit, not late correct answers as in replay. Dashes mark disabled or unsupported features, not successful predictions.
+
+| Model / enabled options | Probe cold / warm | Echo | Added echo | Fast display | Calls | Late | Lookahead shown | Selector shown |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| terllm / neither | 331 / 17 | 1.26 / 1.55 | — | 2.27 / 3.00 | 0 | 0 | — | — |
+| terllm / lookahead | 314 / 14 | 1.26 / 1.59 | 0.05 / 0.59 | 2.36 / 3.43 | 2 | 1 | 0/20 | — |
+| lxask / neither | 1299 / 113 | 1.28 / 1.58 | — | 2.65 / 3.29 | 3 | 3 | — | — |
+| lxask / lookahead | 1327 / 109 | 1.22 / 1.44 | −0.05 / 0.16 | 2.44 / 3.03 | 3 | 2 | 0/20 | — |
+| lxask / selection | 1320 / 117 | 0.92 / 1.19 | −0.33 / −0.13 | 1.73 / 2.26 | 22 | 13 | — | 9/20 |
+| lxask / both | 1336 / 101 | 0.86 / 1.46 | −0.44 / 0.13 | 1.76 / 2.63 | 22 | 11 | 0/20 | 9/20 |
+
+All six stopped-server and stable-display checks passed. On this trace p95 added echo stayed below 5 ms and p95 fast display within 30 ms. Negative differences are not evidence of acceleration. Repeated commands can develop fast transitions: only two tasks launched with terllm lookahead and no lookahead suggestion was displayed. This is not a sustained-load result. Selection supplied 9 of 20 displays at the tested boundary in each enabled condition; it need not have changed the leader or improved correctness. No rollout decision follows from these measurements.
+
 ## PoC Measurement Results
 
 Measured on Linux x86_64 with Zsh 5.9.2 in a release build. The evaluation separated 10 fixed examples with expected answers from 3 boundary examples where no suggestion should appear. These results do not estimate real-world accuracy using personal history.

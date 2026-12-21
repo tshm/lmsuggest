@@ -162,6 +162,8 @@ lmsuggest eval --preferences    # compare lightweight ranking without enabling i
 lmsuggest eval --dpo            # same pairs; only versions beating both baselines can be selected
 lmsuggest learn preferences off # revoke and delete comparisons
 lmsuggest eval ./history.zsh
+lmsuggest eval --challenge dev   # fixed conditional-generation workflows, no model
+lmsuggest eval --challenge test --llm  # held-out comparison with the running daemon
 lmsuggest eval --corpus          # synthetic-copy-v1; add --llm for a running local model
 lmsuggest eval --corpus --distill copy.json   # offline experiment; new file only
 lmsuggest eval --corpus --student copy.json
@@ -169,6 +171,8 @@ lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm
 lmsuggest eval --synthetic --select
 ```
+
+[challenge-v1 results and reproduction](docs/poc-evaluation.md#conditional-generation-challenge-v1): on 11 fixed probes with a simulated 500 ms deadline, terllm v5 saved three extra estimated keys. It did not correct any of the three wrong displays: generation runs only on misses.
 
 `--select --lookahead-ms 500` simulates a 500 ms head start assuming the predicted word boundary matches. With a validated ChatML model, opt in using `export LMSUGGEST_SELECT=1`. The selector sees the order after any active personal ranking. Its decision takes precedence only if the input, context and ordered candidates still match at first display; stats attribute promoted suggestions to `selected`.
 
