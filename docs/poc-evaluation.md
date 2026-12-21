@@ -60,7 +60,7 @@ The groups overlap: `unseen-arg` means the last argument has never appeared as a
 
 The development sequence has a JSON revision, a missing compiler, a competing runner and an ambiguous queue. The final sequence has a Git diff, missing Python package, archive, unfamiliar ticket system, typo recovery, changed file, worker, region, deployment, ambiguous batch and unsafe operator. The preceding commands, status, output, prefix and intended continuation are fixed in `Replay::challenge`. A successful target enters history only after scoring; the two suppression probes have no target. The split is by workflow, not by prefixes. Cases were fixed before evaluating terllm; no model outputs were used to select them.
 
-Read `fast` as the actual `personal` ranking before the deadline: `miss` means no candidate, `wrong-first` means a lower reachable answer, `outside-top3` means a displayed choice but no reachable answer. `suppressed` and `false-display` grade no-target probes. `eligible` indicates whether a conditional call could start before the next edit; `calls` counts actual requests, zero without `--llm`. On this build the development baseline was 0/3 top-one, 1/3 top-three, 1/4 shown, one wrong display and 1/20 keys saved.
+Read `fast` as the actual `personal` ranking before the deadline: `late` means the ranking missed the deadline, `miss` means no candidate, `wrong-first` means a lower reachable answer, `outside-top3` means a displayed choice but no reachable answer. `suppressed` and `false-display` grade no-target probes. `eligible` indicates whether a conditional call could start before the next edit; `calls` counts actual requests, zero without `--llm`. On this build the development baseline was 0/3 top-one, 1/3 top-three, 1/4 shown, one wrong display and 1/20 keys saved.
 
 ### Held-out run
 
@@ -104,22 +104,35 @@ PROFILE=release python3 tests/model_latency.py \
 
 The control for each model disables **both optional features**, not normal inference. ChatML can already generate on blank-line misses. Only ChatML runs the selector. The isolated Zsh 5.9 PTY uses `TERM=xterm-256color`, no highlighting or nested capture, and opt-in display statistics. Same hardware, engine and CPU settings as challenge-v1; the ChatML file is lxask round4 Q4_K_M (SHA-256 `023ee206403c7fc96a9be13e1aec761dd798d73c6d2f876a6c09c392dbf9cbc5`). Cold and warm times are two fixed `check-llm` probes before the trials; cold includes process startup, not necessarily cold filesystem caches.
 
-Each trial runs `git diff` in an empty repository, waits 50 or 500 ms, types `git sta` to probe reuse, then clears it and executes `true`. After 40 ms, time one `z` until echoed. Separately time Ctrl+U plus `print` until `cobalt` first arrives as ghost text. Send a space after 200 or 750 ms for the next-word selector. Short and long leads alternate. Added echo time subtracts the corresponding control trial, not the control percentile. This is a sequential comparison, not simultaneous paired load.
+Each trial runs `git diff` in the same empty working directory, waits 50 or 500 ms, types `git sta` to probe reuse, then clears it and executes `true`. After 40 ms, time one `z` until echoed. Separately time Ctrl+U plus `print` until `cobalt-item` first arrives as ghost text. After 200 or 750 ms, send a space: this is when a prepared selection can take effect. Time both the echoed space and the first complete redrawn suffix (`cobalt-item` or `amber-item`) from that keypress. A hidden suggestion has no display latency, not zero latency. Short and long leads alternate. Added echo time subtracts the corresponding control trial, not the control percentile. This is a sequential comparison, not simultaneous paired load.
 
-Calls count actual single-slot task launches, excluding the probes. A task still running at the next sampled edit counts once as overdue; this excludes work cancelled before launch and does not imply that every finished answer was valid. Display counts come from `stats` for `lookahead` and `selected`, not model responses or user acceptances. An invalid answer, abstention or mismatched prefix need not yield a display. After the trials, freeze only the private server across a word boundary, verify the input and visible suffix, resume the server, drain queued inference and verify the same suffix again.
+Calls count actual single-slot task launches, excluding the probes. A task still running at the next sampled edit counts once as overdue; this excludes work cancelled before launch and does not imply that every finished answer was valid. Display counts come from `stats` for `lookahead` and `selected`, not model responses or user acceptances. An invalid answer, abstention or mismatched prefix need not yield a display.
 
-Results for 20 trials per condition. All timings in ms; echo, added echo and initial fast display are median / nearest-rank p95. “Late” counts launched tasks still in flight at an edit, not late correct answers as in replay. Dashes mark disabled or unsupported features, not successful predictions.
+After the trials, drain the worker, freeze the private inference server, type `print ` and explicitly request an alternative with Ctrl+X Ctrl+L. Verify the buffer and visible suffix while inference is stopped, resume the server and wait for a separate `check-llm` barrier. Require evidence of two launched and completed inference tasks in the server log, then verify the original suffix is still displayed. No evidence means no stability verdict.
 
-| Model / enabled options | Probe cold / warm | Echo | Added echo | Fast display | Calls | Late | Lookahead shown | Selector shown |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| terllm / neither | 331 / 17 | 1.26 / 1.55 | — | 2.27 / 3.00 | 0 | 0 | — | — |
-| terllm / lookahead | 314 / 14 | 1.26 / 1.59 | 0.05 / 0.59 | 2.36 / 3.43 | 2 | 1 | 0/20 | — |
-| lxask / neither | 1299 / 113 | 1.28 / 1.58 | — | 2.65 / 3.29 | 3 | 3 | — | — |
-| lxask / lookahead | 1327 / 109 | 1.22 / 1.44 | −0.05 / 0.16 | 2.44 / 3.03 | 3 | 2 | 0/20 | — |
-| lxask / selection | 1320 / 117 | 0.92 / 1.19 | −0.33 / −0.13 | 1.73 / 2.26 | 22 | 13 | — | 9/20 |
-| lxask / both | 1336 / 101 | 0.86 / 1.46 | −0.44 / 0.13 | 1.76 / 2.63 | 22 | 11 | 0/20 | 9/20 |
+Results for 20 trials per condition. Timings in ms, median / nearest-rank p95. All 20 word boundaries in each condition produced a visible suffix.
 
-All six stopped-server and stable-display checks passed. On this trace p95 added echo stayed below 5 ms and p95 fast display within 30 ms. Negative differences are not evidence of acceleration. Repeated commands can develop fast transitions: only two tasks launched with terllm lookahead and no lookahead suggestion was displayed. This is not a sustained-load result. Selection supplied 9 of 20 displays at the tested boundary in each enabled condition; it need not have changed the leader or improved correctness. No rollout decision follows from these measurements.
+| Model / enabled options | `z` echo | Added `z` | `print` display | Space echo | Added space | Display after space |
+|---|---:|---:|---:|---:|---:|---:|
+| terllm / neither | 1.19 / 1.60 | — | 2.69 / 3.53 | 1.26 / 1.52 | — | 2.27 / 2.71 |
+| terllm / lookahead | 1.20 / 1.43 | −0.02 / 0.35 | 2.46 / 3.39 | 1.29 / 1.55 | −0.03 / 0.39 | 2.24 / 2.77 |
+| lxask / neither | 1.13 / 1.31 | — | 2.39 / 2.99 | 1.16 / 1.40 | — | 2.17 / 2.52 |
+| lxask / lookahead | 1.19 / 1.66 | 0.11 / 0.57 | 2.47 / 3.37 | 1.29 / 1.49 | 0.12 / 0.62 | 2.32 / 2.59 |
+| lxask / selection | 1.32 / 1.55 | 0.23 / 0.47 | 2.63 / 3.47 | 1.20 / 1.63 | 0.11 / 0.75 | 2.22 / 2.58 |
+| lxask / both | 1.17 / 1.46 | 0.06 / 0.58 | 2.34 / 3.29 | 1.16 / 1.63 | 0.08 / 0.60 | 2.11 / 2.78 |
+
+“Late” counts launched tasks still in flight at an edit, not late correct answers as in replay. Dashes mark disabled or unsupported features.
+
+| Model / enabled options | Probe cold / warm (ms) | Calls | Late | Lookahead shown | Selector shown |
+|---|---:|---:|---:|---:|---:|
+| terllm / neither | 319 / 14 | 0 | 0 | — | — |
+| terllm / lookahead | 349 / 18 | 2 | 0 | 0/20 | — |
+| lxask / neither | 1004 / 129 | 3 | 3 | — | — |
+| lxask / lookahead | 1264 / 127 | 3 | 2 | 0/20 | — |
+| lxask / selection | 956 / 106 | 22 | 12 | — | 9/20 |
+| lxask / both | 1127 / 107 | 22 | 11 | 0/20 | 9/20 |
+
+All six stopped-server and delayed-alternative checks passed. On this trace p95 added echo stayed below 5 ms and p95 fast display within 30 ms. Negative differences are not evidence of acceleration. Repeated commands can develop fast transitions: only two tasks launched with terllm lookahead and no lookahead suggestion was displayed. This is not a sustained-load result. Selection supplied 9 of 20 displays at the tested boundary in each enabled condition; it need not have changed the leader or improved correctness. No rollout decision follows from these measurements.
 
 ## PoC Measurement Results
 

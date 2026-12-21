@@ -160,10 +160,11 @@ impl Report {
         }
     }
 
-    fn print(&self, with_model: bool, selection: bool, work: bool, budget: Option<u64>, synthetic: bool, challenge: bool) {
+    fn print(&self, with_model: bool, selection: bool, work: bool, budget: Option<u64>, source: &str) {
+        let challenge = source == "--challenge";
         println!("group\tmode\tcases\ttop1\ttop3\tshown\twrong\tsaved_keys\tllm_only\tcalls\tlate\tmean_ms\tgained\tlost\ttimely_hits\tlate_hits");
         for (group, scores) in GROUPS.iter().zip(&self.scores) {
-            if !synthetic && *group == "after-failure" {
+            if !challenge && source != "--synthetic" && *group == "after-failure" {
                 println!("after-failure\tNA (exit status unavailable)");
                 continue;
             }
@@ -478,8 +479,10 @@ impl Replay {
         if matches!(decision, Some((Decision::Failed, _))) { self.model = None; }
         let explicit = matches!(trial, Trial::Explicit) && allowed && !fast.is_empty() && self.budget > 0;
         // Don't warm the challenge model with calls the deployed policy would skip.
-        let legacy = if let Trial::Challenge(name) = trial {
-            let class = if expected.is_empty() {
+        let generate_now = if let Trial::Challenge(name) = trial {
+            let class = if personal_ms >= u128::from(self.budget) {
+                "late"
+            } else if expected.is_empty() {
                 if original.shown { "false-display" } else { "suppressed" }
             } else if personal.is_empty() {
                 "miss"
@@ -496,7 +499,7 @@ impl Replay {
             println!("case={name} fast={class} eligible={eligible} calls={}", usize::from(eligible && self.generation));
             eligible
         } else { legacy };
-        self.report.legacy_calls += usize::from(legacy);
+        self.report.legacy_calls += usize::from(generate_now);
         self.report.fallback_calls += usize::from(fallback);
         // Simulate the idle interval separately from the next edit deadline.
         let mut cached = None;
@@ -521,7 +524,7 @@ impl Replay {
             }
         }
         // Both policies use the same prompt on misses. Share its measured response.
-        let combined = if let Some(model) = self.model.as_mut().filter(|_| legacy && self.generation) {
+        let combined = if let Some(model) = self.model.as_mut().filter(|_| generate_now && self.generation) {
             let start = Instant::now();
             let reply = generate(model, &ctx, &fast)?;
             let elapsed = start.elapsed().as_millis();
@@ -630,6 +633,15 @@ impl Replay {
         Ok(())
     }
 
+    fn replay_case(&mut self, trial: Trial, command: &str, status: i32, output: &str, input: &str, expected: &str) -> Result<()> {
+        self.observe(command.into(), status, output)?;
+        self.score(input, expected, trial)?;
+        if !expected.is_empty() {
+            self.observe(expected.into(), 0, "")?;
+        }
+        Ok(())
+    }
+
     fn challenge(&mut self, split: &str) -> Result<()> {
         // Whole workflows belong to just one split. Each invocation starts with
         // an empty history. Never learn a target before scoring it, or a suppression.
@@ -665,11 +677,7 @@ impl Replay {
             for line in prior {
                 self.observe((*line).into(), 0, "")?;
             }
-            self.observe(command.into(), status, output)?;
-            self.score(input, expected, Trial::Challenge(name))?;
-            if !expected.is_empty() {
-                self.observe(expected.into(), 0, "")?;
-            }
+            self.replay_case(Trial::Challenge(name), command, status, output, input, expected)?;
         }
         Ok(())
     }
@@ -690,11 +698,7 @@ impl Replay {
             ("git switch feature/payment", 0, "", "cargo test ", "cargo test payment"),
             ("git switch feature/search", 0, "", "cargo test ", "cargo test search"),
         ] {
-            self.observe(cmd.into(), status, output)?;
-            self.compare(input, expected)?;
-            if !expected.is_empty() {
-                self.observe(expected.into(), 0, "")?;
-            }
+            self.replay_case(Trial::Automatic, cmd, status, output, input, expected)?;
         }
         if self.selection {
             for line in ["echo first", "echo first", "echo second"] {
@@ -970,8 +974,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let output = if source == "--synthetic" { "synthetic" } else { "NA (status assumed successful)" };
         println!("Dataset={source:?} holdout={} terminal_output={output}", holdout.map_or("NA".into(), |n| n.to_string()));
     }
-    replay.report.print(with_model, selection, work.is_some(), edits.is_none().then_some(replay.budget),
-        source == "--synthetic" || challenge.is_some(), challenge.is_some());
+    replay.report.print(with_model, selection, work.is_some(), edits.is_none().then_some(replay.budget), source);
     if let Some(mode) = work {
         let s = replay.work_score;
         println!("Retrieved cases: structure_only={} embedding_used={}", replay.retrieval[0], replay.retrieval[1]);
