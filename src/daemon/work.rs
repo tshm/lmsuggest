@@ -10,6 +10,7 @@ pub(super) struct Workflows {
     skip_running: bool,
     staged: Option<(String, u8)>,
     examples: VecDeque<Example>,
+    pub search_ns: Option<std::cell::Cell<u128>>,
 }
 
 type Vectors = HashMap<String, Vec<f32>>;
@@ -40,6 +41,10 @@ pub(super) fn preload() {
     LazyLock::force(&VECTORS);
 }
 
+fn close(a: &[f32], b: &[f32]) -> bool {
+    a.iter().zip(b).map(|(x,y)| x*y).sum::<f32>() >= 0.9
+}
+
 // None means no usable vector, not a negative match.
 fn similar(a: &str, b: &str) -> Option<bool> {
     let vectors = VECTORS.as_ref()?;
@@ -49,7 +54,7 @@ fn similar(a: &str, b: &str) -> Option<bool> {
     let (tb, b) = b.rsplit_once(' ')?;
     if ta != tb || sa != sb { return Some(false); }
     let (va, vb) = (vectors.get(a)?, vectors.get(b)?);
-    Some(va.iter().zip(vb).map(|(x,y)| x*y).sum::<f32>() >= 0.9)
+    Some(close(va, vb))
 }
 
 struct Example {
@@ -80,11 +85,11 @@ fn incidental(command: &str) -> bool {
 
 impl Workflows {
     pub fn supported(mode: &str) -> bool {
-        matches!(mode, "structure" | "embedding" | "both" | "task" | "rules")
+        matches!(mode, "structure" | "embedding" | "sequence" | "both" | "task" | "rules")
     }
 
     pub fn uses_sequences(&self) -> bool {
-        matches!(self.mode.as_str(), "structure" | "both" | "task")
+        matches!(self.mode.as_str(), "structure" | "embedding" | "sequence" | "both" | "task")
     }
 
     pub fn consent_changed(&mut self, running: bool) {
@@ -122,7 +127,7 @@ impl Workflows {
             return Ok(());
         }
         if self.uses_sequences() {
-            self.sequences.advance(db, project, event, task, prior)?;
+            self.sequences.advance(db, project, event, &self.mode, prior)?;
         }
         if !task { return Ok(()); }
         self.staged = match event.command.as_str() {
@@ -150,6 +155,25 @@ impl Workflows {
     }
 
     pub(super) fn suggest(&self, db: &Store, project: &str, source: &Event, ctx: &Context<'_>, items: &mut Vec<Candidate>) -> Result<bool> {
+        let start = self.search_ns.as_ref().map(|_| Instant::now());
+        let result = self.retrieve(db, project, source, ctx, items);
+        if let (Some(total), Some(start)) = (&self.search_ns, start) {
+            total.set(total.get() + start.elapsed().as_nanos());
+        }
+        result
+    }
+
+    pub fn memory(&self) -> (usize, usize) {
+        let index = self.sequences.index_bytes() + self.examples.capacity() * size_of::<Example>()
+            + self.examples.iter().map(|e| e.project.capacity() + e.shape.capacity() + e.target.capacity() + e.sample.capacity()).sum::<usize>();
+        let vectors = if self.mode == "structure" { 0 } else {
+            VECTORS.as_ref().map_or(0, |v| v.capacity() * size_of::<(String, Vec<f32>)>()
+                + v.iter().map(|(key, values)| key.capacity() + values.capacity() * size_of::<f32>()).sum::<usize>())
+        };
+        (index, vectors)
+    }
+
+    fn retrieve(&self, db: &Store, project: &str, source: &Event, ctx: &Context<'_>, items: &mut Vec<Candidate>) -> Result<bool> {
         if !Self::supported(&self.mode) { return Ok(false); }
         let input = ctx.input;
         if self.mode == "rules" {
@@ -157,7 +181,7 @@ impl Workflows {
             return Ok(false);
         }
         let task = self.mode == "task";
-        if self.sequences.suggest(db, project, ctx, items, task)? { return Ok(true); }
+        if self.sequences.suggest(db, project, ctx, items, &self.mode)? { return Ok(true); }
         if task {
             if self.staged.as_ref().is_some_and(|(root, n)| root == project && *n > 0)
                 && input.starts_with("git ") && "git commit".starts_with(input) && input != "git commit"
@@ -175,7 +199,7 @@ impl Workflows {
         for ex in &self.examples {
             if ex.project != project || ex.status != source.status || head != ex.target { continue; }
             let exact = ex.shape == shape;
-            let similarity = if self.mode == "structure" { None } else { similar(&shape, &ex.shape) };
+            let similarity = if matches!(self.mode.as_str(), "embedding" | "both") { similar(&shape, &ex.shape) } else { None };
             let use_shape = exact && (self.mode != "embedding" || similarity.is_none());
             if !use_shape && similarity != Some(true) { continue; }
             semantic |= similarity == Some(true);
@@ -200,7 +224,9 @@ impl Workflows {
 impl Fast<'_> {
     pub(super) fn prior_work(&self, ctx: &Context<'_>, patterns: &Patterns, work: &mut Workflows) -> Result<Vec<Candidate>> {
         let sequences = std::mem::take(&mut work.sequences);
+        let timer = work.search_ns.take();
         let result = self.enhanced(ctx, patterns, work);
+        work.search_ns = timer;
         work.sequences = sequences;
         Ok(result?.0)
     }

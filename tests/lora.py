@@ -1,4 +1,4 @@
-"""Optional CPU Transformers check; creates a real tiny local causal LM, no download."""
+"""CPU Transformers check; creates a real tiny local causal LM, no download."""
 import os
 import subprocess
 import tempfile
@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     base = root/'base'
     torch.manual_seed(0)
-    vocab = {'<unk>': 0, 'print': 1, 'legacy': 2, 'recent': 3, 'pwd': 4, 'true': 5}
+    vocab = {'<unk>': 0, 'print': 1, 'legacy': 2, 'recent': 3, 'pwd': 4, 'true': 5, 'newest': 6, 'older': 7}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token='<unk>'))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token='<unk>').save_pretrained(base)
@@ -34,14 +34,46 @@ with tempfile.TemporaryDirectory() as directory:
         report = job.communicate(timeout=45)[0]
         assert job.returncode == 0 and b'base=causal-v2:' in report and b'not applied' in report, report
         print(report.decode())
+        versions = subprocess.check_output([BIN, 'adapter', 'list'], env=env)
+        assert b'active=0' in versions and b'compatible=true' in versions, versions
         if b'eligible=false' in report:
             rejected = subprocess.run([BIN, 'adapter', 'use', '1'], env=env, capture_output=True)
             assert rejected.returncode and b'ineligible' in rejected.stderr, rejected
-            assert b'active=0' in subprocess.check_output([BIN, 'adapter', 'list'], env=env)
         (base/'revision').write_text('changed')
         assert b'compatible=false' in subprocess.check_output([BIN, 'adapter', 'list'], env=env)
         cli(env, 'clear')
         assert (base/'model.safetensors').is_file()
+
+        def unseen():
+            return subprocess.run([BIN, 'eval', '--lora', '--unseen'], env=env,
+                                  capture_output=True, timeout=45)
+
+        assert b'no consent' in unseen().stderr
+        subprocess.run([BIN, 'learn', 'lora', 'on'], env=env, check=True)
+        assert b'insufficient typed successes' in unseen().stdout
+        train = ['print legacy'] * 6 + ['print recent'] * 2 + ['true legacy'] * 5 + ['true older'] + ['pwd'] * 4
+        shell.type(b'\x15')
+        held = ['print newest', 'true recent', 'print legacy', 'true older', 'pwd', 'pwd']
+        for cmd in train + held + held:
+            shell.run(cmd)
+        shell.type(b'print new')
+        shell.wait_for(b'est')
+        result = unseen()
+        assert result.returncode == 0, result
+        text = result.stdout.decode()
+        print(text)
+        assert 'events=30 train=18' in text and 'print newest' not in text
+        for group in ('known', 'unseen-value', 'unseen-combination'):
+            rows = [r for r in text.splitlines() if r.startswith('test '+group+' ')]
+            assert len(rows) == 4 and {r.split()[2] for r in rows} == {'fast', 'known-only', 'base', 'lora'}, rows
+            if group != 'known':
+                assert all('n=1 ' in row and 'unreachable=0' in row for row in rows), rows
+                assert 'fallback=1' in next(r for r in rows if 'known-only' in r)
+                assert 'gained=0 lost=0' in next(r for r in rows if ' base ' in r)
+        assert 'validation unseen-value fast n=1 unreachable=1' in text
+        assert b' lora base=' not in subprocess.check_output([BIN, 'adapter', 'list'], env=env)
+        subprocess.run([BIN, 'learn', 'lora', 'off'], env=env, check=True)
+        assert b'no consent' in unseen().stderr
     finally:
         shell.close()
         cli(env, 'stop')

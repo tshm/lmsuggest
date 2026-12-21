@@ -611,15 +611,26 @@ def check_work(env, root):
                             check=True, capture_output=True, timeout=5)
     assert b'Student unavailable' in result.stderr and b'fast task=select' in result.stdout
     vectors = root/'operations.vec'
-    vectors.write_text('verify 1 0\ncheck 0.99 0.01\npublish 0 1\nswitch 0 1\n')
-    for mode in ['structure', 'embedding', 'both']:
+    vectors.write_text('verify 1 0\ncheck 0.99 0.01\ninspect 0 1\nexamine 0.01 1\npublish -1 0\nswitch 0 1\n')
+    report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'compare'],
+                                     env=dict(env, LMSUGGEST_VECTORS=str(vectors)))
+    rows = {row.split()[1]: dict(field.split('=') for field in row.split()[2:])
+            for row in report.decode().splitlines() if row.startswith('Retrieval ')}
+    assert set(rows) == {'structure', 'embedding', 'sequence', 'both'}, report
+    assert len({row['cases'] for row in rows.values()}) == 1, report
+    for name, gained in [('structure', 0), ('embedding', 1), ('sequence', 1), ('both', 2)]:
+        row = rows[name]
+        assert int(row['gained']) == gained and row['lost'] == '0', report
+        assert row['wrong'] == rows['structure']['wrong'], report
+        assert int(row['index_bytes']) > 0 and int(row['search_ns']) > 0, report
+    for mode in ['structure', 'embedding', 'sequence', 'both']:
         output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', mode],
                                          env=dict(env, LMSUGGEST_VECTORS=str(vectors)))
         assert b'Work '+mode.encode()+b' vs personal:' in output, output
-        if mode in ('structure', 'both'):
-            assert re.search(rb'vs single-step: .*gained=4 lost=0 wrong=.*saved_keys=.*us=', output), output
+        gains = 5 if mode in ('sequence', 'both') else 4
+        assert re.search(rb'vs single-step: .*gained=%d lost=0 wrong=.*saved_keys=.*us=' % gains, output), output
         if mode == 'embedding':
-            assert b'structure_only=0 embedding_used=3' in output, output
+            assert b'embedding_used=3' in output, output
     output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'task'], env=env)
     assert re.search(rb'vs fixed-task: .*gained=1 lost=0 wrong=.*saved_keys=.*us=', output), output
     pipe = root/'vectors-fifo'
@@ -631,6 +642,29 @@ def check_work(env, root):
                LMSUGGEST_HOME=str(root/'work-state'))
     shell = Shell(env, root)
     try:
+        for name in ['blue', 'pink']:
+            shell.run('true verify feature/'+name)
+            shell.run('true inspect logs')
+            shell.run('print rerun '+name)
+        shell.run('true check feature/green')
+        shell.run('true examine logs')
+        shell.type(b'print rerun gr')
+        shell.wait_for(b'een')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'sequence embedding')
+        shell.run('\x15true check feature/gold')
+        shell.run('true examine deployment')
+        shell.type(b'print rerun go')
+        shell.wait_for(b'rerun go')
+        inspect(shell, b'ghost=<>')
+        shell.run('\x15lmsuggest-pause')
+        shell.run('lmsuggest-resume')
+        shell.run('true check feature/green')
+        shell.run('true examine logs')
+        shell.type(b'print rerun gr')
+        shell.wait_for(b'rerun gr')
+        inspect(shell, b'ghost=<>')
+        shell.type(b'\x15')
         for kind, suite in [('debug', 'quick'), ('release', 'full')]:
             for name in ['leo', 'virgo']:
                 shell.run(f'true mode {kind}')

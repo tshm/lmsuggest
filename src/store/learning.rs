@@ -116,6 +116,11 @@ impl Store {
         Ok(out)
     }
 
+    pub fn consent_matches(&self, kind: &str, epoch: &[u8]) -> Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM consent WHERE kind=? AND epoch=?)",
+            params![kind, epoch], |r| r.get(0))
+    }
+
     pub fn lessons(&self, kind: &str) -> Result<Option<(Vec<u8>, Vec<String>)>> {
         // Release the read snapshot before fitting so clearing never waits on training.
         let tx = self.0.unchecked_transaction()?;

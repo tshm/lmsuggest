@@ -1,7 +1,9 @@
-"""Offline only. Read authorized training events from stdin; emit no text examples."""
+"""Offline only. Fit on authorized training events; emit no text examples."""
 import hashlib
 import json
+import math
 import sys
+from time import perf_counter_ns
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -37,7 +39,7 @@ def example(prefix, suffix):
     return hidden[0][0, len(left)-1:], logits, ids[len(left):]
 
 
-rows = json.load(sys.stdin)
+rows, trials = json.load(sys.stdin)
 for _ in range(3):
     for row in rows:
         sample = example(*row)
@@ -49,8 +51,7 @@ for _ in range(3):
         loss.backward()
         optimizer.step()
 
-# Compile the exact frozen/adapted continuation scores for known training lines.
-# No held-out input crosses this boundary; unknown candidates retain fast ranking.
+# Compile the lookup only from training rows. Held-out candidates never enter it.
 scores = {}
 with torch.no_grad():
     for prefix, suffix in dict.fromkeys(map(tuple, rows)):
@@ -62,5 +63,38 @@ with torch.no_grad():
         scores[key] = [-torch.nn.functional.cross_entropy(z, target).item()
                        for z in (logits, logits + (h @ a.T) @ b.T)]
 if not scores:
+    if trials is not None:
+        json.dump([{}, []], sys.stdout)
+        sys.exit()
     raise ValueError('no trainable continuations')
-json.dump([a.tolist(), b.tolist(), scores], sys.stdout, allow_nan=False)
+if trials is None:
+    json.dump([a.tolist(), b.tolist(), scores], sys.stdout, allow_nan=False)
+    sys.exit()
+
+
+@torch.no_grad()
+def rank(prefix, suffixes):
+    # Charge the same tokenizer and frozen forward pass to both policies.
+    times = [0, 0]
+    best = [float('-inf')] * 2
+    picks = [0, 0]
+    for i, suffix in enumerate(suffixes):
+        start = perf_counter_ns()
+        sample = example(prefix, suffix)
+        if sample is None:
+            return None
+        h, logits, target = sample
+        shared = perf_counter_ns() - start
+        for k in range(2):
+            start = perf_counter_ns()
+            z = logits if not k else logits + (h @ a.T) @ b.T
+            score = -torch.nn.functional.cross_entropy(z, target).item()
+            if not math.isfinite(score):
+                raise ValueError('non-finite score')
+            if score > best[k]:
+                best[k], picks[k] = score, i
+            times[k] += shared + perf_counter_ns() - start
+    return picks, times
+
+
+json.dump([scores, [rank(*trial) for trial in trials]], sys.stdout, allow_nan=False)

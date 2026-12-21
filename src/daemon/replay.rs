@@ -256,6 +256,7 @@ struct Replay {
     prior_us: u128,
     work_us: u128,
     retrieval: [usize; 2],
+    work_hits: Vec<bool>,
     project: String,
     report: Report,
 }
@@ -335,6 +336,7 @@ impl Replay {
             prior_us: 0,
             work_us: 0,
             retrieval: [0; 2],
+            work_hits: Vec::new(),
             project: String::new(),
             report: Report::default(),
         })
@@ -476,6 +478,7 @@ impl Replay {
                 self.retrieval[usize::from(item.rank.reason.contains("embedding"))] += 1;
             }
             self.work_score.add(&result, remaining, original.before(personal_ms, self.budget).correct());
+            self.work_hits.push(result.correct());
             if let Some(old) = prior {
                 self.prior_score.add(&old, remaining, original.before(personal_ms, self.budget).correct());
                 self.sequence_score.add(&result, remaining, old.correct());
@@ -764,6 +767,20 @@ impl Replay {
                     self.observe(next, 0, "")?;
                 }
             }
+            for name in ["north", "east"] {
+                self.observe(format!("ci verify feature/{name}"), 0, "")?;
+                self.observe("ci inspect logs".into(), 0, "")?;
+                self.observe(format!("suite retry {name}"), 0, "")?;
+            }
+            for (verb, check, expected) in [
+                ("check", "examine logs", "suite retry west"),
+                ("verify", "inspect deployment", ""),
+                ("publish", "examine logs", ""),
+            ] {
+                self.observe(format!("ci {verb} feature/west"), 0, "")?;
+                self.observe(format!("ci {check}"), 0, "")?;
+                self.compare("suite retry w", expected)?;
+            }
             self.observe("mode debug".into(), 0, "")?;
             self.observe("build feature/remote".into(), 0, "")?;
             self.project = "other".into();
@@ -950,7 +967,33 @@ pub(super) fn prefix(command: &str) -> &str {
     }
 }
 
+fn compare_retrieval() -> Result<()> {
+    work::preload();
+    let mut baseline = Vec::new();
+    println!("Synthetic retrieval vs structure; total search time, estimated final heap payload (bytes)");
+    for mode in ["structure", "embedding", "sequence", "both"] {
+        let mut replay = Replay::new(false)?;
+        replay.work.mode = mode.into();
+        replay.work.search_ns = Some(Default::default());
+        replay.synthetic()?;
+        let score = replay.work_score;
+        if mode == "structure" { baseline.clone_from(&replay.work_hits); }
+        let mut gained = 0;
+        let mut lost = 0;
+        for (&before, after) in baseline.iter().zip(replay.work_hits) {
+            gained += usize::from(after && !before);
+            lost += usize::from(before && !after);
+        }
+        let (index_bytes, vector_bytes) = replay.work.memory();
+        let search_ns = replay.work.search_ns.unwrap().get();
+        println!("Retrieval {mode} cases={} gained={gained} lost={lost} wrong={} saved_keys={} search_ns={search_ns} index_bytes={index_bytes} vector_bytes={vector_bytes} embedding_used={}",
+            score.cases, score.wrong, score.saved, replay.retrieval[1]);
+    }
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<()> {
+    if args == ["--synthetic", "--work", "compare"] { return compare_retrieval(); }
     if args == ["--preferences"] || args == ["--dpo"] { return adapt::preference::evaluate(args[0] == "--dpo"); }
     if args.first().is_some_and(|a| a == "--lora") { return adapt::evaluate(&args[1..]); }
     if args.first().is_some_and(|arg| arg == "--corpus") { return corpus::run(&args[1..]); }
@@ -1018,7 +1061,7 @@ pub fn run(args: &[String]) -> Result<()> {
     replay.generation = with_model;
     if let Some(mode) = work {
         if source != "--synthetic" || !Workflows::supported(mode) {
-            return Err("use --synthetic --work structure|embedding|both (ordinary history lacks input origin)".into());
+            return Err("use --synthetic --work structure|embedding|sequence|both|compare|task|rules (ordinary history lacks input origin)".into());
         }
         replay.work.mode = mode.into();
     }

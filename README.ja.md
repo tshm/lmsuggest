@@ -113,9 +113,11 @@ LLM 関連の行では、現在の環境のファイルと、稼働中のデー�
 
 `LMSUGGEST_WORK=task` は同じシェルで異なる対象について2回成功した手入力の系列から作業の再開を学びます。たとえばビルド後にログ確認を挟み、いつもの確認を一部省いても現在の対象のテストに戻れます。`git add` 後に `pwd`・`date`・`whoami` を2回まで挟む場合も対象です。失敗・未知の操作・一時停止で現在の目的を解除します。`eval --synthetic --work task` で従来のGit規則と比較できます。
 
-`LMSUGGEST_WORK=embedding` または `both` では、デーモン起動前に `LMSUGGEST_VECTORS` でローカルの単語ベクトルを指定します。UTF-8、16MiB以下、ヘッダーなし、各行は操作名と同一次元の実数列を空白区切りにします。ツール・引数型・終了状態を固定し、操作名のコサイン類似度が0.9以上なら再利用します。未登録・読込失敗時は構造検索になります。自動取得や索引の永続化は行いません。
+デーモン起動前に `LMSUGGEST_VECTORS` でローカルの単語ベクトルを指定します。UTF-8、16MiB以下、ヘッダーなし、各行は操作名と同一次元の実数列を空白区切りにします。`LMSUGGEST_WORK=embedding` は単一操作、`sequence` は操作順に並べたベクトル、`both` は両方で照合します。ツール・引数の形・操作順・終了状態を固定し、対応する各操作のコサイン類似度が0.9以上なら再利用します。未登録語は完全一致が必要です。読込失敗時も構造検索を継続し、自動取得や埋め込み索引の永続化は行いません。
 
-`export LMSUGGEST_WORK=structure` を初期化前に指定すると、同じシェル・プロジェクトの手入力から操作と終了状態、最後の引数の型が合う例を探します。`structure` と `both` は直前の最大4操作も照合します。異なる2例で確認した続きは、途中に確認操作を挟んでも、現在の引数やこのシェルで得た出力の対応列から補います。列が欠けたときは古いIDで補わず非表示にします。直前の操作との組と複数操作の系列を各256件まで保持し、一時停止・全消去・終了で破棄します。無効にするには `LMSUGGEST_WORK` を解除します。`lmsuggest eval --synthetic --work structure` で直前の操作のみを使う方式と比較できます（通常履歴は入力由来が不明）。
+`lmsuggest eval --synthetic --work compare` で同じ系列を4方式で比較します。得失は `structure` 比、`search_ns` は読込を除く累積検索時間、`index_bytes`・`vector_bytes` は終了時の確保容量から見積もったメモリ量（RSSではありません）。実際の利用は `embedding_used` と `lmsuggest why` で確認できます。
+
+`export LMSUGGEST_WORK=structure` を初期化前に指定すると、同じシェル・プロジェクトの手入力から操作と終了状態、最後の引数の型が合う例を探します。4方式とも直前の最大4操作も照合します。異なる2例で確認した続きは、途中に確認操作を挟んでも、現在の引数やこのシェルで得た出力の対応列から補います。列が欠けたときは古いIDで補わず非表示にします。直前の操作との組と複数操作の系列を各256件まで保持し、一時停止・全消去・終了で破棄します。無効にするには `LMSUGGEST_WORK` を解除します。`lmsuggest eval --synthetic --work structure` で直前の操作のみを使う方式と比較できます（通常履歴は入力由来が不明）。
 
 `lmsuggest learn patterns on` に同意した後に確認したファイル名変換と複数操作の系列だけ、プロジェクト別に端末内で再利用できます。既定は保存しません。照合用ハッシュと数字を含まない固定のひな型だけを保存し、例の値・出力・保留中の仮説・作業中の目的は保存しません。現在のシェルに一致する実行が必要で、手入力の反例で停止します。`lmsuggest patterns` で一覧、`lmsuggest why` で理由を確認できます。`lmsuggest forget-patterns` は現在のプロジェクトだけ、`lmsuggest learn patterns off` は同意を撤回して全プロジェクトの保存規則を削除します。`lmsuggest clear` は履歴・同意も消去します。
 
@@ -161,6 +163,7 @@ eval "$(lmsuggest init zsh)"
 lmsuggest learn lora on    # 以降の実行が対象。統計とは別の同意
 # LMSUGGEST_BASE に学習許可のあるローカル Transformers ディレクトリを指定。未指定なら履歴順位を学習
 lmsuggest eval --lora      # オフライン学習と比較。自動適用なし
+lmsuggest eval --lora --unseen  # ローカルの Transformers 基盤が必要。未見の値・組み合わせを比較するだけで、版は保存しない
 lmsuggest adapter list     # 基盤・互換性・評価・現行版と前版（0 は無効）
 lmsuggest adapter use 1    # 互換性のある合格版のみ明示指定
 lmsuggest adapter disable  # adapter rollback で直前の状態に戻す

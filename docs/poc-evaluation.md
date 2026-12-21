@@ -26,6 +26,20 @@ Set `LMSUGGEST_BASE` before starting the daemon as well as when training. `adapt
 
 Activation also requires improvement against the unmodified fast policy, not just the causal base. In a disposable Zsh PTY, replay an eligible held-out ranking with the proposed weights off and on for ten pairs. Never submit a command. Verify the expected promotion, stable ghost text across a switch and suppression on operator input. Record the CPU, first and subsequent display timings, paired added echo latency (p95 below 5 ms) and active display latency (p95 at most 30 ms). Python 3, Zsh and writable `/dev/shm` are required; missing evidence or a failed check blocks activation.
 
+`lmsuggest eval --lora --unseen` requires `LMSUGGEST_BASE` and the same prospective consent. It fits only on the first 60% of successful typed events. Within each holdout, `known` means a training command, `unseen-value` a new final continuation, and `unseen-combination` a previously seen continuation under a new command prefix. Alternatives resolve only from earlier authorized executions. New values must first appear in history to become reachable; the evaluator never inserts the answer.
+
+All four policies see the same safe ranking: `fast` replays its original order, `known-only` uses the compiled LoRA lookup (falling back to fast if any alternative is unknown), and `base` and `lora` score every candidate directly. Gains and losses are relative to fast. `unreachable` counts absent targets as misses; `excluded` covers missing or unsafe comparisons and unscorable inputs. `total_ns` sums candidate reconstruction and scoring time, charging both direct policies for the shared frozen forward pass. It excludes startup, training and IPC; it is not interactive latency. No version or held-out score table is saved, and revocation or clear invalidates the pending report.
+Reproduce the x86-64 CPU CI check on Linux with Zsh, Rust and Python 3.12. The test creates a tiny random Transformer and tokenizer locally. No pretrained weights, user history or GPU are needed. These Python packages are not required by the distributed binary for ordinary completion.
+
+```sh
+python3.12 -m venv /tmp/lmsuggest-cpu
+. /tmp/lmsuggest-cpu/bin/activate
+python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
+python3 -m pip install 'transformers==4.55.4'
+cargo build --locked --release
+HF_HUB_OFFLINE=1 PROFILE=release python3 tests/lora.py
+```
+
 ## Explicit preferences
 
 `learn preferences on` is independent of statistics and LoRA. Compare two unambiguous safe history choices from the same revision at the last-word prefix. Record only a successful full acceptance after cycling or an explicit correction of a full acceptance to the other alternative. Esc alone, ignoring a suggestion, continuing after a partial acceptance, unknown alternatives and unexecuted lines provide no comparison. Store project/prefix and suffix digests, scores, chosen position, correction flag, preprocessing time and remaining character count, not candidate text or output. Local history references allow the activation probe to reproduce a comparison only when both choices were previously typed successfully under consent. `learn preferences off` deletes this evidence.

@@ -27,6 +27,19 @@ jobs:
         run: |
           cargo build --locked --release
           PROFILE=release python3 tests/shell.py
+      - uses: actions/setup-python@v6
+        if: runner.arch == 'X64'
+        with:
+          python-version: '3.12'
+      - name: Test local Transformer LoRA on CPU
+        if: runner.arch == 'X64'
+        env:
+          PROFILE: release
+          HF_HUB_OFFLINE: '1'
+        run: |
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.8.0+cpu'
+          python3 -m pip install 'transformers==4.55.4'
+          python3 tests/lora.py
       - name: Build and test standalone binary
         run: |
           target="$(uname -m)-unknown-linux-musl"

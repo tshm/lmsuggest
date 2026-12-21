@@ -48,7 +48,7 @@ impl Active {
         if !comparable(input, items) { return; }
         let i = match &self.policy {
             Policy::Rank(adapter) => adapter.pick(input, items),
-            Policy::Causal(scores) => causal_pick(scores, input, items)[1],
+            Policy::Causal(scores) => causal_pick(scores, input, items).unwrap_or_default()[1],
             Policy::Dpo(policy) => policy.live(root, input, items),
         };
         if i > 0 {
