@@ -251,6 +251,24 @@ def check_lookahead(env, root):
         shell.type(b'\x18\x05')
         shell.wait_for(b'validated filename')
         assert b'active' in shell.run('\x15lmsuggest patterns')
+        shell.run('lmsuggest learn patterns on')
+        assert b'<name>' not in shell.run('lmsuggest patterns')
+        for name in ['one', 'two']:
+            shell.run('true '+name+'.c')
+            shell.run('print '+name+'.o')
+            cli(rules_env, 'check-llm')
+        shell.close()
+        cli(rules_env, 'stop')
+        shell = Shell(rules_env, root)
+        assert b'saved\tfilename' in shell.run('lmsuggest patterns')
+        shell.run('true three.c')
+        shell.type(b'print thr')
+        shell.wait_for(b'ee.o')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'saved validated filename')
+        shell.run('\x15print different.o')
+        assert b'<name>' not in shell.run('lmsuggest patterns')
+        shell.run('lmsuggest learn patterns off')
         shell.run('lmsuggest forget-patterns')
         assert b'<name>' not in shell.run('lmsuggest patterns')
         for name in ['login', 'billing']:
@@ -597,9 +615,13 @@ def check_work(env, root):
     for mode in ['structure', 'embedding', 'both']:
         output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', mode],
                                          env=dict(env, LMSUGGEST_VECTORS=str(vectors)))
-        assert (b'gained=1 ' if mode == 'structure' else b'gained=2 ') in output, output
+        assert b'Work '+mode.encode()+b' vs personal:' in output, output
+        if mode in ('structure', 'both'):
+            assert re.search(rb'vs single-step: .*gained=3 lost=0 .*wrong=.*saved_keys=.*us=', output), output
         if mode == 'embedding':
             assert b'structure_only=0 embedding_used=3' in output, output
+    output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'task'], env=env)
+    assert re.search(rb'vs fixed-task: .*gained=1 lost=0 wrong=.*saved_keys=.*us=', output), output
     pipe = root/'vectors-fifo'
     os.mkfifo(pipe)
     report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'embedding'],
@@ -609,6 +631,64 @@ def check_work(env, root):
                LMSUGGEST_HOME=str(root/'work-state'))
     shell = Shell(env, root)
     try:
+        for kind, suite in [('debug', 'quick'), ('release', 'full')]:
+            for name in ['leo', 'virgo']:
+                shell.run(f'true {kind} feature/{name}')
+                shell.run('true inspect')
+                shell.run(f'print {suite} {name}')
+        for kind, suite in [('debug', 'quick'), ('release', 'full')]:
+            shell.run(f'true {kind} feature/orion')
+            shell.run('true inspect')
+            shell.type(b'print ')
+            shell.wait_for(f'{suite} orion'.encode())
+            shell.type(b'\x18\x05')
+            shell.wait_for(b'similar work')
+            shell.type(b'\x15')
+        assert b'saved\t' not in shell.run('lmsuggest patterns')
+        shell.run('lmsuggest learn patterns on')
+        other = root/'other-project'
+        other.mkdir()
+        for action in ['forget-patterns', 'learn patterns off', 'clear']:
+            for name in ['401', '502']:
+                shell.run('true compile '+name)
+                shell.run('true inspect')
+                shell.run('print retry '+name)
+            assert b'saved\tsequence' in shell.run('lmsuggest patterns')
+            shell.close()
+            cli(env, 'stop')
+            shell = Shell(env, other)
+            shell.run('true compile 603')
+            shell.run('true inspect')
+            shell.type(b'print retry 60')
+            shell.wait_for(b'retry 60')
+            inspect(shell, b'ghost=<>')
+            shell.run('\x15lmsuggest forget-patterns')
+            shell.close()
+            shell = Shell(env, root)
+            shell.run('true inspect')
+            shell.type(b'print retry 60')
+            shell.wait_for(b'retry 60')
+            inspect(shell, b'ghost=<>')
+            shell.run('\x15true compile 603')
+            shell.run('true inspect')
+            shell.type(b'print retry 60')
+            shell.wait_for(b'3')
+            inspect(shell, b'ghost=<3>')
+            shell.type(b'\x18\x05')
+            shell.wait_for(b'saved sequence')
+            shell.run('\x15lmsuggest '+action)
+            shell.close()
+            cli(env, 'stop')
+            shell = Shell(env, root)
+            shell.run('lmsuggest learn patterns on')
+            assert b'saved\t' not in shell.run('lmsuggest patterns')
+            shell.run('true compile 704')
+            shell.run('true inspect')
+            shell.type(b'print retry 70')
+            shell.wait_for(b'retry 70')
+            inspect(shell, b'ghost=<>')
+            shell.type(b'\x15')
+        cli(env, 'clear')
         shell.run('function ssh { return 0; }')
         shell.run('alias remote=ssh')
         for name in ['alpha', 'beta']:
@@ -664,6 +744,30 @@ def check_work(env, root):
     shell = Shell(env, root)
     other = Shell(env, root)
     try:
+        for name in ['winter', 'spring']:
+            shell.run('true compile '+name)
+            shell.run('true logs')
+            shell.run('pwd')
+            shell.run('print retry '+name)
+        shell.run('true compile summer')
+        shell.run('true logs')
+        shell.type(b'print retry ')
+        shell.wait_for(b'summer')
+        shell.type(b'\x18\x05')
+        shell.wait_for(b'task')
+        for s, cmd in [(other, 'true logs'), (shell, '\x15true switch project'), (shell, 'false')]:
+            s.run(cmd)
+            s.type(b'print retry su')
+            s.wait_for(b'retry su')
+            inspect(s, b'ghost=<>')
+            s.type(b'\x15')
+        shell.run('true compile autumn')
+        shell.run('false')
+        shell.run('true logs')
+        shell.type(b'print retry au')
+        shell.wait_for(b'retry au')
+        inspect(shell, b'ghost=<>')
+        shell.type(b'\x15')
         shell.run('function git { return 0; }')
         shell.run('git add .')
         shell.run('pwd')
@@ -1058,6 +1162,9 @@ def check_stats(env, root):
         report = cli(env, 'stats').stdout.decode()
         rows = {row[0]: row[1:] for row in (line.split('\t') for line in report.splitlines()[1:])}
         assert rows['history'][:7] == ['6', '2', '1', '2', '1', '50.0%', '9'], report
+        assert rows['history'][-3:] == ['6', '1', '8'], report
+        # The cycled "api-1" was accepted but its five characters were discarded.
+        assert rows['context'][-2:] == ['0', '-12'], report
         assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report
         assert rows['column'][:4] == ['1', '0', '0', '0'], report
         assert 0 < float(rows['history'][7]) <= float(rows['history'][8]), report
@@ -1071,6 +1178,30 @@ def check_stats(env, root):
             assert 'mycli logs 927' not in dump
         cli(env, 'clear')
         assert b'No displays' in cli(env, 'stats').stdout
+        shell = Shell(env, root)
+        try:
+            # Keep output-derived candidates out of these project-history counts.
+            for line in ('true azure', 'true brave', 'true coral day', 'true dusk'):
+                shell.run(line)
+            for prefix, suffix, keys in [
+                (b'a', b'zure', b'\x1b[C\x7f\r'),
+                (b'b', b'rave', b'\x1b[C\x7f\x1b[200~xy\x1b[201~\r'),
+                (b'c', b'oral day', b'\x1b[1;5C more\r'),
+                (b'd', b'usk', b'\x03'),
+            ]:
+                shell.type(b'true '+prefix)
+                shell.wait_for(suffix)
+                if keys == b'\x03':
+                    shell.type(b'\x1b[C')
+                    inspect(shell, b'buffer=<true dusk>')
+                shell.type(keys)
+                shell.wait_for(b'AS> ')
+        finally:
+            shell.close()
+        report = cli(env, 'stats').stdout.decode()
+        project = next(row.split('\t') for row in report.splitlines() if row.startswith('project\t'))
+        # Three executed acceptances save 9, cost 1 deletion + 1 replacement (1+2).
+        assert project[-2:] == ['4', '4'], report
     finally:
         if (state/'daemon.sock').exists():
             cli(env, 'stop')
@@ -1180,7 +1311,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))

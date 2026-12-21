@@ -1,9 +1,11 @@
 use super::*;
+mod sequence;
 
 #[derive(Default)]
 pub(super) struct Workflows {
     pub mode: String,
     pub rules: transform::Rules,
+    sequences: sequence::Sequences,
     staged: Option<(String, u8)>,
     examples: VecDeque<Example>,
 }
@@ -75,15 +77,35 @@ impl Workflows {
         matches!(mode, "structure" | "embedding" | "both" | "task" | "rules")
     }
 
+    pub fn reset(&mut self) {
+        self.rules.cancel();
+        *self = Self { mode: std::mem::take(&mut self.mode), ..Self::default() };
+    }
+
+    pub fn forget(&mut self, project: &str) {
+        self.rules.forget(project);
+        self.sequences.forget(project);
+        self.examples.retain(|e| e.project != project);
+        if self.staged.as_ref().is_some_and(|(root, _)| root == project) { self.staged = None; }
+    }
+
     pub fn interrupt(&mut self) {
         self.staged = None;
+        self.sequences.interrupt();
         self.rules.cancel();
     }
 
-    pub fn advance(&mut self, project: &str, event: &Event, typed: bool) {
-        if self.mode != "task" { return; }
+    pub fn advance(&mut self, db: &Store, project: &str, event: &Event, typed: bool) -> Result<()> {
+        let task = self.mode == "task";
+        if !typed || (task && event.status != 0) {
+            self.interrupt();
+            return Ok(());
+        }
+        if task || matches!(self.mode.as_str(), "structure" | "both") {
+            self.sequences.advance(db, project, event, task)?;
+        }
+        if !task { return Ok(()); }
         self.staged = match event.command.as_str() {
-            _ if !typed || event.status != 0 => None,
             "pwd" | "date" | "whoami" => self.staged.take()
                 .filter(|(root, n)| root == project && *n < 2).map(|(root, n)| (root, n+1)),
             cmd if cmd.starts_with("git add ") && !cmd.contains(crate::SHELL_OPERATORS)
@@ -93,6 +115,7 @@ impl Workflows {
                 }) => Some((project.into(), 0)),
             _ => None,
         };
+        Ok(())
     }
 
     pub fn observe(&mut self, project: &str, source: &Event, next: &str) {
@@ -106,23 +129,25 @@ impl Workflows {
             target: target.into(), sample: value.into() });
     }
 
-    pub(super) fn suggest(&self, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) {
-        if !Self::supported(&self.mode) { return; }
+    pub(super) fn suggest(&self, db: &Store, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) -> Result<()> {
+        if !Self::supported(&self.mode) { return Ok(()); }
         if self.mode == "rules" {
-            if source.status == 0 { self.rules.suggest(project, source, input, items); }
-            return;
+            if source.status == 0 { self.rules.suggest(db, project, source, input, items)?; }
+            return Ok(());
         }
-        if self.mode == "task" {
+        let task = self.mode == "task";
+        self.sequences.suggest(db, project, input, items, task)?;
+        if task {
             if self.staged.as_ref().is_some_and(|(root, n)| root == project && *n > 0)
                 && input.starts_with("git ") && "git commit".starts_with(input) && input != "git commit"
                 && items.is_empty()
             {
                 items.push(Candidate::new("git commit".into(), "task · resume commit preparation".into(), 78.).sourced(Source::Personal));
             }
-            return;
+            return Ok(());
         }
-        let Some((shape, value)) = shape(&source.command) else { return };
-        let Some((head, _)) = input.rsplit_once(' ') else { return };
+        let Some((shape, value)) = shape(&source.command) else { return Ok(()) };
+        let Some((head, _)) = input.rsplit_once(' ') else { return Ok(()) };
         let mut first = None;
         let mut semantic = false;
         let mut structural = false;
@@ -147,10 +172,18 @@ impl Workflows {
             }
             break;
         }
+        Ok(())
     }
 }
 
 impl Fast<'_> {
+    pub(super) fn prior_work(&self, ctx: &Context<'_>, patterns: &Patterns, work: &mut Workflows) -> Result<Vec<Candidate>> {
+        let sequences = std::mem::take(&mut work.sequences);
+        let result = self.enhanced(ctx, patterns, work);
+        work.sequences = sequences;
+        Ok(result?.0)
+    }
+
     pub(super) fn enhanced(&self, ctx: &Context<'_>, patterns: &Patterns, work: &Workflows) -> Result<(Vec<Candidate>, usize, bool)> {
         self.rank_with(ctx, Some(patterns), None, Some(work))
     }

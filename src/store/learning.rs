@@ -10,6 +10,7 @@ impl Store {
             tx.execute("DELETE FROM consent WHERE kind=?", [kind])?;
             tx.execute("DELETE FROM lessons WHERE kind=?", [kind])?;
             if kind == "preferences" { tx.execute("DELETE FROM preference_history", [])?; }
+            if kind == "patterns" { tx.execute("DELETE FROM templates", [])?; }
             tx.execute("UPDATE activation SET current=0 WHERE current IN (SELECT version FROM adapters WHERE kind=?)", [kind])?;
             tx.execute("UPDATE activation SET previous=0 WHERE previous IN (SELECT version FROM adapters WHERE kind=?)", [kind])?;
             tx.execute("DELETE FROM adapters WHERE kind=?", [kind])?;
@@ -22,6 +23,31 @@ impl Store {
     pub fn allowed(&self, kind: &str) -> Result<bool> {
         self.0.prepare_cached("SELECT EXISTS(SELECT 1 FROM consent WHERE kind=?)")?
             .query_row([kind], |r| r.get(0))
+    }
+
+    // Match the trigger, never retain its example commands, paths or arguments.
+    pub fn template(&self, project: &str, trigger: &str) -> Result<Option<String>> {
+        self.0.prepare_cached("SELECT target FROM templates WHERE project=? AND trigger=?")?
+            .query_row(params![project, &Sha256::digest(trigger)[..]], |r| r.get(0)).optional()
+    }
+
+    pub fn save_template(&self, project: &str, trigger: &str, kind: &str, target: &str) -> Result<bool> {
+        let n = self.0.prepare_cached("INSERT OR IGNORE INTO templates SELECT ?,?,?,?
+            WHERE EXISTS(SELECT 1 FROM consent WHERE kind='patterns')")?
+            .execute(params![project, &Sha256::digest(trigger)[..], kind, target])?;
+        Ok(n != 0)
+    }
+
+    pub fn invalidate_template(&self, project: &str, trigger: &str) -> Result<()> {
+        self.0.execute("DELETE FROM templates WHERE project=? AND trigger=?",
+            params![project, &Sha256::digest(trigger)[..]])?;
+        Ok(())
+    }
+
+    pub fn templates(&self, project: &str) -> Result<Vec<(String, String)>> {
+        let mut q = self.0.prepare("SELECT kind,target FROM templates WHERE project=? ORDER BY kind,target")?;
+        let rows = q.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
     }
 
     pub fn lesson(&self, kind: &str, data: &str) -> Result<()> {

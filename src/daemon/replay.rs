@@ -251,6 +251,10 @@ struct Replay {
     holdout: Option<usize>,
     work: Workflows,
     work_score: Score,
+    prior_score: Score,
+    sequence_score: Score,
+    prior_us: u128,
+    work_us: u128,
     retrieval: [usize; 2],
     project: String,
     report: Report,
@@ -326,6 +330,10 @@ impl Replay {
             holdout: None,
             work: Workflows::default(),
             work_score: Score::default(),
+            prior_score: Score::default(),
+            sequence_score: Score::default(),
+            prior_us: 0,
+            work_us: 0,
             retrieval: [0; 2],
             project: String::new(),
             report: Report::default(),
@@ -363,9 +371,9 @@ impl Replay {
             })?;
         }
         if let Some(prev) = self.recent.first().filter(|_| status == 0) {
-            self.work.observe("", prev, &event.command);
+            self.work.observe(&self.project, prev, &event.command);
             if self.work.mode == "rules" && prev.status == 0 {
-                let proposal = self.work.rules.observe(&self.project, prev, &event.command, |input| {
+                let proposal = self.work.rules.observe(&self.history.db, &self.project, prev, &event.command, |input| {
                     let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
                     self.history.predictor(&self.recent, self.stamp).improves(&ctx, &self.patterns, &event.command)
                 })?;
@@ -377,7 +385,7 @@ impl Replay {
                 }
             }
         }
-        self.work.advance(&self.project, &event, true);
+        self.work.advance(&self.history.db, &self.project, &event, true)?;
         self.history.db.record(&event, "", self.previous(), self.stamp, None, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
             self.history.transfers.observe("", &last.command, &event.command);
@@ -448,15 +456,28 @@ impl Replay {
         let enhanced = if self.work.mode.is_empty() {
             None
         } else {
+            let prior = if matches!(self.work.mode.as_str(), "structure" | "both" | "task") {
+                let start = Instant::now();
+                let rows = predictor.prior_work(&ctx, &self.patterns, &mut self.work)?;
+                let elapsed = start.elapsed();
+                self.prior_us += elapsed.as_micros();
+                Some(Outcome::new(&rows, expected).before(elapsed.as_millis(), self.budget))
+            } else { None };
             let start = Instant::now();
             let (options, excluded, _) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
-            policy_ms = start.elapsed().as_millis();
+            let elapsed = start.elapsed();
+            self.work_us += elapsed.as_micros();
+            policy_ms = elapsed.as_millis();
             policy_removed = excluded;
             let result = Outcome::new(&options, expected).before(policy_ms, self.budget);
             if let Some(item) = options.iter().find(|c| c.rank.reason.starts_with("similar work")) {
                 self.retrieval[usize::from(item.rank.reason.contains("embedding"))] += 1;
             }
             self.work_score.add(&result, remaining, original.before(personal_ms, self.budget).correct());
+            if let Some(old) = prior {
+                self.prior_score.add(&old, remaining, original.before(personal_ms, self.budget).correct());
+                self.sequence_score.add(&result, remaining, old.correct());
+            }
             Some(options)
         };
         let choices = enhanced.as_deref().unwrap_or(&personal);
@@ -730,6 +751,22 @@ impl Replay {
             self.observe("ci verify feature/other".into(), 0, "")?;
             self.compare("ci diagnose ", "")?;
         }
+        if matches!(self.work.mode.as_str(), "structure" | "both") {
+            for (build, status, suite) in [("debug", 0, "quick"), ("release", 0, "full"), ("debug", 1, "diagnose")] {
+                for name in ["lemon", "peach", "plum"] {
+                    self.observe(format!("build {build} feature/{name}"), status, "")?;
+                    self.observe("inspect results".into(), 0, "")?;
+                    let next = format!("suite {suite} {name}");
+                    if name == "plum" { self.compare("suite ", &next)?; }
+                    self.observe(next, 0, "")?;
+                }
+            }
+            self.observe("build debug feature/remote".into(), 0, "")?;
+            self.project = "other".into();
+            self.observe("inspect results".into(), 0, "")?;
+            self.compare("suite quick rem", "")?;
+            self.project.clear();
+        }
         if self.work.mode == "rules" {
             for name in ["alpha", "beta", "gamma"] {
                 self.observe(format!("compile {name}.c"), 0, "")?;
@@ -776,6 +813,17 @@ impl Replay {
                 self.observe("date".into(), 0, "")?;
                 self.observe(next.into(), status, "")?;
                 self.compare("git co", expected)?;
+            }
+            for name in ["core", "web"] {
+                self.observe(format!("compile {name}"), 0, "")?;
+                self.observe("inspect log".into(), 0, "")?;
+                self.observe("pwd".into(), 0, "")?;
+                self.observe(format!("retest {name}"), 0, "")?;
+            }
+            for (step, status, expected) in [("inspect log", 0, "retest api"), ("switch other", 0, ""), ("inspect log", 1, "")] {
+                self.observe("compile api".into(), 0, "")?;
+                self.observe(step.into(), status, "")?;
+                self.compare("retest a", expected)?;
             }
         }
         // A deliberate Ctrl+X Ctrl+L after a wrong, unique history result.
@@ -977,6 +1025,15 @@ pub fn run(args: &[String]) -> Result<()> {
     replay.report.print(with_model, selection, work.is_some(), edits.is_none().then_some(replay.budget), source);
     if let Some(mode) = work {
         let s = replay.work_score;
+        let old = replay.prior_score;
+        if old.cases > 0 {
+            let baseline = if mode == "task" { "fixed-task" } else { "single-step" };
+            let delta = replay.sequence_score;
+            println!("Work {baseline} vs personal: cases={} gained={} lost={} wrong={} saved_keys={} total_us={}",
+                old.cases, old.gained, old.lost, old.wrong, old.saved, replay.prior_us);
+            println!("Work {mode} vs {baseline}: cases={} gained={} lost={} wrong={} saved_keys={} total_us={}",
+                delta.cases, delta.gained, delta.lost, delta.wrong, delta.saved, replay.work_us);
+        }
         println!("Retrieved cases: structure_only={} embedding_used={}", replay.retrieval[0], replay.retrieval[1]);
         println!("Work {mode} vs personal: top1={} top3={} gained={} lost={} wrong={} saved_keys={}",
             s.top1, s.top3, s.gained, s.lost, s.wrong, s.saved);
@@ -1189,7 +1246,8 @@ mod tests {
         let mut replay = Replay::new(false).unwrap();
         replay.work.mode = "task".into();
         replay.synthetic().unwrap();
-        assert_eq!((replay.work_score.gained, replay.work_score.lost), (1, 0));
+        assert_eq!((replay.prior_score.gained, replay.prior_score.lost), (1, 0));
+        assert_eq!((replay.sequence_score.gained, replay.sequence_score.lost), (1, 0));
         assert!(replay.work_score.wrong <= replay.report.scores[0][PERSONAL].wrong);
     }
 

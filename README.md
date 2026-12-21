@@ -140,14 +140,16 @@ eval "$(lmsuggest init zsh)"
 ## Compare predictions on a history file
 
 Filename rules also support fixed relative directories, prefixes and suffixes, such as `src/login.py` to `tests/test_login.py`. Absolute, parent-traversing and ambiguous mappings are excluded.
-`LMSUGGEST_WORK=rules` asks the local ChatML model to infer extension replacements from successful typed pairs. A different example must beat the fast prediction before activation. Rules are session-local; inspect or delete with `patterns` or `forget-patterns`. Compare via `eval --synthetic --work rules --llm`.
+`LMSUGGEST_WORK=rules` asks the local ChatML model to infer extension replacements from successful typed pairs. A different example must beat the fast prediction before activation. Compare via `eval --synthetic --work rules --llm`.
 
-`LMSUGGEST_WORK=task` resumes commit preparation after a successful `git add` and up to two incidental `pwd`, `date` or `whoami` commands. Type `git co` to see the suggestion. Failures, switching tasks or pausing end the task. Compare with `eval --synthetic --work task`.
+`LMSUGGEST_WORK=task` learns resumptions from two successful, manually typed sequences with different targets in this shell. For example, after a build, a familiar log check can lead back to testing the current target even if another usual check was skipped. It also resumes commit preparation after `git add` and up to two `pwd`, `date` or `whoami` commands. Failures, unexpected operations or pausing end the current task. Compare with the fixed Git rule using `eval --synthetic --work task`.
 
 
 For `LMSUGGEST_WORK=embedding` or `both`, set `LMSUGGEST_VECTORS` before daemon startup to a local UTF-8 file (≤16 MiB, one verb followed by equal-width space-separated floating point coordinates per line, no header). Compare using `eval --synthetic --work embedding` or `both`. Unknown verbs or missing vectors fall back to structure. No download or persistent index.
 
-Set `LMSUGGEST_WORK=structure` before initialization to retrieve similar operations by project, status and argument shape from up to 256 typed pairs in this session. Pause, clear and exit discard examples. Compare with `lmsuggest eval --synthetic --work structure`; ordinary history lacks input provenance.
+Set `LMSUGGEST_WORK=structure` before initialization to retrieve similar operations by project, status and argument shape. `structure` and `both` also match sequences of up to four prior typed commands: two different targets must confirm the same continuation, and the value comes from the current sequence. Up to 256 pairs and 256 sequences stay in this shell until pause, clear or exit. Unset `LMSUGGEST_WORK` to disable. Compare with the single-step predictor using `lmsuggest eval --synthetic --work structure`; ordinary history lacks input provenance.
+
+`lmsuggest learn patterns on` opts in to saving newly confirmed filename and multi-step templates locally per project. Only trigger fingerprints and fixed templates without digits are saved, not samples, output, pending rules or current tasks. A matching execution in this shell is still required. A conflicting typed example invalidates the rule. Inspect with `lmsuggest patterns` and `lmsuggest why`. `lmsuggest forget-patterns` removes this project's patterns; `lmsuggest learn patterns off` revokes consent and deletes saved templates everywhere. `lmsuggest clear` also clears history and consent.
 
 ```sh
 lmsuggest learn lora on    # prospective consent, independent of stats
@@ -193,6 +195,8 @@ Replay scores each command before learning it. It never executes commands or upd
 Set `export LMSUGGEST_STATS=1` before `lmsuggest init zsh` in `.zshrc`, open a new shell, then run `lmsuggest stats`. Each source has its own row. Acceptance is full plus partial accepts divided by actual displays. Redraws and revisiting the same choice don't count again. Only Esc counts as rejection.
 
 `saved` estimates inserted characters minus one key per acceptance or dismissal and two per cycle, before subsequent edits. Median and p95 measure milliseconds from requesting a prediction (or manually cycling) to setting ghost text in Zsh. `edited` counts corrections after acceptance, not typing after an accepted word.
+
+`measured` counts displays since correction tracking began. `net_saved` subtracts `correction` and accepted characters discarded without execution from that subset's `saved`. Both cost fields are `NA` for legacy-only rows. Estimate one contiguous edit between acceptance and the next acceptance or execution: strip common ends and count deleted plus inserted characters, including pasted text (Unicode characters in a UTF-8 locale). Appending after word acceptance is free. This ignores cursor travel and undone edits; no keystroke log or intermediate buffer is stored.
 
 Remove the setting to stop collecting display counts and latency in new shells. Even with statistics off, prediction history distinguishes typed and assisted commands. Accepted suggestions do not train history frequency or transitions; corrections have reduced frequency weight and do not teach transitions. Imported and older unmarked commands have unknown origin. `lmsuggest clear` deletes both history and statistics.
 

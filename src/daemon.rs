@@ -267,12 +267,9 @@ impl Session {
     }
 
     fn reset(&mut self) {
-        self.work.rules.cancel();
+        self.work.reset();
         self.execution = None;
         self.choice = None;
-        let mode = std::mem::take(&mut self.work.mode);
-        self.work = Workflows::default();
-        self.work.mode = mode;
         self.cancel();
         self.capture = None;
         self.views = None;
@@ -363,6 +360,9 @@ impl State {
                 for session in self.sessions.values() {
                     session.work.rules.list(project(cwd), conn)?;
                 }
+                for (kind, target) in self.store.templates(project(cwd))? {
+                    writeln!(&*conn, "saved\t{kind} -> {}", target.replace("{}", "<name>"))?;
+                }
                 for (producer, prefix, count) in self.store.output_patterns(project(cwd))? {
                     let state = if count >= 2 { "active" } else { "pending" };
                     writeln!(&*conn, "{state}\t{producer} [output] -> {prefix} <value>")?;
@@ -370,16 +370,29 @@ impl State {
                 conn.shutdown(std::net::Shutdown::Write)?;
             }
             ["forget-patterns", cwd] => {
-                self.patterns.forget(project(cwd));
+                let root = project(cwd);
+                self.patterns.forget(root);
                 for session in self.sessions.values_mut() {
-                    let root = project(cwd);
-                    session.work.rules.forget(root);
+                    session.work.forget(root);
                     if session.request.as_ref().is_some_and(|r| project(&r.cwd) == root) {
                         session.cancel();
                     }
                 }
-                self.store.forget_output(project(cwd))?;
+                self.store.forget_patterns(root)?;
                 (&*conn).write_all(b"ok\n")?;
+            }
+            ["learn", "patterns", state @ ("on" | "off")] => {
+                let enabled = *state == "on";
+                if enabled != self.store.allowed("patterns")? {
+                    self.store.consent("patterns", enabled)?;
+                    for s in self.sessions.values_mut() {
+                        s.work.reset();
+                        s.cancel();
+                        s.gap = true;
+                        if let Some(run) = &mut s.execution { run.eligible = false; }
+                    }
+                }
+                writeln!(&*conn, "ok")?;
             }
             ["learn", kind @ ("lora" | "preferences"), state @ ("on" | "off")] => {
                 self.store.consent(kind, *state == "on")?;
@@ -478,7 +491,7 @@ impl State {
             }
             ["abandon", sid] => {
                 if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.take()) {
-                    self.store.record_views(&views)?;
+                    self.store.record_views(&views, true)?;
                 }
             }
             ["cancel", sid] => {
@@ -592,7 +605,7 @@ impl State {
                 let previous = previous.filter(|_| eligible && !s.gap && last.is_some_and(|e| e.typed));
                 if s.work.mode == "rules" && typed && status == 0 {
                     if let Some(prev) = last.map(|e| &e.event).filter(|e| previous.is_some() && e.cwd == *cwd) {
-                        let proposal = s.work.rules.observe(root, prev, line, |input| {
+                        let proposal = s.work.rules.observe(&self.store, root, prev, line, |input| {
                             let events = recent_events(&self.recent, sid, root, stamp);
                             let ctx = Context { input, cwd: Some(cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
                             let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
@@ -613,10 +626,10 @@ impl State {
                     choice.zip(edit.first()).and_then(|(choice, original)| choice.comparison(root, line, origin, original))
                 };
                 self.store.record(&event, root, previous, stamp, Some(origin), preference)?;
-                if !eligible { s.work.interrupt(); }
-                s.work.advance(root, &event, typed);
+                s.work.advance(&self.store, root, &event, typed)?;
+                let contiguous = !s.gap;
                 s.gap = !eligible;
-                if typed && status == 0 {
+                if typed && status == 0 && contiguous {
                     if let Some(e) = prior.filter(|e| e.typed) {
                         s.work.observe(root, &e.event, line);
                     }
@@ -626,7 +639,7 @@ impl State {
                     }
                 }
                 if let Some(views) = views {
-                    self.store.record_views(&views)?;
+                    self.store.record_views(&views, false)?;
                 }
                 self.recent.push_front(Observed {
                     sid: sid.to_string(),
@@ -956,7 +969,7 @@ impl Fast<'_> {
             }
             if let (Some(work), Some(source)) = (work, self.source.filter(|_| self.typed && !self.gap)) {
                 if work.mode != "rules" || ctx.cwd.unwrap_or_default() == source.cwd {
-                    work.suggest(self.root, source, ctx.input, &mut items);
+                    work.suggest(self.db, self.root, source, ctx.input, &mut items)?;
                 }
             }
             if let Some(line) = trial {

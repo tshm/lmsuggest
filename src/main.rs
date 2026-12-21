@@ -150,7 +150,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v12";
+const PROTOCOL: &str = "hello-v13";
 const SSH_TOOLS: &[&str] = &["ssh", "ssh-copy-id", "mosh", "scp", "sftp"];
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
@@ -317,8 +317,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             print!("{reply}");
         }
         Some("learn") => {
-            if args.len() != 3 || !matches!(args[1].as_str(), "lora" | "preferences") || !matches!(args[2].as_str(), "on" | "off") {
-                return Err("usage: lmsuggest learn lora|preferences on|off".into());
+            if args.len() != 3 || !matches!(args[1].as_str(), "lora" | "preferences" | "patterns") || !matches!(args[2].as_str(), "on" | "off") {
+                return Err("usage: lmsuggest learn lora|preferences|patterns on|off".into());
             }
             start()?;
             let mut conn = UnixStream::connect(socket())?;

@@ -59,16 +59,29 @@ impl Rules {
         }
         Ok(())
     }
-    pub fn observe(&mut self, project: &str, prev: &Event, next: &str, improves: impl FnOnce(&str) -> Result<bool>) -> Result<Option<Rule>> {
+    pub fn observe(&mut self, db: &Store, project: &str, prev: &Event, next: &str, improves: impl FnOnce(&str) -> Result<bool>) -> Result<Option<Rule>> {
         let Some((producer, directory, sample, source)) = file(&prev.command) else { return Ok(None) };
         let Some((consumer, _)) = next.rsplit_once(' ') else { return Ok(None) };
         // A later pair may contradict a hypothesis not yet returned by the worker.
         if self.pending.as_ref().is_some_and(|(p, _)| p == project) { self.cancel(); }
+        let key = serde_json::to_string(&("filename", &prev.cwd, producer, directory, source, consumer))?;
+        if let Some(template) = db.template(project, &key)? {
+            if template.replace("{}", sample) != next {
+                db.invalidate_template(project, &key)?;
+            }
+            return Ok(None);
+        }
         let dest_file = file(next).filter(|(_, _, value, _)| value.contains(sample) && value.find(sample) == value.rfind(sample));
         if let Some(i) = self.rules.iter().position(|r| r.project == project && r.cwd == prev.cwd && r.producer == producer && r.consumer == consumer && r.source == source && r.directory == directory) {
             let rule = &mut self.rules[i];
             if rule.render(sample) != next { self.rules.remove(i); }
-            else if dest_file.is_some() && !rule.active && sample != rule.sample && improves(&format!("{consumer} "))? { rule.active = true; }
+            else if dest_file.is_some() && !rule.active && sample != rule.sample && improves(&format!("{consumer} "))? {
+                rule.active = true;
+                let template = rule.render("{}");
+                if !template.bytes().any(|b| b.is_ascii_digit()) && db.save_template(project, &key, "filename", &template)? {
+                    self.rules.remove(i);
+                }
+            }
             return Ok(None);
         }
         let Some((_, dest, value, ext)) = dest_file else { return Ok(None) };
@@ -95,15 +108,25 @@ impl Rules {
             self.rules.push_front(rule);
         }
     }
-    pub fn suggest(&self, project: &str, prev: &Event, input: &str, items: &mut Vec<Candidate>) {
-        let Some((op, directory, name, ext)) = file(&prev.command) else { return };
+    pub fn suggest(&self, db: &Store, project: &str, prev: &Event, input: &str, items: &mut Vec<Candidate>) -> Result<()> {
+        let Some((op, directory, name, ext)) = file(&prev.command) else { return Ok(()) };
+        let Some((consumer, _)) = input.rsplit_once(' ') else { return Ok(()) };
+        let key = serde_json::to_string(&("filename", &prev.cwd, op, directory, ext, consumer))?;
+        if let Some(template) = db.template(project, &key)? {
+            let line = template.replace("{}", name);
+            if line.starts_with(input) && line.len() > input.len() {
+                items.push(patterns::candidate(line, 0, "saved validated filename transform"));
+            }
+            return Ok(());
+        }
         for rule in self.rules.iter().filter(|rule| rule.cwd == prev.cwd) {
             if !rule.active || rule.project != project || rule.source != ext || rule.producer != op || rule.directory != directory { continue; }
-            if input.rsplit_once(' ').map(|(head, _)| head) != Some(rule.consumer.as_str()) { continue; }
+            if consumer != rule.consumer { continue; }
             let line = rule.render(name);
             if line.starts_with(input) && line.len() > input.len() {
                 items.push(patterns::candidate(line, 0, "validated filename transform"));
             }
         }
+        Ok(())
     }
 }

@@ -93,7 +93,16 @@ _as_check_edit() {
   # Finishing a partially accepted command is not a correction to its prefix.
   if [[ $1 != "$_AS_ACCEPTED" && ( $_AS_KIND == full || $1 != "$_AS_ACCEPTED"* ) ]]; then
     _AS_ORIGIN=edited
-    [[ -z $_AS_ACCEPT_ID ]] || _as_send action $_AS_SESSION $_AS_ACCEPT_ID edited 0
+    if [[ -n $_AS_ACCEPT_ID ]]; then
+      # Estimate one contiguous edit; never send the intermediate buffers.
+      local after=$1
+      local -i left=1 old=${#_AS_ACCEPTED} new=${#after}
+      while (( left <= old && left <= new )) && [[ $_AS_ACCEPTED[left] == "$after[left]" ]]; do (( ++left )); done
+      while (( old >= left && new >= left )) && [[ $_AS_ACCEPTED[old] == "$after[new]" ]]; do
+        (( --old, --new ))
+      done
+      _as_send action $_AS_SESSION $_AS_ACCEPT_ID edited "$(( old + new - 2*left + 2 ))"
+    fi
   fi
   _AS_ACCEPT_ID='' _AS_ACCEPTED=''
 }

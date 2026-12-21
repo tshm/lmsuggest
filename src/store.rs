@@ -185,7 +185,14 @@ impl Store {
                  source TEXT, micros INTEGER, shown INTEGER, full INTEGER, partial INTEGER,
                  rejected INTEGER, edited INTEGER, saved INTEGER, PRIMARY KEY(source,micros)
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS usage_cost(
+                 source TEXT PRIMARY KEY, measured INTEGER, correction INTEGER, net_saved INTEGER
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS consent(kind TEXT PRIMARY KEY,epoch BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS templates(
+                 project TEXT, trigger BLOB, kind TEXT NOT NULL, target TEXT NOT NULL,
+                 PRIMARY KEY(project,trigger)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS lessons(kind TEXT NOT NULL,data TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS preference_history(event INTEGER PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS activation(id INTEGER PRIMARY KEY,current INTEGER,previous INTEGER);
@@ -293,9 +300,11 @@ impl Store {
         rows.collect()
     }
 
-    pub fn forget_output(&self, project: &str) -> Result<()> {
-        self.0.execute("DELETE FROM output_examples WHERE project=?", [project])?;
-        Ok(())
+    pub fn forget_patterns(&self, project: &str) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM output_examples WHERE project=?", [project])?;
+        tx.execute("DELETE FROM templates WHERE project=?", [project])?;
+        tx.commit()
     }
 
     pub fn feedback(&self, line: &str, accepted: bool) -> Result<()> {
@@ -386,8 +395,8 @@ impl Store {
     pub fn clear(&mut self) -> Result<()> {
         self.0.execute_batch(
             "PRAGMA synchronous=FULL;
-            BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage;
-            DELETE FROM output_examples;
+            BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage; DELETE FROM usage_cost;
+            DELETE FROM output_examples; DELETE FROM templates;
             DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters; DELETE FROM preference_history;
             UPDATE activation SET current=0,previous=0;
             INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
