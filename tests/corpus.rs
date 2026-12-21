@@ -52,5 +52,7 @@ fn workflows_are_split_before_grading_and_v1_remains_available() {
         assert!(out.contains(&format!("fast task={task} n=12")), "{out}");
         assert!(out.contains(&format!("llm task={task} NA")), "{out}");
     }
+    // The two equal-ranked fields in each list are manual choices, not displays.
+    assert!(out.contains("fast task=complete n=12 correct=0 shown=0 wrong=0 net_keys=0 abstain=12"));
     assert!(out.contains("fast task=abstain n=12 correct=0 shown=12 wrong=12"));
 }

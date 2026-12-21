@@ -18,25 +18,27 @@ Use `lmsuggest eval --corpus v2` for the fast baseline. Add `--llm` for a runnin
 
 `synthetic-workflows-v2` assigns 6/2/4 invented tools to training/validation/test before expansion. Each partition has respectively 18/6/12 examples **per task** (completion, selection, abstention); zero rejected in this run. Identifiers use separate families and permuted numbers, not a fixed final digit marking the correct row. Tool reuse, cross-split values and duplicate events fail the build of the corpus. Test runs introduce batch commands and longer listings. The nine events per tool include plain copying, swapped columns, competing IDs, a misleading instruction, success versus failure, missing choices and ambiguous current rows. No commands are executed. The local `local-transducer-v2` teacher reads the rendered event. Independently authored fixture targets and the display filter reject wrong or unsafe labels.
 
-The project-authored `workflow-v2-f32` student starts from zero; like the local teacher and synthetic data it needs no external license or weights for local training and conversion. No permission to redistribute is assumed. It learns joint action/pointer scores from prefix shape, exit status, repeated markers, row state and a fixed action vocabulary (bare ID, `inspect ID`, `retry ID`). It does not see the tool name, target, split or task label at inference. Only supplied candidates can be selected. Nonpositive scores and ties abstain. Training used 54 verified examples, 20 ordered passes, logistic updates at 0.25, no validation/test updates. Validation: 18/18. Both students have 128 bytes of float weights. The v2 signed int8 file (32 weights, maximum absolute weight / 127 scale and schema in JSON) took 148 bytes and 39,555 ns to reload; inference uses the decoded weights. It is not a GGUF or a general language model.
+The project-authored `workflow-v2-f32` student starts from zero; like the local teacher and synthetic data it needs no external license or weights for local training and conversion. No permission to redistribute is assumed. It learns joint action/pointer scores from prefix shape, exit status, repeated markers, row state and a fixed action vocabulary (bare ID, `inspect ID`, `retry ID`). It does not use the tool name, target, split or task label as features. Only supplied candidates can be selected. Nonpositive scores and ties abstain. Training used 54 verified examples, 20 ordered passes, logistic updates at 0.25, no validation/test updates. Validation: 18/18. Both students have 128 bytes of float weights. The v2 signed int8 file (32 weights, maximum absolute weight / 127 scale and schema in JSON) took 148 bytes and 48,758 ns to reload; inference uses the decoded weights. It is not a GGUF or a general language model.
+
+`fixture=` counts are for the local reference teacher. With `--licensed-teacher`, separate `teacher=licensed-local-ChatML` counts give the actual training labels accepted and rejected per task. Tied fast predictions are manual-only, so this single-answer experiment counts them as abstentions, including on fallback.
 
 One release run of `eval --corpus v2 --llm --distill workflow.json` on Linux x86-64, i5-12600H, llama-server b12977, four CPU threads, no GPU, fresh isolated daemon. terllm v5 Q4_K_M (105,494,112 bytes, SHA-256 `e9cf11a99695027566b38b85945d42e05917c25182ab028f0efbaa622d61df97`) was used **only** for generation, not training. Five invalid generations fell back to fast. The original copy-v1 was fit on its original training partition and scored only on the four compatible list events per task; eight per task are unsupported, not misses or successes. Gains/losses compare with fast on the same events. Times are first request / mean of remaining requests per task in ns, including model startup only for the first terllm call, excluding student fitting and file loading.
 
 | Method | Task | Correct | Gained/lost | Wrong | Net keys | Abstained | First / rest (ns) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| fast | complete | 0/12 | 0/0 | 4 | 0 | 8 | 8504 / 4716 |
-| terllm | complete | 0/12 | 0/0 | 11 | 0 | 1 | 227656528 / 97804199 |
-| copy-v1 | complete | 4/4 | 4/0 | 0 | 26 | 0 | 736 / 2030 |
-| workflow-f32 | complete | 12/12 | 12/0 | 0 | 134 | 0 | 2248 / 8369 |
-| workflow-int8 | complete | 12/12 | 12/0 | 0 | 134 | 0 | 737 / 2092 |
-| fast | select | 5/12 | 0/0 | 7 | 54 | 0 | 9070 / 2566 |
-| copy-v1 | select | 4/4 | 2/0 | 0 | 26 | 0 | 2491 / 1308 |
-| workflow-f32 | select | 12/12 | 7/0 | 0 | 134 | 0 | 5018 / 2998 |
-| workflow-int8 | select | 12/12 | 7/0 | 0 | 134 | 0 | 2257 / 3729 |
-| fast | abstain | 0/12 | 0/0 | 12 | 0 | 0 | 2259 / 2717 |
-| copy-v1 | abstain | 4/4 | 4/0 | 0 | 0 | 4 | 580 / 406 |
-| workflow-f32 | abstain | 12/12 | 12/0 | 0 | 0 | 12 | 1160 / 1749 |
-| workflow-int8 | abstain | 12/12 | 12/0 | 0 | 0 | 12 | 665 / 1304 |
+| fast | complete | 0/12 | 0/0 | 0 | 0 | 12 | 18375 / 5052 |
+| terllm | complete | 0/12 | 0/0 | 7 | 0 | 5 | 293745093 / 189808116 |
+| copy-v1 | complete | 4/4 | 4/0 | 0 | 26 | 0 | 1193 / 2358 |
+| workflow-f32 | complete | 12/12 | 12/0 | 0 | 134 | 0 | 3489 / 9082 |
+| workflow-int8 | complete | 12/12 | 12/0 | 0 | 134 | 0 | 806 / 2418 |
+| fast | select | 5/12 | 0/0 | 7 | 54 | 0 | 6569 / 1282 |
+| copy-v1 | select | 4/4 | 2/0 | 0 | 26 | 0 | 1395 / 637 |
+| workflow-f32 | select | 12/12 | 7/0 | 0 | 134 | 0 | 3320 / 2200 |
+| workflow-int8 | select | 12/12 | 7/0 | 0 | 134 | 0 | 845 / 1193 |
+| fast | abstain | 0/12 | 0/0 | 12 | 0 | 0 | 918 / 943 |
+| copy-v1 | abstain | 4/4 | 4/0 | 0 | 0 | 4 | 293 / 234 |
+| workflow-f32 | abstain | 12/12 | 12/0 | 0 | 0 | 12 | 727 / 834 |
+| workflow-int8 | abstain | 12/12 | 12/0 | 0 | 0 | 12 | 272 / 481 |
 
 **Decision: no rollout or distribution (ADR 0007).** Quantization preserved these decisions, but the grammar and actions are shared across partitions. This does not measure arbitrary tools, real acceptance, safety in live sessions, display stability or added keystroke latency. terllm has no selection or abstention protocol here. No missing measurement counts as a pass.
 

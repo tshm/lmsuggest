@@ -3,6 +3,32 @@ mod student;
 mod workflows;
 use student::Student;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Corpus { CopyV1, WorkflowsV2 }
+
+impl Corpus {
+    fn teach(self, row: &Example) -> String {
+        match self {
+            Self::CopyV1 => row.teach(),
+            Self::WorkflowsV2 => workflows::teach(row),
+        }
+    }
+
+    fn teacher(self) -> &'static str {
+        match self {
+            Self::CopyV1 => "local-transducer-v1",
+            Self::WorkflowsV2 => "local-transducer-v2",
+        }
+    }
+
+    fn format(self) -> &'static str {
+        match self {
+            Self::CopyV1 => "copy-v1-int8",
+            Self::WorkflowsV2 => "workflow-v2-int8",
+        }
+    }
+}
+
 // Split, producer, prefix, completion value, selection value, missing value.
 const FLOWS: [(&str, &str, &str, &str, &str, &str); 6] = [
     ("train", "pods list", "pods logs ", "amber", "ochre", "plum"),
@@ -125,15 +151,16 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         eprintln!("LLM unavailable: {err}; retaining fast predictions");
         Replay::new(false)
     })?;
-    let (mut rows, version, teacher) = if v2 {
-        (workflows::examples()?, "synthetic-workflows-v2", "local-transducer-v2")
+    let (mut rows, version, corpus) = if v2 {
+        (workflows::examples()?, "synthetic-workflows-v2", Corpus::WorkflowsV2)
     } else {
-        (examples(), "synthetic-copy-v1", "local-transducer-v1")
+        (examples(), "synthetic-copy-v1", Corpus::CopyV1)
     };
+    let teacher = corpus.teacher();
     let n = rows.len();
     let mut counts = HashMap::new();
     rows.retain(|row| {
-        let label = if v2 { workflows::teach(row) } else { row.teach() };
+        let label = corpus.teach(row);
         let valid = row.verified(&label);
         counts.entry((row.split, row.task)).or_insert([0; 2])[usize::from(valid)] += 1;
         valid
@@ -141,14 +168,14 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     for split in ["train", "validation", "test"] {
         for task in ["complete", "select", "abstain"] {
             let [rejected, verified] = counts[&(split, task)];
-            println!("split={split} task={task} verified={verified} rejected={rejected}");
+            println!("fixture={teacher} split={split} task={task} verified={verified} rejected={rejected}");
         }
     }
     println!("{version} teacher={teacher} rejected={} cpu={} adoption=NA deadline=NA top3=NA (single answer) distribution=blocked", n - rows.len(), std::env::consts::ARCH);
-    let copy = if v2 && path.is_some() { Some(Student::fit(&examples(), false, false)?) } else { None };
+    let copy = if v2 && path.is_some() { Some(Student::fit(&examples(), Corpus::CopyV1, false)?) } else { None };
     let mut training_error = None;
     let trained = if let Some(file) = path.filter(|_| train) {
-        match Student::fit(&rows, licensed, v2) {
+        match Student::fit(&rows, corpus, licensed) {
             Ok(student) => {
                 let validation = rows.iter().filter(|r| r.split == "validation");
                 let hits = validation.clone().filter(|row| student.infer(row) == row.answer).count();
@@ -159,7 +186,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             Err(err) => { training_error = Some(err); None }
         }
     } else { None };
-    let quantized = path.filter(|_| training_error.is_none()).and_then(|file| match Student::load(file, v2) {
+    let quantized = path.filter(|_| training_error.is_none()).and_then(|file| match Student::load(file, corpus) {
         Ok(model) => Some(model),
         Err(err) => {
             eprintln!("Student unavailable: {err}; retaining fast predictions");
@@ -177,7 +204,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             let start = Instant::now();
             let mut options = if row.choices.is_empty() { predict::candidates(&row.context()) } else { row.choices.clone() };
             select(&mut options, row.prefix);
-            let baseline = options.first().map_or("", |c| c.line.as_str());
+            let baseline = options.first().filter(|_| !tied(&options)).map_or("", |c| c.line.as_str());
             fast.record(row, baseline, baseline, start.elapsed().as_nanos());
             let compatible = copy.as_ref().filter(|_| row.previous.command.ends_with(" list"));
             for (student, metrics) in [trained.as_ref(), quantized.as_ref(), compatible].into_iter().zip(&mut students) {

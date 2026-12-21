@@ -295,6 +295,7 @@ def check_lookahead(env, root):
         result = subprocess.run([BIN, 'eval', '--corpus', '--distill', rejected, '--licensed-teacher'],
                                 env=rules_env, capture_output=True, timeout=5)
         assert result.returncode and b'insufficient verified' in result.stderr and not rejected.exists(), result
+        assert b'teacher=licensed-local-ChatML split=train task=abstain verified=0 rejected=3' in result.stdout, result.stdout
         assert b'fast task=complete' in result.stdout
         for action in ['forget-patterns', 'clear']:
             shell.run('true slow.c')

@@ -5,26 +5,23 @@ use std::os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::OpenOptionsExt}};
 // A local log-linear pointer model. Learn which field labels predict the
 // continuation, without learning any vocabulary of tools or identifiers.
 const WIDTH: usize = 32;
-fn format(v2: bool) -> &'static str {
-    if v2 { "workflow-v2-int8" } else { "copy-v1-int8" }
-}
 
 pub(super) struct Student {
     weights: [f32; WIDTH],
-    v2: bool,
+    corpus: Corpus,
 }
 
 impl Student {
     // Enumerate suffixes without reading task, split, expected answer or teacher.
     // The v2 learner jointly scores an action and a pointer into the output.
-    fn features(row: &Example, v2: bool, mut visit: impl FnMut(&str, &str, usize)) {
+    fn features(row: &Example, corpus: Corpus, mut visit: impl FnMut(&str, &str, usize)) {
         let mut emit = |verb: &str, id: &str, slot| {
             if row.choices.is_empty() || row.choices.iter().any(|c|
                 c.line.strip_prefix(row.prefix).and_then(|s| s.strip_prefix(verb)) == Some(id)) {
                 visit(verb, id, slot);
             }
         };
-        if !v2 {
+        if corpus == Corpus::CopyV1 {
             for (field, value) in row.previous.output.lines().filter_map(|line| line.split_once(' ')) {
                 emit("", value, usize::from(Sha256::digest(field)[0]) % WIDTH);
             }
@@ -49,7 +46,7 @@ impl Student {
         }
     }
 
-    pub fn fit(rows: &[Example], licensed: bool, v2: bool) -> Result<Self> {
+    pub fn fit(rows: &[Example], corpus: Corpus, licensed: bool) -> Result<Self> {
         // Never borrow a resident teacher: it may be a different ChatML model.
         let mut teacher = licensed.then(|| model::Model::new(model::Server::default()));
         if licensed {
@@ -57,7 +54,7 @@ impl Student {
             println!("licensed_teacher={:?}", model::model_path().canonicalize()?);
         }
         let mut train = vec![];
-        let mut tasks = HashSet::new();
+        let mut counts = HashMap::new();
         for row in rows.iter().filter(|r| r.split == "train") {
             let label = match &mut teacher {
                 Some(model) => {
@@ -73,35 +70,40 @@ impl Student {
                         }
                     }
                 }
-                None if v2 => Some(workflows::teach(row)),
-                None => Some(row.teach()),
+                None => Some(corpus.teach(row)),
             };
-            let Some(label) = label.filter(|line| row.verified(line)) else { continue };
-            tasks.insert(row.task);
-            train.push((row, label));
+            let label = label.filter(|line| row.verified(line));
+            counts.entry(row.task).or_insert([0; 2])[usize::from(label.is_some())] += 1;
+            if let Some(label) = label { train.push((row, label)); }
         }
-        let source = if teacher.is_some() { "licensed-local-ChatML" } else if v2 { "local-transducer-v2" } else { "local-transducer-v1" };
-        let base = if v2 { "workflow-v2-f32" } else { "copy-v1-f32" };
+        let source = if licensed { "licensed-local-ChatML" } else { corpus.teacher() };
+        let base = if corpus == Corpus::WorkflowsV2 { "workflow-v2-f32" } else { "copy-v1-f32" };
         println!("verified_train={} rejected_train={} teacher={source} base={base} epochs=20 lr=0.25 weights_bytes={}",
             train.len(), rows.iter().filter(|r| r.split == "train").count() - train.len(), WIDTH * size_of::<f32>());
-        if tasks.len() != 3 { return Err("insufficient verified teacher examples across tasks".into()); }
+        let mut covered = true;
+        for task in ["complete", "select", "abstain"] {
+            let [rejected, verified] = counts.get(task).copied().unwrap_or_default();
+            if licensed { println!("teacher={source} split=train task={task} verified={verified} rejected={rejected}"); }
+            covered &= verified > 0;
+        }
+        if !covered { return Err("insufficient verified teacher examples across tasks".into()); }
         let mut weights = [0f32; WIDTH];
         for _ in 0..20 {
             for (row, answer) in &train {
                 let suffix = answer.strip_prefix(row.prefix);
-                Self::features(row, v2, |verb, id, slot| {
+                Self::features(row, corpus, |verb, id, slot| {
                     let target = u8::from(suffix.and_then(|s| s.strip_prefix(verb)) == Some(id));
                     weights[slot] += 0.25 * (f32::from(target) - (1. + (-weights[slot]).exp()).recip());
                 });
             }
         }
-        Ok(Self { weights, v2 })
+        Ok(Self { weights, corpus })
     }
 
     pub fn infer(&self, row: &Example) -> String {
         let mut best = 0.;
         let mut reply = String::new();
-        Self::features(row, self.v2, |verb, id, slot| {
+        Self::features(row, self.corpus, |verb, id, slot| {
             if self.weights[slot] > best {
                 best = self.weights[slot];
                 reply = format!("{}{verb}{id}", row.prefix);
@@ -117,7 +119,7 @@ impl Student {
         let weights = self.weights.map(|w| (w / scale).round() as i8);
         let parent = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let file = File::options().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(parent)?;
-        serde_json::to_writer(&file, &(format(self.v2), scale, weights))?;
+        serde_json::to_writer(&file, &(self.corpus.format(), scale, weights))?;
         file.sync_all()?;
         let src = std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
         let dest = std::ffi::CString::new(Path::new(path).as_os_str().as_bytes())?;
@@ -128,15 +130,15 @@ impl Student {
         Ok(())
     }
 
-    pub fn load(path: &str, v2: bool) -> Result<Self> {
+    pub fn load(path: &str, corpus: Corpus) -> Result<Self> {
         let start = Instant::now();
         let file = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() || meta.len() > 4096 { return Err("invalid student file".into()); }
         let (schema, scale, weights): (String, f32, [i8; WIDTH]) = serde_json::from_reader(file)?;
-        if schema != format(v2) || !(scale > 0. && scale <= 1.) { return Err("unsupported student format".into()); }
+        if schema != corpus.format() || !(scale > 0. && scale <= 1.) { return Err("unsupported student format".into()); }
         let weights = weights.map(|w| f32::from(w) * scale);
         println!("student={schema} file_bytes={} load_ns={} rollout=blocked", meta.len(), start.elapsed().as_nanos());
-        Ok(Self { weights, v2 })
+        Ok(Self { weights, corpus })
     }
 }

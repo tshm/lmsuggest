@@ -38,7 +38,9 @@ const REPLAY: &str = "HISTORY: sanitized history file; no terminal output or inp
   LMSUGGEST_VECTORS or fall back to structure. Use compare alone as shown above.
 OPTIONS for HISTORY and --synthetic:
   --llm uses a running daemon with a local GGUF and llama-server.
-  --select needs ChatML for model selection; terllm only generates.
+  --select also needs a running daemon with ChatML, even without --llm.
+  Standalone selection falls back to fast predictions if unavailable;
+  terllm only generates.
   --lookahead-ms requires --llm or --select; with --select it simulates prefix lead.
 --challenge: separate dev/test workflows measuring conditional generation.
 --corpus: independent synthetic teacher tasks, copy v1 by default or workflows v2.
