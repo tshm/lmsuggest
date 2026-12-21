@@ -818,6 +818,8 @@ def check_work(env, root):
         shell.run('true examine logs')
         shell.type(b'print rebuild ma')
         cli(env, 'clear')
+        shell.type(b'\x15')
+        lookup(shell, False)  # Restart alone would also discard the in-memory index.
         shell.close()
         cli(env, 'stop')
         shell = Shell(env, root)
