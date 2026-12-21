@@ -385,7 +385,7 @@ impl Replay {
                 }
             }
         }
-        self.work.advance(&self.history.db, &self.project, &event, true)?;
+        self.work.advance(&self.history.db, &self.project, &event, true, self.recent.iter())?;
         self.history.db.record(&event, "", self.previous(), self.stamp, None, None)?;
         if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
             self.history.transfers.observe("", &last.command, &event.command);
@@ -453,10 +453,11 @@ impl Replay {
         let original = Outcome::new(&personal, expected);
         let mut policy_ms = personal_ms;
         let mut policy_removed = removed;
+        let mut policy_column = from_column;
         let enhanced = if self.work.mode.is_empty() {
             None
         } else {
-            let prior = if matches!(self.work.mode.as_str(), "structure" | "both" | "task") {
+            let prior = if self.work.uses_sequences() {
                 let start = Instant::now();
                 let rows = predictor.prior_work(&ctx, &self.patterns, &mut self.work)?;
                 let elapsed = start.elapsed();
@@ -464,8 +465,9 @@ impl Replay {
                 Some(Outcome::new(&rows, expected).before(elapsed.as_millis(), self.budget))
             } else { None };
             let start = Instant::now();
-            let (options, excluded, _) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
+            let (options, excluded, column) = predictor.enhanced(&ctx, &self.patterns, &self.work)?;
             let elapsed = start.elapsed();
+            policy_column = column;
             self.work_us += elapsed.as_micros();
             policy_ms = elapsed.as_millis();
             policy_removed = excluded;
@@ -481,7 +483,7 @@ impl Replay {
             Some(options)
         };
         let choices = enhanced.as_deref().unwrap_or(&personal);
-        let eligible = model_allowed_in_context(&ctx, tied(choices), policy_removed, from_column);
+        let eligible = model_allowed_in_context(&ctx, tied(choices), policy_removed, policy_column);
         let policy = Outcome::new(choices, expected);
         let ready = policy.before(policy_ms, self.budget);
         let decision = if self.selection && self.selection_supported && eligible && ready.shown
@@ -751,21 +753,35 @@ impl Replay {
             self.observe("ci verify feature/other".into(), 0, "")?;
             self.compare("ci diagnose ", "")?;
         }
-        if matches!(self.work.mode.as_str(), "structure" | "both") {
+        if self.work.uses_sequences() && self.work.mode != "task" {
             for (build, status, suite) in [("debug", 0, "quick"), ("release", 0, "full"), ("debug", 1, "diagnose")] {
                 for name in ["lemon", "peach", "plum"] {
-                    self.observe(format!("build {build} feature/{name}"), status, "")?;
+                    self.observe(format!("mode {build}"), status, "")?;
+                    self.observe(format!("build feature/{name}"), 0, "")?;
                     self.observe("inspect results".into(), 0, "")?;
                     let next = format!("suite {suite} {name}");
                     if name == "plum" { self.compare("suite ", &next)?; }
                     self.observe(next, 0, "")?;
                 }
             }
-            self.observe("build debug feature/remote".into(), 0, "")?;
+            self.observe("mode debug".into(), 0, "")?;
+            self.observe("build feature/remote".into(), 0, "")?;
             self.project = "other".into();
             self.observe("inspect results".into(), 0, "")?;
             self.compare("suite quick rem", "")?;
             self.project.clear();
+            for (output, id) in [("ID NAME\n101 left", "101"), ("NAME ID\nright 202", "202"),
+                                 ("ID NAME\n303 current", "303"), ("NAME\nmissing", "")] {
+                self.observe("records list".into(), 0, output)?;
+                self.observe("inspect summary".into(), 0, "")?;
+                if id.is_empty() {
+                    self.compare("trace job ", "")?;
+                } else {
+                    let next = format!("trace job {id}");
+                    if id == "303" { self.compare("trace job ", &next)?; }
+                    self.observe(next, 0, "")?;
+                }
+            }
         }
         if self.work.mode == "rules" {
             for name in ["alpha", "beta", "gamma"] {
@@ -824,6 +840,13 @@ impl Replay {
                 self.observe("compile api".into(), 0, "")?;
                 self.observe(step.into(), status, "")?;
                 self.compare("retest a", expected)?;
+            }
+            for name in ["core", "web", "zone"] {
+                self.observe(format!("compile {name}"), 0, "")?;
+                self.observe("git switch docs".into(), 0, "")?;
+                if name == "zone" { self.compare("retest z", "")?; }
+                self.observe("git switch -".into(), 0, "")?;
+                self.observe(format!("retest {name}"), 0, "")?;
             }
         }
         // A deliberate Ctrl+X Ctrl+L after a wrong, unique history result.

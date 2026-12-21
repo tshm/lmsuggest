@@ -132,6 +132,30 @@ fn runs_code(words: &[String]) -> bool {
     }
 }
 
+// A sequence can look past a check, but must still bind only the learned
+// field in this execution. Never pass a captured value to an interpreter.
+fn sequence_cells<'a>(source: &'a Event, head: &str) -> impl Iterator<Item = (String, &'a str)> {
+    let eligible = source.status == 0 && !source.incomplete && !source.output.is_empty()
+        && shlex::split(head).is_some_and(|words| !runs_code(&words));
+    eligible.then(|| Fields::parse(source, false, None)).into_iter().flat_map(|fields| {
+        let table = fields.table;
+        fields.rows.into_iter().filter(|(_, value)| identifier(value)).map(move |(label, value)| {
+            let key = sha2::digest::Output::<Sha256>::from(selector(table, label));
+            (format!("{key:x}"), value)
+        })
+    })
+}
+
+pub(crate) fn sequence_field(source: &Event, head: &str, arg: &str) -> Option<String> {
+    let mut found = sequence_cells(source, head).filter(|(_, value)| *value == arg);
+    let (field, _) = found.next()?;
+    found.next().is_none().then_some(field)
+}
+
+pub(crate) fn sequence_values<'a>(source: &'a Event, head: &'a str, field: &'a str) -> impl Iterator<Item = &'a str> {
+    sequence_cells(source, head).filter_map(move |(key, value)| (key == field).then_some(value))
+}
+
 pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> Result<()> {
     if source.status != 0 || consumer.status != 0 || source.output.is_empty() || source.incomplete
         || source.cwd != consumer.cwd || source.command.contains(crate::SHELL_OPERATORS)

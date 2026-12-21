@@ -617,7 +617,7 @@ def check_work(env, root):
                                          env=dict(env, LMSUGGEST_VECTORS=str(vectors)))
         assert b'Work '+mode.encode()+b' vs personal:' in output, output
         if mode in ('structure', 'both'):
-            assert re.search(rb'vs single-step: .*gained=3 lost=0 .*wrong=.*saved_keys=.*us=', output), output
+            assert re.search(rb'vs single-step: .*gained=4 lost=0 wrong=.*saved_keys=.*us=', output), output
         if mode == 'embedding':
             assert b'structure_only=0 embedding_used=3' in output, output
     output = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'task'], env=env)
@@ -633,16 +633,20 @@ def check_work(env, root):
     try:
         for kind, suite in [('debug', 'quick'), ('release', 'full')]:
             for name in ['leo', 'virgo']:
-                shell.run(f'true {kind} feature/{name}')
+                shell.run(f'true mode {kind}')
+                shell.run(f'true build feature/{name}')
                 shell.run('true inspect')
                 shell.run(f'print {suite} {name}')
         for kind, suite in [('debug', 'quick'), ('release', 'full')]:
-            shell.run(f'true {kind} feature/orion')
+            shell.run(f'true mode {kind}')
+            shell.run('true build feature/orion')
             shell.run('true inspect')
             shell.type(b'print ')
             shell.wait_for(f'{suite} orion'.encode())
             shell.type(b'\x18\x05')
             shell.wait_for(b'similar work')
+            shell.wait_for(b'this session')
+            shell.wait_for(b'2 commands ago')
             shell.type(b'\x15')
         assert b'saved\t' not in shell.run('lmsuggest patterns')
         shell.run('lmsuggest learn patterns on')
@@ -750,6 +754,8 @@ def check_work(env, root):
             shell.run('pwd')
             shell.run('print retry '+name)
         shell.run('true compile summer')
+        other.run('lmsuggest learn patterns on')
+        other.run('lmsuggest learn patterns off')
         shell.run('true logs')
         shell.type(b'print retry ')
         shell.wait_for(b'summer')
@@ -1185,7 +1191,7 @@ def check_stats(env, root):
                 shell.run(line)
             for prefix, suffix, keys in [
                 (b'a', b'zure', b'\x1b[C\x7f\r'),
-                (b'b', b'rave', b'\x1b[C\x7f\x1b[200~xy\x1b[201~\r'),
+                (b'b', b'rave', '\x1b[C\x7f\x1b[200~京都\x1b[201~\r'.encode()),
                 (b'c', b'oral day', b'\x1b[1;5C more\r'),
                 (b'd', b'usk', b'\x03'),
             ]:

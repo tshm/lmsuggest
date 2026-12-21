@@ -6,6 +6,8 @@ pub(super) struct Workflows {
     pub mode: String,
     pub rules: transform::Rules,
     sequences: sequence::Sequences,
+    pub skip_pair: bool,
+    skip_running: bool,
     staged: Option<(String, u8)>,
     examples: VecDeque<Example>,
 }
@@ -72,9 +74,26 @@ fn shape(line: &str) -> Option<(String, &str)> {
     Some((format!("{op} {}:{kind}", &arg[..arg.len()-value.len()]), value))
 }
 
+fn incidental(command: &str) -> bool {
+    matches!(command, "pwd" | "date" | "whoami")
+}
+
 impl Workflows {
     pub fn supported(mode: &str) -> bool {
         matches!(mode, "structure" | "embedding" | "both" | "task" | "rules")
+    }
+
+    pub fn uses_sequences(&self) -> bool {
+        matches!(self.mode.as_str(), "structure" | "both" | "task")
+    }
+
+    pub fn consent_changed(&mut self, running: bool) {
+        if self.mode == "task" { return; }
+        self.rules.cancel();
+        self.rules = Default::default();
+        self.sequences = Default::default();
+        self.skip_pair = true;
+        self.skip_running = running;
     }
 
     pub fn reset(&mut self) {
@@ -95,18 +114,19 @@ impl Workflows {
         self.rules.cancel();
     }
 
-    pub fn advance(&mut self, db: &Store, project: &str, event: &Event, typed: bool) -> Result<()> {
+    pub fn advance<'a>(&mut self, db: &Store, project: &str, event: &Event, typed: bool, prior: impl Iterator<Item = &'a Event>) -> Result<()> {
         let task = self.mode == "task";
-        if !typed || (task && event.status != 0) {
+        self.skip_pair = std::mem::take(&mut self.skip_running);
+        if !typed || self.skip_pair || (task && event.status != 0) {
             self.interrupt();
             return Ok(());
         }
-        if task || matches!(self.mode.as_str(), "structure" | "both") {
-            self.sequences.advance(db, project, event, task)?;
+        if self.uses_sequences() {
+            self.sequences.advance(db, project, event, task, prior)?;
         }
         if !task { return Ok(()); }
         self.staged = match event.command.as_str() {
-            "pwd" | "date" | "whoami" => self.staged.take()
+            cmd if incidental(cmd) => self.staged.take()
                 .filter(|(root, n)| root == project && *n < 2).map(|(root, n)| (root, n+1)),
             cmd if cmd.starts_with("git add ") && !cmd.contains(crate::SHELL_OPERATORS)
                 && shlex::split(&cmd[8..]).is_some_and(|args| {
@@ -129,14 +149,15 @@ impl Workflows {
             target: target.into(), sample: value.into() });
     }
 
-    pub(super) fn suggest(&self, db: &Store, project: &str, source: &Event, input: &str, items: &mut Vec<Candidate>) -> Result<()> {
-        if !Self::supported(&self.mode) { return Ok(()); }
+    pub(super) fn suggest(&self, db: &Store, project: &str, source: &Event, ctx: &Context<'_>, items: &mut Vec<Candidate>) -> Result<bool> {
+        if !Self::supported(&self.mode) { return Ok(false); }
+        let input = ctx.input;
         if self.mode == "rules" {
-            if source.status == 0 { self.rules.suggest(db, project, source, input, items)?; }
-            return Ok(());
+            if source.status == 0 && !self.skip_pair { self.rules.suggest(db, project, source, input, items)?; }
+            return Ok(false);
         }
         let task = self.mode == "task";
-        self.sequences.suggest(db, project, input, items, task)?;
+        if self.sequences.suggest(db, project, ctx, items, task)? { return Ok(true); }
         if task {
             if self.staged.as_ref().is_some_and(|(root, n)| root == project && *n > 0)
                 && input.starts_with("git ") && "git commit".starts_with(input) && input != "git commit"
@@ -144,10 +165,10 @@ impl Workflows {
             {
                 items.push(Candidate::new("git commit".into(), "task · resume commit preparation".into(), 78.).sourced(Source::Personal));
             }
-            return Ok(());
+            return Ok(false);
         }
-        let Some((shape, value)) = shape(&source.command) else { return Ok(()) };
-        let Some((head, _)) = input.rsplit_once(' ') else { return Ok(()) };
+        let Some((shape, value)) = shape(&source.command) else { return Ok(false) };
+        let Some((head, _)) = input.rsplit_once(' ') else { return Ok(false) };
         let mut first = None;
         let mut semantic = false;
         let mut structural = false;
@@ -172,7 +193,7 @@ impl Workflows {
             }
             break;
         }
-        Ok(())
+        Ok(false)
     }
 }
 

@@ -361,7 +361,8 @@ impl State {
                     session.work.rules.list(project(cwd), conn)?;
                 }
                 for (kind, target) in self.store.templates(project(cwd))? {
-                    writeln!(&*conn, "saved\t{kind} -> {}", target.replace("{}", "<name>"))?;
+                    let display = if kind == "column" { "<current value>".into() } else { target.replace("{}", "<name>") };
+                    writeln!(&*conn, "saved\t{kind} -> {display}")?;
                 }
                 for (producer, prefix, count) in self.store.output_patterns(project(cwd))? {
                     let state = if count >= 2 { "active" } else { "pending" };
@@ -386,10 +387,7 @@ impl State {
                 if enabled != self.store.allowed("patterns")? {
                     self.store.consent("patterns", enabled)?;
                     for s in self.sessions.values_mut() {
-                        s.work.reset();
-                        s.cancel();
-                        s.gap = true;
-                        if let Some(run) = &mut s.execution { run.eligible = false; }
+                        s.work.consent_changed(s.execution.is_some());
                     }
                 }
                 writeln!(&*conn, "ok")?;
@@ -603,7 +601,7 @@ impl State {
                     self.store.feedback(line, true)?;
                 }
                 let previous = previous.filter(|_| eligible && !s.gap && last.is_some_and(|e| e.typed));
-                if s.work.mode == "rules" && typed && status == 0 {
+                if s.work.mode == "rules" && !s.work.skip_pair && typed && status == 0 {
                     if let Some(prev) = last.map(|e| &e.event).filter(|e| previous.is_some() && e.cwd == *cwd) {
                         let proposal = s.work.rules.observe(&self.store, root, prev, line, |input| {
                             let events = recent_events(&self.recent, sid, root, stamp);
@@ -626,7 +624,8 @@ impl State {
                     choice.zip(edit.first()).and_then(|(choice, original)| choice.comparison(root, line, origin, original))
                 };
                 self.store.record(&event, root, previous, stamp, Some(origin), preference)?;
-                s.work.advance(&self.store, root, &event, typed)?;
+                let prior_events = self.recent.iter().filter(|e| e.sid == *sid).map(|e| &e.event);
+                s.work.advance(&self.store, root, &event, typed, prior_events)?;
                 let contiguous = !s.gap;
                 s.gap = !eligible;
                 if typed && status == 0 && contiguous {
@@ -969,7 +968,10 @@ impl Fast<'_> {
             }
             if let (Some(work), Some(source)) = (work, self.source.filter(|_| self.typed && !self.gap)) {
                 if work.mode != "rules" || ctx.cwd.unwrap_or_default() == source.cwd {
-                    work.suggest(self.db, self.root, source, ctx.input, &mut items)?;
+                    if work.suggest(self.db, self.root, source, ctx, &mut items)? {
+                        let filtered = select(&mut items, ctx.input);
+                        return Ok((items, filtered, true));
+                    }
                 }
             }
             if let Some(line) = trial {

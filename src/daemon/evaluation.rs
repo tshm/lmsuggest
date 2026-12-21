@@ -324,6 +324,40 @@ fn learned_output_survives_restart_but_not_forget_or_clear() {
 }
 
 #[test]
+fn sequences_bind_current_output_only_and_never_save_fixed_job_ids() {
+    let mut state = test_state("sequence-output");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let send = |state: &mut State, fields: &[&str]| permitted_message(state, &conn, fields);
+    send(&mut state, &["learn", "patterns", "on"]);
+    for sid in ["a", "b"] {
+        send(&mut state, &[crate::PROTOCOL, sid, "", "", ""]);
+        send(&mut state, &["work", sid, "structure"]);
+    }
+    for (seq, id) in [("1", "alpha"), ("4", "beta")] {
+        send(&mut state, &["capture", "a", seq, &format!(r#""ID NAME\n{id} task""#)]);
+        send(&mut state, &["finish", "a", seq, "/", "0", "jobs list", "typed"]);
+        send(&mut state, &["finish", "a", "next", "/", "0", "inspect log", "typed"]);
+        send(&mut state, &["finish", "a", "use", "/", "0", &format!("jobs logs {id}"), "typed"]);
+    }
+    assert!(state.store.templates("/").unwrap().iter().any(|(kind, _)| kind == "column"));
+    for (seq, output, expected) in [("7", "NAME ID\\nnew gamma", vec!["jobs logs gamma"]), ("9", "NAME\\nmissing", vec![])] {
+        send(&mut state, &["capture", "a", seq, &format!("\"{output}\"")]);
+        send(&mut state, &["finish", "a", seq, "/", "0", "jobs list", "typed"]);
+        send(&mut state, &["capture", "b", seq, r#""ID NAME\nstale other""#]);
+        send(&mut state, &["finish", "b", seq, "/", "0", "jobs list", "typed"]);
+        send(&mut state, &["finish", "a", "check", "/", "0", "inspect log", "typed"]);
+        send(&mut state, &["predict", "a", seq, "/", "jobs logs "]);
+        assert_eq!(state.sessions["a"].request.as_ref().unwrap().lines, expected);
+    }
+    for name in ["one", "two"] {
+        send(&mut state, &["finish", "a", "start", "/", "0", &format!("build {name}"), "typed"]);
+        send(&mut state, &["finish", "a", "list", "/", "0", "inventory list", "typed"]);
+        send(&mut state, &["finish", "a", "end", "/", "0", &format!("deploy --job alpha {name}"), "typed"]);
+    }
+    assert!(!state.store.templates("/").unwrap().iter().any(|(_, template)| template.contains("alpha")));
+}
+
+#[test]
 fn git_add_learns_which_rows_and_when_to_stage_all() {
     let mut state = test_state("git-preference");
     let (conn, _peer) = UnixStream::pair().unwrap();

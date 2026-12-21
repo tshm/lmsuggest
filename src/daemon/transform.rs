@@ -28,6 +28,10 @@ fn file(line: &str) -> Option<(&str, &str, &str, &str)> {
     Some((op, &path[..path.len()-name.len()], stem, ext))
 }
 
+fn file_key(prev: &Event, producer: &str, directory: &str, source: &str, consumer: &str) -> Result<String> {
+    Ok(serde_json::to_string(&("filename", &prev.cwd, producer, directory, source, consumer))?)
+}
+
 impl Rule {
     fn render(&self, stem: &str) -> String {
         format!("{} {}", self.consumer, self.target.replace("{}", stem))
@@ -64,9 +68,9 @@ impl Rules {
         let Some((consumer, _)) = next.rsplit_once(' ') else { return Ok(None) };
         // A later pair may contradict a hypothesis not yet returned by the worker.
         if self.pending.as_ref().is_some_and(|(p, _)| p == project) { self.cancel(); }
-        let key = serde_json::to_string(&("filename", &prev.cwd, producer, directory, source, consumer))?;
+        let key = file_key(prev, producer, directory, source, consumer)?;
         if let Some(template) = db.template(project, &key)? {
-            if template.replace("{}", sample) != next {
+            if format!("{consumer} {}", template.replace("{}", sample)) != next {
                 db.invalidate_template(project, &key)?;
             }
             return Ok(None);
@@ -77,8 +81,9 @@ impl Rules {
             if rule.render(sample) != next { self.rules.remove(i); }
             else if dest_file.is_some() && !rule.active && sample != rule.sample && improves(&format!("{consumer} "))? {
                 rule.active = true;
-                let template = rule.render("{}");
-                if !template.bytes().any(|b| b.is_ascii_digit()) && db.save_template(project, &key, "filename", &template)? {
+                // The consumer is already typed. Match its fingerprint rather
+                // than storing its arguments as part of the filename template.
+                if !rule.target.bytes().any(|b| b.is_ascii_digit()) && db.save_template(project, &key, "filename", &rule.target)? {
                     self.rules.remove(i);
                 }
             }
@@ -111,11 +116,11 @@ impl Rules {
     pub fn suggest(&self, db: &Store, project: &str, prev: &Event, input: &str, items: &mut Vec<Candidate>) -> Result<()> {
         let Some((op, directory, name, ext)) = file(&prev.command) else { return Ok(()) };
         let Some((consumer, _)) = input.rsplit_once(' ') else { return Ok(()) };
-        let key = serde_json::to_string(&("filename", &prev.cwd, op, directory, ext, consumer))?;
+        let key = file_key(prev, op, directory, ext, consumer)?;
         if let Some(template) = db.template(project, &key)? {
-            let line = template.replace("{}", name);
+            let line = format!("{consumer} {}", template.replace("{}", name));
             if line.starts_with(input) && line.len() > input.len() {
-                items.push(patterns::candidate(line, 0, "saved validated filename transform"));
+                items.push(patterns::candidate(line, 0, "saved validated filename transform · this session · 1 command ago"));
             }
             return Ok(());
         }
@@ -124,7 +129,7 @@ impl Rules {
             if consumer != rule.consumer { continue; }
             let line = rule.render(name);
             if line.starts_with(input) && line.len() > input.len() {
-                items.push(patterns::candidate(line, 0, "validated filename transform"));
+                items.push(patterns::candidate(line, 0, "validated filename transform · this session · 1 command ago"));
             }
         }
         Ok(())
