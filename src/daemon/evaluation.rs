@@ -354,6 +354,19 @@ fn sequences_bind_current_output_only_and_never_save_fixed_job_ids() {
         send(&mut state, &["finish", "a", "list", "/", "0", "inventory list", "typed"]);
         send(&mut state, &["finish", "a", "end", "/", "0", &format!("deploy --job alpha {name}"), "typed"]);
     }
+    // The listing predates the binding. Neither the full route nor its shorter
+    // build → inspect suffix may treat an alphabetic job ID as a fixed verb.
+    for (seq, name) in [("11", "one"), ("15", "two")] {
+        send(&mut state, &["capture", "a", seq, r#""ID\nalpha""#]);
+        send(&mut state, &["finish", "a", seq, "/", "0", "inventory list", "typed"]);
+        send(&mut state, &["finish", "a", "build", "/", "0", &format!("build {name}"), "typed"]);
+        send(&mut state, &["finish", "a", "inspect", "/", "0", "inspect log", "typed"]);
+        send(&mut state, &["finish", "a", "deploy", "/", "0", &format!("deploy alpha {name}"), "typed"]);
+    }
+    send(&mut state, &["finish", "a", "build", "/", "0", "build three", "typed"]);
+    send(&mut state, &["finish", "a", "inspect", "/", "0", "inspect log", "typed"]);
+    send(&mut state, &["predict", "a", "19", "/", "deploy alpha th"]);
+    assert!(state.sessions["a"].request.as_ref().unwrap().lines.is_empty());
     assert!(!state.store.templates("/").unwrap().iter().any(|(_, template)| template.contains("alpha")));
 }
 

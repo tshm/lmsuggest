@@ -52,10 +52,9 @@ fn column_key(events: &[&Event], head: &str) -> String {
 fn operation(head: &str, events: &[&Event]) -> bool {
     let mut words = head.split(' ');
     let valid = |word: &str| word.starts_with(char::is_alphabetic)
-        && word.bytes().all(|b| b.is_ascii_alphabetic() || b"-_".contains(&b));
-    valid(words.next().unwrap()) && words.next().is_none_or(|verb| valid(verb)
-        && events.iter().all(|e| !e.output.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_').any(|w| w == verb)))
-        && words.next().is_none()
+        && word.bytes().all(|b| b.is_ascii_alphabetic() || b"-_".contains(&b))
+        && events.iter().all(|e| !e.output.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_').any(|w| w == word));
+    valid(words.next().unwrap()) && words.next().is_none_or(valid) && words.next().is_none()
 }
 
 impl Sequences {
@@ -114,10 +113,11 @@ impl Sequences {
         if self.depth >= 2 && event.status == 0 {
             if let Some((head, arg)) = event.command.rsplit_once(' ') {
                 let events: Vec<_> = prior.take(self.depth).collect();
-                for (key, value, distance) in bindings(&events, task) {
-                    let template = (arg == value && operation(head, &events[..distance])
-                        && !head.split_whitespace().any(|s| s == value)).then(|| format!("{head} {{}}"));
-                    self.learn(db, key, "sequence", template.as_deref(), value)?;
+                // All suffixes share the same evidence, including output before the binding.
+                let template = (operation(head, &events) && !head.split_whitespace().any(|s| s == arg))
+                    .then(|| format!("{head} {{}}"));
+                for (key, value, _) in bindings(&events, task) {
+                    self.learn(db, key, "sequence", template.as_deref().filter(|_| arg == value), value)?;
                 }
                 for width in 2..=events.len() {
                     let source = events[width-1];
