@@ -51,6 +51,16 @@ for _ in range(3):
         loss.backward()
         optimizer.step()
 
+
+def score(h, logits, target, adapted):
+    if adapted:
+        logits = logits + (h @ a.T) @ b.T
+    value = -torch.nn.functional.cross_entropy(logits, target).item()
+    if not math.isfinite(value):
+        raise ValueError('non-finite score')
+    return value
+
+
 # Compile the lookup only from training rows. Held-out candidates never enter it.
 scores = {}
 with torch.no_grad():
@@ -58,10 +68,8 @@ with torch.no_grad():
         sample = example(prefix, suffix)
         if sample is None:
             continue
-        h, logits, target = sample
         key = hashlib.sha256((prefix + suffix).encode()).hexdigest()
-        scores[key] = [-torch.nn.functional.cross_entropy(z, target).item()
-                       for z in (logits, logits + (h @ a.T) @ b.T)]
+        scores[key] = [score(*sample, adapted) for adapted in (False, True)]
 if not scores:
     if trials is not None:
         json.dump([{}, []], sys.stdout)
@@ -83,16 +91,12 @@ def rank(prefix, suffixes):
         sample = example(prefix, suffix)
         if sample is None:
             return None
-        h, logits, target = sample
         shared = perf_counter_ns() - start
         for k in range(2):
             start = perf_counter_ns()
-            z = logits if not k else logits + (h @ a.T) @ b.T
-            score = -torch.nn.functional.cross_entropy(z, target).item()
-            if not math.isfinite(score):
-                raise ValueError('non-finite score')
-            if score > best[k]:
-                best[k], picks[k] = score, i
+            value = score(*sample, adapted=bool(k))
+            if value > best[k]:
+                best[k], picks[k] = value, i
             times[k] += shared + perf_counter_ns() - start
     return picks, times
 

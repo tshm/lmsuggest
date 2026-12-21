@@ -778,6 +778,59 @@ def check_work(env, root):
         cli(env, 'stop')
 
 
+    env.update(LMSUGGEST_WORK='sequence', LMSUGGEST_HOME=str(root/'semantic-state'))
+    shell = Shell(env, root)
+
+    def confirm_route(s):
+        for name in ('oak', 'elm'):
+            s.run('true verify feature/'+name)
+            s.run('true inspect logs')
+            s.run('print rebuild '+name)
+
+    def lookup(s, expected):
+        s.run('true check feature/maple')
+        s.run('true examine logs')
+        s.type(b'print rebuild ma')
+        s.wait_for(b'ple' if expected else b'rebuild ma')
+        inspect(s, b'ghost=<ple>' if expected else b'ghost=<>')
+        s.type(b'\x15')
+
+    try:
+        shell.run('lmsuggest learn patterns on')
+        confirm_route(shell)
+        lookup(shell, True)
+        shell.close()
+        cli(env, 'stop')
+        shell = Shell(env, root)
+        lookup(shell, False)  # The structural template survives, its embedding does not.
+        confirm_route(shell)
+        lookup(shell, True)
+        for name in ('one', 'two'):
+            shell.run('true verify feature/'+name)
+            shell.run('echo inspect')
+            shell.run('print process '+name)
+        shell.run('true verify feature/three')
+        shell.run('echo examine')  # File/argument names are not interchangeable verbs.
+        shell.type(b'print process th')
+        shell.wait_for(b'process th')
+        inspect(shell, b'ghost=<>')
+        shell.run('\x15true check feature/maple')
+        shell.run('true examine logs')
+        shell.type(b'print rebuild ma')
+        cli(env, 'clear')
+        shell.close()
+        cli(env, 'stop')
+        shell = Shell(env, root)
+        lookup(shell, False)
+        assert vectors.is_file()
+        shell.close()
+        shell = Shell(dict(env, LMSUGGEST_WORK='off'), root)
+        confirm_route(shell)
+        lookup(shell, False)
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
     env.update(LMSUGGEST_WORK='task', LMSUGGEST_HOME=str(root/'task-state'))
     shell = Shell(env, root)
     other = Shell(env, root)

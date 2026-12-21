@@ -2,7 +2,11 @@ use super::*;
 use std::collections::HashSet;
 use std::fmt::Write;
 
+const KNOWN: usize = 0;
+const NEW_VALUE: usize = 1;
+const NEW_COMBINATION: usize = 2;
 const GROUPS: [&str; 3] = ["known", "unseen-value", "unseen-combination"];
+const KNOWN_ONLY: usize = 1;
 const POLICIES: [&str; 4] = ["fast", "known-only", "base", "lora"];
 
 struct Case<'a> {
@@ -40,7 +44,7 @@ pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: u
             values.insert(value);
         } else {
             let part = usize::from(i >= validation);
-            let group = if lines.contains(line) { 0 } else if !values.contains(value) { 1 } else { 2 };
+            let group = if lines.contains(line) { KNOWN } else if values.contains(value) { NEW_COMBINATION } else { NEW_VALUE };
             let start = Instant::now();
             if let Some(items) = resolve(&history, ranking, prefix) {
                 let replay_ns = start.elapsed().as_nanos();
@@ -81,7 +85,7 @@ pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: u
         for (name, group) in GROUPS.into_iter().zip(parts) {
             for (i, policy) in POLICIES.iter().enumerate() {
                 let score = &group.scores[i];
-                let fallback = if i == 1 { group.fallback } else { 0 };
+                let fallback = if i == KNOWN_ONLY { group.fallback } else { 0 };
                 let insufficient = if score.n == group.unreachable { " insufficient reachable examples" } else { "" };
                 writeln!(report, "{split} {name} {policy} n={} unreachable={} excluded={} fallback={fallback} top1={} gained={} lost={} wrong={} net_keys={} total_ns={}{insufficient}",
                     score.n, group.unreachable, group.excluded, score.hits[1], score.gained, score.lost,

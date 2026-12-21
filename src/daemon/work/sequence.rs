@@ -27,9 +27,11 @@ impl Embedding {
         let vectors = VECTORS.as_ref()?;
         let mut verbs = Vec::new();
         let context: Vec<_> = steps.iter().map(|&(line, status)| {
-            if let Some((tool, rest)) = line.split_once(' ') {
-                let (verb, args) = rest.split_once(' ').unwrap_or((rest, ""));
-                if let Some(v) = vectors.get(verb) {
+            // As in single-step retrieval, never substitute a final operand.
+            let mut words = line.splitn(3, ' ');
+            let tool = words.next().unwrap();
+            if let (Some(verb), Some(args)) = (words.next(), words.next()) {
+                if let Some(v) = vectors.get(verb).filter(|_| !args.trim().is_empty()) {
                     verbs.push(v.as_slice());
                     return (tool, Some(args), status);
                 }
@@ -56,7 +58,9 @@ pub(super) struct Sequences {
 
 // Newest first. The command supplying the value need not start the sequence.
 // Check longer contexts before their suffixes, including earlier successes/failures.
-fn bindings<'a>(events: &'a [&'a Event], task: bool, embed: bool) -> impl Iterator<Item = (String, &'a str, usize, Option<Embedding>)> + 'a {
+fn bindings<'a>(events: &'a [&'a Event], mode: &str) -> impl Iterator<Item = (String, &'a str, usize, Option<Embedding>)> + 'a {
+    let task = mode == "task";
+    let embed = matches!(mode, "sequence" | "both");
     (2..=events.len()).rev().flat_map(move |width| {
         (1..width).filter_map(move |index| {
             if task && index + 1 != width { return None; }
@@ -127,14 +131,21 @@ impl Sequences {
     }
 
     fn learn(&mut self, db: &Store, key: String, kind: &str, template: Option<&str>, value: &str, embedding: Option<Embedding>) -> Result<()> {
-        let index = self.routes.iter().position(|r| r.project == self.project && r.key == key);
+        let mut index = self.routes.iter().position(|r| r.project == self.project && r.key == key);
         if self.persist {
             if let Some(saved) = db.template(&self.project, &key)? {
                 if Some(saved.as_str()) != template {
                     db.invalidate_template(&self.project, &key)?;
                     if let Some(i) = index { self.routes.remove(i); }
+                    return Ok(());
                 }
-                return Ok(());
+                // Saved keys authorize exact matches only. Reconfirm synonyms
+                // from independent examples in this session after a restart.
+                if embedding.is_none() { return Ok(()); }
+            } else if let Some(i) = index.filter(|&i| matches!(self.routes[i].evidence, Evidence::Confirmed)) {
+                // Another shell invalidated the saved template.
+                self.routes.remove(i);
+                index = None;
             }
         }
         if let Some(i) = index {
@@ -172,7 +183,7 @@ impl Sequences {
                 // All suffixes share the same evidence, including output before the binding.
                 let template = (operation(head, &events) && !head.split_whitespace().any(|s| s == arg))
                     .then(|| format!("{head} {{}}"));
-                for (key, value, _, embedding) in bindings(&events, task, matches!(mode, "sequence" | "both")) {
+                for (key, value, _, embedding) in bindings(&events, mode) {
                     self.learn(db, key, "sequence", template.as_deref().filter(|_| arg == value), value, embedding)?;
                 }
                 for width in 2..=events.len() {
@@ -207,7 +218,7 @@ impl Sequences {
             }
         }
         if items.iter().any(|c| !c.rank.reason.contains(" · same project · ")) { return Ok(false); }
-        for (key, value, distance, embedding) in bindings(&events, task, matches!(mode, "sequence" | "both")) {
+        for (key, value, distance, embedding) in bindings(&events, mode) {
             if let Some((template, saved)) = self.find(db, &key)? {
                 Self::offer(items, input, template.replace("{}", value), distance, task, saved, "sequence · structure");
                 break;
