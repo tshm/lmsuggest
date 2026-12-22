@@ -655,8 +655,11 @@ impl State {
                     self.store.record_views(&track, true)?;
                 }
             }
-            ["cancel", sid] => {
+            ["cancel", sid] | ["cancel", sid, _] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
+                    if fields.get(2).is_some_and(|input| sensitive(input)) {
+                        s.tracking = None;
+                    }
                     s.cancel();
                     s.before_l = None;
                 }

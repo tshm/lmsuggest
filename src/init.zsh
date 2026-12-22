@@ -276,22 +276,25 @@ _as_refresh() {
   fi
   if (( _AS_DIRTY )) || [[ $BUFFER != $_AS_PREFIX || $CURSOR != ${_AS_CURSOR-} ]]; then
     _as_clear
-    _AS_DIRTY=0 _AS_PREFIX='' _AS_CURSOR=$CURSOR _AS_ABANDON=0
+    _AS_DIRTY=0 _AS_CURSOR=$CURSOR _AS_ABANDON=0
     # Moving the cursor cancels prediction, not the public line's statistics.
     if (( CURSOR == ${#BUFFER} || _AS_TRACK )) && [[ $_AS_CWD != *[[:cntrl:]]* ]] && _as_allowed "$BUFFER"; then
       _AS_ABANDON=1
     fi
     if (( _AS_ABANDON && CURSOR == ${#BUFFER} )); then
-      _AS_PREFIX=$BUFFER
       _AS_IGNORE=${HISTORY_IGNORE-} _AS_PRIVATE=${LMSUGGEST_PRIVATE_COMMANDS-}
       (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME
       local request=predict
       [[ ${LMSUGGEST_SELECT-0} != 1 ]] || request=predict-select
       [[ -z $_AS_IGNORE$_AS_PRIVATE ]] || request+=-filter
       _as_send "$request" $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"
+    elif (( _AS_ABANDON )) && [[ $BUFFER != "$_AS_PREFIX" ]]; then
+      # A mid-line edit needs the daemon's privacy check, not a prediction.
+      _as_send cancel $_AS_SESSION "$BUFFER"
     else
       _as_send cancel $_AS_SESSION
     fi
+    if (( _AS_ABANDON )); then _AS_PREFIX=$BUFFER; else _AS_PREFIX=''; fi
   fi
   _as_show
 }

@@ -1901,11 +1901,19 @@ def check_coverage(env, root):
         before, = coverage('--periods', '--config')
         assert before['opportunities'] == '7' and before['displayed'] == '2', before
         assert before['net_saved'] == '-3' and before['policy'] == 'control', before
-        shell.type(b'echo sk-abcdefghijkl')
-        inspect(shell, b'buffer=<echo sk-abcdefghijkl> ghost=<>')
-        shell.type(b'\x03')
-        shell.wait_for(b'AS> ')
-        inspect(shell, b'buffer=<>')
+        for initial, edit, final in [
+            (b'echo sk-abcdefghijkl', b'', b'echo sk-abcdefghijkl'),
+            (b'echo akey', b'\x1b[D' * 3 + b'pi', b'echo apikey'),
+        ]:
+            shell.type(initial)
+            inspect(shell, b'buffer=<' + initial + b'>')
+            if edit:
+                shell.type(edit)
+                inspect(shell, b'buffer=<' + final + b'> ghost=<>')
+            shell.type(b'\x03')
+            shell.wait_for(b'AS> ')
+            inspect(shell, b'buffer=<>')
+            assert coverage('--periods', '--config') == [before]
         shell.run('echo secret-value')
         shell.run('lmsuggest-pause')
         shell.run('echo paused')
