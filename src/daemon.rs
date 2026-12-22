@@ -236,6 +236,7 @@ struct LookaheadStats {
 
 #[derive(Default)]
 struct Session {
+    notifications: Option<UnixStream>,
     execution: Option<Execution>,
     last_started: u64,
     choice: Option<adapt::preference::Choice>,
@@ -455,10 +456,9 @@ impl State {
                 self.transfers = Default::default();
                 self.patterns = Patterns::default();
                 for s in self.sessions.values_mut() {
-                    if let Some(r) = &s.request {
-                        // Invalidate even a manual selection whose cycle is still in transit.
-                        if writeln!(&r.stream, "reset\t{}", r.id).is_err() {
-                            let _ = r.stream.shutdown(std::net::Shutdown::Both);
+                    if let Some(stream) = &s.notifications {
+                        if writeln!(&*stream, "reset").is_err() {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
                         }
                     }
                     s.reset();
@@ -482,6 +482,7 @@ impl State {
                 self.sessions.insert(
                     sid.to_string(),
                     Session {
+                        notifications: Some(conn.try_clone()?),
                         aliases: aliases.to_string(),
                         commands: commands.to_string(),
                         ..Default::default()

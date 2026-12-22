@@ -408,6 +408,8 @@ def check_clear_during_execution(env, root):
             first.run('echo preexisting argument')
             first.type(b'echo pre')
             first.wait_for(b'existing argument')
+            if keys == b'\x18\x0e':
+                second.run('lmsuggest forget-patterns')
             second.run('lmsuggest clear')
             inspect(first, b'buffer=<echo pre> ghost=<>')
             first.type(keys + b'\x18\x02')

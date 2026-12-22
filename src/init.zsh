@@ -262,7 +262,7 @@ _as_read() {
   while [[ $_AS_READ == *$'\n'* ]]; do
     line=${_AS_READ%%$'\n'*} _AS_READ=${_AS_READ#*$'\n'}
     f=("${(@ps:\t:)line}")
-    if [[ $f[1] == reset && $f[2] == $_AS_ID ]]; then
+    if [[ $f[1] == reset ]]; then
       _as_clear
       _AS_ACCEPT_ID='' _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX=''
       continue
