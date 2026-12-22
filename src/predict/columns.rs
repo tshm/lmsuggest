@@ -141,6 +141,13 @@ impl<'a> Fields<'a> {
                 return Self { rows, table: true, paths: false };
             }
         }
+        let porcelain = status && source.command.split_whitespace().skip(2)
+            .take_while(|word| *word != "--").any(|word| word.starts_with("--porcelain"));
+        let repo = cwd.filter(|_| add && status).and_then(|dir| {
+            let dir = Path::new(dir);
+            let root = dir.ancestors().find(|p| p.join(".git").exists())?;
+            Some((root, dir.strip_prefix(root).ok()?))
+        });
         let mut rows = Vec::new();
         let mut section = "";
         for line in source.output.lines() {
@@ -176,9 +183,22 @@ impl<'a> Fields<'a> {
             } else {
                 continue;
             };
-            let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+            let mut value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
             if add && status {
-                if !git_path(value).is_some_and(|path| safe_value(&path)) { continue; }
+                if porcelain {
+                    let Some((_, subdir)) = repo else { continue };
+                    let Some(relative) = Path::new(value).strip_prefix(subdir).ok().and_then(Path::to_str)
+                        else { continue };
+                    value = relative;
+                }
+                let Some(path) = git_path(value).filter(|path| safe_value(path)) else { continue };
+                if let Some((root, subdir)) = repo.filter(|(_, subdir)| !subdir.as_os_str().is_empty()) {
+                    // An alias can change formats; status.relativePaths=false can
+                    // also make short output root-relative. Never guess between files.
+                    if source.command.split_whitespace().nth(1) == Some("st")
+                        || !root.join(subdir).join(path.as_ref()).exists()
+                        || (!porcelain && root.join(path.as_ref()).exists()) { continue; }
+                }
             } else if !safe_value(value) || value.contains(['\'', '"']) {
                 continue;
             }

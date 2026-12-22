@@ -28,21 +28,45 @@ fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate)
         Err(e) if e.kind() == io::ErrorKind::NotFound => dir,
         Err(e) => return Err(e),
     };
+    let mut occupied = std::collections::HashSet::new();
+    let mut check_head = |dir: &Path| -> io::Result<()> {
+        let head = read(&dir.join("HEAD"), 4096)?;
+        if let Some(name) = head.trim_end().strip_prefix("ref: refs/heads/") {
+            occupied.insert(name.to_owned());
+        }
+        Ok(())
+    };
+    check_head(&common)?;
+    match fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => for entry in entries {
+            if Instant::now() >= deadline { return Ok(Vec::new()); }
+            check_head(&entry?.path())?;
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
     let prefix = &input[base.len()..];
+    let recent = ctx.recent.iter().filter(|e| e.status == 0 && Some(e.cwd.as_str()) == ctx.cwd)
+        .filter_map(|e| e.command.strip_prefix("git switch ").or_else(|| e.command.strip_prefix("git checkout ")))
+        .find(|name| name.starts_with(prefix) && !occupied.contains(*name) && !name.contains(' '));
     let mut matches = Vec::new();
     let mut add = |name: &str| {
-        if name.starts_with(prefix) && name != prefix && !name.starts_with('-') && !name.ends_with(".lock") {
+        if name.starts_with(prefix) && name != prefix && !name.starts_with('-') && !name.ends_with(".lock")
+            && !occupied.contains(name) {
             let line = format!("{base}{}", quote(name));
             if line.starts_with(input) && !matches.iter().any(|c: &Candidate| c.line == line) {
                 let listed = listing.is_some_and(|e| e.output.lines().any(|s| s.trim() == name));
-                if !listed && matches.len() >= 3 { return false; }
-                let candidate = if listed {
+                if recent != Some(name) && !listed && matches.len() >= 3 { return false; }
+                let candidate = if recent == Some(name) {
+                    Candidate::new(line, "Git branch · recent switch".into(), 130.)
+                } else if listed {
                     Candidate::new(line, "Git branch · this session".into(), 125.)
                 } else { Candidate::new(line, "Git branch".into(), 90.) };
                 if eligible(&candidate) { matches.push(candidate); }
             }
         }
-        matches.len() >= 3 && (listing.is_none() || matches.iter().filter(|c| c.rank.score > 90.).count() >= 2)
+        matches.len() >= 3 && (matches.iter().any(|c| c.rank.score == 130.)
+            || (recent.is_none() && (listing.is_none() || matches.iter().filter(|c| c.rank.score > 90.).count() >= 2)))
     };
     let heads = common.join("refs/heads");
     let mut dirs = vec![heads.clone()];
