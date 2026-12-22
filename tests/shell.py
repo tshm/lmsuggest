@@ -2266,10 +2266,8 @@ zle -N .lmsuggest-read observe
         submit('true')
         doctor('no-output-or-boundary')
         assert tmux('display-message', '-p', '#{pane_title}') == title
-        tmux('send-keys', 'cd ..', 'Enter')
-        tmux('wait-for', 'ready')
-        tmux('send-keys', 'inventory list', 'Enter')
-        tmux('wait-for', 'ready')
+        submit('cd ..')
+        submit('inventory list')
         tmux('send-keys', 'inventory show ')
         tmux('wait-for', 'suggested')
         assert tmux('display-message', '-p', '#{pane_current_path}:#{pane_pipe}') == f'{root.parent}:1'

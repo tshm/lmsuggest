@@ -249,7 +249,7 @@ _as_after() {
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
     if [[ -n $_AS_BOUNDARY ]]; then
       local result
-      if ! result=$(_as_snapshot end "$_AS_BOUNDARY" "$_AS_SESSION" "$_AS_SEQ"); then
+      if ! result=$(_as_snapshot end-read "$_AS_BOUNDARY" "$_AS_SESSION" "$_AS_SEQ"); then
         _AS_PANE_READ=failed
       elif [[ $result == ok ]]; then
         _AS_PANE_READ=ok

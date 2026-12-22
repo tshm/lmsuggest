@@ -231,7 +231,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
         "init" if args[1..] != ["zsh"] => return Err("usage: lmsuggest init zsh".into()),
         "pane" if !matches!(&args[1..], [_])
             && !matches!(&args[1..], [_, action] if action == "begin")
-            && !matches!(&args[1..], [_, action, _, _, _] if action == "end") =>
+            && !matches!(&args[1..], [_, action, _, _, _] if action == "end" || action == "end-read") =>
             return Err("usage: lmsuggest pane BACKEND [begin | end MARK SESSION SEQ]".into()),
         "stats" if args[1..].iter().enumerate().all(|(i, flag)| {
             matches!(flag.as_str(), "--periods" | "--config" | "--coverage") && !args[1..i+1].contains(flag)

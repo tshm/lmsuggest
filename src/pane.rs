@@ -120,10 +120,13 @@ pub fn run(args: &[String]) -> io::Result<()> {
                 print!("{mark}");
             }
         }
-        [action, mark, sid, seq] if action == "end" => {
+        [action, mark, sid, seq] if action == "end" || action == "end-read" => {
             if let Some(text) = output(&screen, mark) {
                 crate::capture(sid, seq, text);
-                print!("ok");
+                // Hooks loaded before an in-place update don't redirect stdout.
+                if action == "end-read" {
+                    print!("ok");
+                }
             }
         }
         _ => {}
