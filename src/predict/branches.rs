@@ -30,9 +30,17 @@ fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate)
     };
     let mut occupied = std::collections::HashSet::new();
     let mut check_head = |dir: &Path| -> io::Result<()> {
-        let head = read(&dir.join("HEAD"), 4096)?;
-        if let Some(name) = head.trim_end().strip_prefix("ref: refs/heads/") {
-            occupied.insert(name.to_owned());
+        for file in ["HEAD", "rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"] {
+            let head = match read(&dir.join(file), 4096) {
+                Err(e) if file != "HEAD" && e.kind() == io::ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            let value = head.trim_end().trim_start_matches("ref: ");
+            if let Some(name) = value.strip_prefix("refs/heads/") {
+                occupied.insert(name.to_owned());
+            } else if file == "BISECT_START" {
+                occupied.insert(value.to_owned());
+            }
         }
         Ok(())
     };
@@ -46,9 +54,12 @@ fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate)
         Err(e) => return Err(e),
     }
     let prefix = &input[base.len()..];
-    let recent = ctx.recent.iter().filter(|e| e.status == 0 && Some(e.cwd.as_str()) == ctx.cwd)
+    let recent: Vec<_> = ctx.recent.iter()
+        .filter(|e| e.same_session && e.status == 0 && Some(e.cwd.as_str()) == ctx.cwd)
         .filter_map(|e| e.command.strip_prefix("git switch ").or_else(|| e.command.strip_prefix("git checkout ")))
-        .find(|name| name.starts_with(prefix) && !occupied.contains(*name) && !name.contains(' '));
+        .filter(|name| name.starts_with(prefix) && !occupied.contains(*name)
+            && !name.starts_with('-') && !name.contains(' ')).collect();
+    let mut found_latest = false;
     let mut matches = Vec::new();
     let mut add = |name: &str| {
         if name.starts_with(prefix) && name != prefix && !name.starts_with('-') && !name.ends_with(".lock")
@@ -56,17 +67,19 @@ fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate)
             let line = format!("{base}{}", quote(name));
             if line.starts_with(input) && !matches.iter().any(|c: &Candidate| c.line == line) {
                 let listed = listing.is_some_and(|e| e.output.lines().any(|s| s.trim() == name));
-                if recent != Some(name) && !listed && matches.len() >= 3 { return false; }
-                let candidate = if recent == Some(name) {
-                    Candidate::new(line, "Git branch · recent switch".into(), 130.)
+                let position = recent.iter().position(|&branch| branch == name);
+                if position.is_none() && !listed && matches.len() >= 3 { return false; }
+                let candidate = if let Some(i) = position {
+                    found_latest |= i == 0;
+                    Candidate::new(line, "Git branch · recent switch".into(), 130. + 1. / (i + 1) as f64)
                 } else if listed {
                     Candidate::new(line, "Git branch · this session".into(), 125.)
                 } else { Candidate::new(line, "Git branch".into(), 90.) };
                 if eligible(&candidate) { matches.push(candidate); }
             }
         }
-        matches.len() >= 3 && (matches.iter().any(|c| c.rank.score == 130.)
-            || (recent.is_none() && (listing.is_none() || matches.iter().filter(|c| c.rank.score > 90.).count() >= 2)))
+        matches.len() >= 3 && (found_latest
+            || (recent.is_empty() && (listing.is_none() || matches.iter().filter(|c| c.rank.score > 90.).count() >= 2)))
     };
     let heads = common.join("refs/heads");
     let mut dirs = vec![heads.clone()];

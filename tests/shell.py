@@ -120,6 +120,15 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
     return server
 
 
+def urgent_request(shell):
+    start = time.monotonic()
+    shell.type(b'urgent-')
+    shell.wait_for(b'urgent-')
+    shell.type(b'\x18\x0c')
+    shell.wait_for(b'answer')
+    return (time.monotonic() - start) * 1000
+
+
 def check_inference_stop(env, root):
     marker = root/'slow-diagnostic'
     def diagnose():
@@ -133,13 +142,8 @@ def check_inference_stop(env, root):
 
     shell = Shell(dict(env, LMSUGGEST_LOOKAHEAD='0'), root)
     try:
-        shell.type(b'urgent-')
-        shell.wait_for(b'urgent-')
         with diagnose() as check:
-            start = time.monotonic()
-            shell.type(b'\x18\x0c')
-            shell.wait_for(b'answer')
-            elapsed = (time.monotonic() - start) * 1000
+            elapsed = urgent_request(shell)
             out, err = check.communicate(timeout=2)
             assert check.returncode and b'interrupted' in err and not out, (out, err)
             assert elapsed < 200, elapsed
@@ -149,12 +153,14 @@ def check_inference_stop(env, root):
             queued.settimeout(2)
             queued.connect(str(root/'idle-state/daemon.sock'))
             queued.sendall(b'eval-model\t["slow evaluation",""]\nprotocol\n')
-            assert queued.recv(1024).startswith(b'hello-')
+            replies = queued.makefile('rb')
+            assert replies.readline().startswith(b'hello-')
             start = time.monotonic()
             cli(env, 'stop')
             stopped = (time.monotonic() - start) * 1000
             assert stopped < 500 and check.wait(timeout=1) != 0
-            assert not queued.recv(1024)
+            assert not replies.readline()
+            replies.close()
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
@@ -192,12 +198,7 @@ def check_lookahead(env, root):
                 time.sleep(.002)
             other.type(b'pending-miss')
             other.wait_for(b'pending-miss')
-            shell.type(b'urgent-')
-            shell.wait_for(b'urgent-')
-            started = time.monotonic()
-            shell.type(b'\x18\x0c')
-            shell.wait_for(b'answer')
-            elapsed = (time.monotonic() - started) * 1000
+            elapsed = urgent_request(shell)
             reply = evaluation.makefile('rb').readline()
             assert b'null' in reply and b'interrupted' in reply, reply
             assert (root/'calls').read_text().splitlines() == ['eval', 'interactive']
@@ -1327,6 +1328,21 @@ def check_paths(env, root):
         shell.wait_for(b'git add sub/')
         time.sleep(.05)
         inspect(shell, b'buffer=<git add sub/> ghost=<>')
+        (repo/'日本').mkdir()
+        (repo/'日本/local file').touch()
+        shell.run('\x15cd ../日本')
+        shell.run('git status --porcelain=v1 -uall')
+        shell.type(b"git add 'local ")
+        shell.wait_for(b"file'")
+        inspect(shell, b"buffer=<git add 'local > ghost=<file'>")
+        (repo/'dangling').symlink_to('missing')
+        (repo/'日本/dangling').touch()
+        shell.run('\x15git config status.relativePaths false')
+        shell.run('git status --short -uall -- ../dangling')
+        shell.type(b'git add dang')
+        shell.wait_for(b'git add dang')
+        time.sleep(.05)
+        inspect(shell, b'buffer=<git add dang> ghost=<>')
     finally:
         shell.close()
         cli(env, 'stop')

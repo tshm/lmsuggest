@@ -187,8 +187,11 @@ impl<'a> Fields<'a> {
             if add && status {
                 if porcelain {
                     let Some((_, subdir)) = repo else { continue };
-                    let Some(relative) = Path::new(value).strip_prefix(subdir).ok().and_then(Path::to_str)
-                        else { continue };
+                    // Keep the leaf borrowed for both learning and completion.
+                    let Some(relative) = subdir.iter().try_fold(value, |rest, component| {
+                        let (part, tail) = rest.split_once('/')?;
+                        (git_path(part)? == component.to_str()?).then_some(tail)
+                    }) else { continue };
                     value = relative;
                 }
                 let Some(path) = git_path(value).filter(|path| safe_value(path)) else { continue };
@@ -196,8 +199,9 @@ impl<'a> Fields<'a> {
                     // An alias can change formats; status.relativePaths=false can
                     // also make short output root-relative. Never guess between files.
                     if source.command.split_whitespace().nth(1) == Some("st")
-                        || !root.join(subdir).join(path.as_ref()).exists()
-                        || (!porcelain && root.join(path.as_ref()).exists()) { continue; }
+                        || root.join(subdir).join(path.as_ref()).symlink_metadata().is_err()
+                        || (!porcelain && !matches!(root.join(path.as_ref()).symlink_metadata(),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound)) { continue; }
                 }
             } else if !safe_value(value) || value.contains(['\'', '"']) {
                 continue;
