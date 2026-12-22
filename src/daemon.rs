@@ -41,7 +41,9 @@ fn permitted(input: &str, c: &Candidate) -> bool {
     if !line.starts_with(input)
         || line.len() <= input.len()
         || sensitive(line)
-        || predict::unsafe_operators(line)
+        || if c.rank.source == Source::Transfer {
+            predict::unsafe_path_operators(line)
+        } else { predict::unsafe_operators(line) }
     {
         return false;
     }

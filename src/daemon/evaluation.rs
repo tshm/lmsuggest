@@ -530,6 +530,25 @@ fn learned_column_uses_only_current_rows_and_manual_project_evidence() {
 }
 
 #[test]
+fn replayed_transfers_need_two_manual_successes() {
+    let mut state = test_state("transfer-origin");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    for (index, (origin, status)) in [("typed", "0"), ("accepted", "0"), ("edited", "0"),
+        ("typed", "1"), ("typed", "0")].into_iter().enumerate() {
+        let name = format!("case {index}");
+        for (cmd, rc, kind) in [("edit", "0", "typed"), ("run", status, origin)] {
+            permitted_message(&mut state, &conn, &["finish", "s", "1", "/", rc, &format!("{cmd} '{name}'"), kind]);
+        }
+        permitted_message(&mut state, &conn, &["finish", "s", "2", "/", "0", "edit 'new file'", "typed"]);
+        state.message(&conn, &["predict", "s", "3", "/", "run 'new "]).unwrap();
+        let lines = &state.sessions["s"].request.as_ref().unwrap().lines;
+        if index < 4 { assert!(lines.is_empty(), "{lines:?}"); }
+        else { assert_eq!(lines, &["run 'new file'"]); }
+    }
+}
+
+#[test]
 fn assisted_commands_and_existing_hits_dont_teach_patterns() {
     let mut state = test_state("validation");
     let (conn, _peer) = UnixStream::pair().unwrap();

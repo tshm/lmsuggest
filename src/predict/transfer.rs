@@ -1,4 +1,4 @@
-use super::{quote, Candidate};
+use super::{unsafe_path_operators, Candidate, PathPrefix};
 use std::collections::VecDeque;
 
 struct Pair {
@@ -12,7 +12,7 @@ struct Pair {
 pub struct Transfers(VecDeque<Pair>);
 
 fn words(line: &str) -> Option<Vec<String>> {
-    if line.contains(crate::SHELL_OPERATORS) {
+    if unsafe_path_operators(line) || line.contains(['*', '?', '[', '{', '}', '~', '=', '(', ')', '^', '#']) {
         return None;
     }
     shlex::split(line).filter(|words| words.len() >= 2)
@@ -28,16 +28,18 @@ impl Transfers {
     }
 
     pub fn suggest(&self, project: &str, previous: &str, input: &str) -> Option<Candidate> {
-        let (prefix, _) = input.rsplit_once(' ')?;
-        let target = shlex::split(prefix)?;
-        if target.is_empty() || self.0.is_empty() {
-            return None;
-        }
+        if self.0.is_empty() || unsafe_path_operators(input) { return None; }
+        let (prefix, target) = input.rmatch_indices(' ').find_map(|(i, _)| {
+            let head = &input[..i];
+            shlex::split(head).map(|words| (head, words))
+        })?;
+        if target.is_empty() { return None; }
+        let path = PathPrefix::parse(&input[prefix.len()+1..])?;
         let source = words(previous)?;
         let mut learned = None;
         for i in 1..source.len() {
             let value = &source[i];
-            if value.is_empty() || value.starts_with('-') || value.contains(['*', '?', '[', '{', '~']) {
+            if value.is_empty() || value.starts_with('-') {
                 continue;
             }
             let mut first = None;
@@ -61,7 +63,7 @@ impl Transfers {
                 return None; // More than one possible source slot.
             }
         }
-        let line = format!("{prefix} {}", quote(learned?));
+        let line = format!("{prefix} {}", path.complete(learned?)?);
         (line.len() > input.len() && line.starts_with(input)).then(|| {
             Candidate::new(line, "argument reuse · this session · 1 command ago".into(), 100.).sourced(crate::store::Source::Transfer)
         })

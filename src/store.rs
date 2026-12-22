@@ -175,6 +175,31 @@ impl std::fmt::Display for Rank {
     }
 }
 
+// Zsh history can encode a byte as Meta followed by that byte XOR 32.
+// Prefer plain UTF-8 when reading exported history.
+pub(crate) fn history_lines(reader: impl BufRead) -> impl Iterator<Item = std::io::Result<String>> {
+    reader.split(b'\n').map(|row| {
+        let mut bytes = row?;
+        if bytes.last() == Some(&b'\r') { bytes.pop(); }
+        if bytes.contains(&0x83) && std::str::from_utf8(&bytes).is_err() {
+            let mut kept = 0;
+            let mut meta = false;
+            for i in 0..bytes.len() {
+                if !meta && bytes[i] == 0x83 {
+                    meta = true;
+                    continue;
+                }
+                bytes[kept] = if meta { bytes[i] ^ 32 } else { bytes[i] };
+                meta = false;
+                kept += 1;
+            }
+            if meta { return Err(std::io::ErrorKind::InvalidData.into()); }
+            bytes.truncate(kept);
+        }
+        String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    })
+}
+
 // Both imports and replay skip the entire continued command, not just its first line.
 pub fn history_entry<'a>(row: &'a str, continued: &mut bool) -> Option<(i64, &'a str)> {
     let skip = *continued;
@@ -266,9 +291,7 @@ impl Store {
                 if file.metadata().is_ok_and(|m| m.is_file()) {
                     let mut insert = tx.prepare("INSERT INTO history(line,stamp) VALUES(?,?)")?;
                     let mut continued = false;
-                    for row in BufReader::new(file)
-                        .lines()
-                        .map_while(std::result::Result::ok)
+                    for row in history_lines(BufReader::new(file)).map_while(std::result::Result::ok)
                     {
                         if let Some((stamp, line)) = history_entry(&row, &mut continued) {
                             insert.execute(params![line, stamp])?;

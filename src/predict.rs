@@ -21,6 +21,10 @@ pub fn unsafe_operators(line: &str) -> bool {
     if !line.contains('\\') || !(line.starts_with("cd ") || line.starts_with("git add ")) {
         return line.contains(crate::SHELL_OPERATORS);
     }
+    unsafe_path_operators(line)
+}
+
+pub(crate) fn unsafe_path_operators(line: &str) -> bool {
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {

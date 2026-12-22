@@ -1383,6 +1383,15 @@ def check_transfer(shell):
     shell.type(b'python ')
     shell.wait_for(b'c.py')
     inspect(shell, b'buffer=<python > ghost=<c.py>')
+    shell.run("\x15vim \"my 日本's.py\"")
+    for prefix, suffix in [("python 'my ", "日本'\\''s.py'"), ('python "my ', "日本's.py\""),
+                           ("python my\\", " '日本'\\''s.py'"), ("python my\\ ", "'日本'\\''s.py'")]:
+        shell.type(prefix.encode())
+        shell.wait_for(suffix.encode())
+        shell.type(b'\x1b[C')
+        shell.wait_for(suffix.encode())
+        inspect(shell, f'buffer=<{prefix}{suffix}> ghost=<>'.encode())
+        shell.type(b'\x15')
     shell.run('\x15vim failed.py')
     shell.type(b'python f')
     shell.wait_for(b'python f')
@@ -1893,7 +1902,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         shell.run('lmsuggest-resume')
         shell.run('false')
         shell.close()
-        assert 'paused-only-phrase' in (root/'history').read_text()
+        assert b'paused-only-phrase' in (root/'history').read_bytes()
         captured = rows()
         assert ('false', 1) in captured and ('ssh user@staging', 255) in captured, captured
         assert ('inventory show worker-8fb9', 0) in captured, captured

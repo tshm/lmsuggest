@@ -625,7 +625,7 @@ impl Replay {
     fn history(&mut self, reader: impl BufRead) -> Result<()> {
         let mut rows = vec![];
         let mut continued = false;
-        for row in reader.lines() {
+        for row in crate::store::history_lines(reader) {
             let mut row = row?;
             if let Some((stamp, command)) = crate::store::history_entry(&row, &mut continued) {
                 row.drain(..row.len() - command.len());
@@ -1328,6 +1328,24 @@ mod tests {
         assert_eq!((history.top3, previous.top3, context.top1), (0, 0, 1));
         assert_eq!(context.saved, 3);
         assert_eq!(replay.report.scores[1][2].top1, 1);
+    }
+
+    #[test]
+    fn replay_preserves_the_typed_argument_prefix() {
+        let mut replay = Replay::new(false).unwrap();
+        let history = b"vim a\\ file\npython a\\ file\nvim 'b file'\npython 'b file'\nvim 'my \xe6\x83\xb7\xa5\xe6\x83\xbc\xac.py'\n";
+        replay.history(&history[..]).unwrap();
+        replay.report = Report::default();
+        for (input, expected) in [("python my\\", "python my\\ 日本.py"),
+            ("python 'my ", "python 'my 日本.py'"), ("python my", "python my' 日本.py'")] {
+            replay.compare(input, expected).unwrap();
+        }
+        assert_eq!(replay.report.scores[0][2].top1, 3);
+        for file in ["'$(date)'", "file;true", "*.py", "foo\\$bar", "=(date)", "file|sh"] {
+            replay.observe(format!("vim {file}"), 0, "").unwrap();
+            replay.compare("python f", "").unwrap();
+        }
+        assert_eq!(replay.report.scores[0][2].wrong, 0);
     }
 
     #[test]
