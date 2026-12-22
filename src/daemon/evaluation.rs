@@ -736,13 +736,16 @@ fn git_verbs_fill_only_unambiguous_subcommand_misses() {
         state.message(&conn, &["predict", "s", "2", "/", input]).unwrap();
         state.sessions["s"].request.as_ref().unwrap().lines.clone()
     };
-    assert_eq!(predict("git di"), ["git diff"]);
     assert_eq!(predict("git sho"), ["git show"]);
     assert_eq!(predict("git lo"), ["git log --oneline"]);
     assert_eq!(predict("git "), ["git log --oneline"]);
     for input in ["git s", "git ls-", "git pu", "git reset ", "git add sta", "git log sta", "git status"] {
         assert!(predict(input).is_empty(), "{input}");
     }
+    assert_eq!(predict("git di"), ["git diff"]);
+    state.message(&conn, &["feedback", "s", "2", "reject", "git diff"]).unwrap();
+    state.message(&conn, &["predict", "s", "3", "/", "git di"]).unwrap();
+    assert!(state.sessions["s"].request.as_ref().unwrap().lines.is_empty());
 }
 
 #[test]

@@ -166,6 +166,10 @@ cargo build --locked --release
 
 On the same release CPU, without a model, `eval --challenge dev` went from 0/3 to 1/3 first hits, one wrong to zero, and 1 to 5 net keys. `test` went from 2/9 to 4/9 (+2, −0), top-three misses from six to five, wrong displays from three to one and net keys from 16 to 25. The latest single `active:` or `target:` value resolved region and deploy; ticket remained outside. These known regression cases are not new independent validation. `rank_us` excludes shell display. In two isolated Zsh PTYs with the same frequent north history, 20 `region use ` edits each, median/p95 display was 1.07/2.10 ms without output and 1.17/1.31 ms with `active: south`. This compares available evidence, not binary speed.
 
+### Read-only Git completion
+
+Without a model (500 ms), adding the Git verb fallback moved `test` from 7/9 to 8/9 first hits and 38 to 40 net keys, with zero wrong displays before and after. `dev` stayed at 3/3, zero wrong and 17 net keys. These are fixed regression cases, not independent validation.
+
 ### Recovery from diagnostics
 
 With no model and a 500 ms simulated deadline, `eval --challenge dev` improved from 2/3 to 3/3 first hits and 13 to 17 net keys; `test` improved from 5/9 to 7/9 and 33 to 38 net keys. Neither split lost a hit or introduced a wrong display. These are known regressions, not new holdouts. The Python install case starts **after** the user has typed the install operation.
@@ -240,6 +244,7 @@ PROFILE=release python3 tests/model_latency.py \
 
 The control for each model disables **both optional features**, not normal inference. ChatML can already generate on blank-line misses. Only ChatML runs the selector. The isolated Zsh 5.9 PTY uses `TERM=xterm-256color`, no highlighting or nested capture, and opt-in display statistics. Same hardware, engine and CPU settings as challenge-v1; the ChatML file is lxask round4 Q4_K_M (SHA-256 `023ee206403c7fc96a9be13e1aec761dd798d73c6d2f876a6c09c392dbf9cbc5`). Cold and warm times are two fixed `check-llm` probes before the trials; cold includes process startup, not necessarily cold filesystem caches.
 
+The original latency samples below used `git sta`; current runs use `git s` to keep the probe a fast-path miss after the Git fallback was added.
 Each trial runs `git diff` in the same empty working directory, waits 50 or 500 ms, types `git sta` to probe reuse, then clears it and executes `true`. After 40 ms, time one `z` until echoed. Separately time Ctrl+U plus `print` until `cobalt-item` first arrives as ghost text. After 200 or 750 ms, send a space: this is when a prepared selection can take effect. Time both the echoed space and the first complete redrawn suffix (`cobalt-item` or `amber-item`) from that keypress. A hidden suggestion has no display latency, not zero latency. Short and long leads alternate. Added echo time subtracts the corresponding control trial, not the control percentile. This is a sequential comparison, not simultaneous paired load.
 
 Calls count actual single-slot task launches, excluding the probes. A task still running at the next sampled edit counts once as overdue; this excludes work cancelled before launch and does not imply that every finished answer was valid. Display counts come from `stats` for `lookahead` and `selected`, not model responses or user acceptances. An invalid answer, abstention or mismatched prefix need not yield a display.

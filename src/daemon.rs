@@ -1253,7 +1253,8 @@ impl Fast<'_> {
             }
             self.db.rank(&mut items, ctx.input, self.root, previous, self.stamp)?;
             if items.is_empty() {
-                if let Some(verb) = predict::git_verb(ctx.input) {
+                if let Some(mut verb) = predict::git_verb(ctx.input) {
+                    self.db.apply_feedback(&mut verb, self.stamp)?;
                     items.push(verb);
                 }
             }

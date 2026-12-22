@@ -513,11 +513,14 @@ impl Store {
                 });
             }
         }
-        for c in out {
-            let key = Sha256::digest(c.line.as_bytes());
-            c.rank.feedback = self.feedback_at(&key, now)?;
-            c.rank.score += f64::from(c.rank.feedback.points());
-        }
+        for c in out { self.apply_feedback(c, now)?; }
+        Ok(())
+    }
+
+    pub fn apply_feedback(&self, c: &mut Candidate, now: u64) -> Result<()> {
+        let key = Sha256::digest(c.line.as_bytes());
+        c.rank.feedback = self.feedback_at(&key, now)?;
+        c.rank.score += f64::from(c.rank.feedback.points());
         Ok(())
     }
 
