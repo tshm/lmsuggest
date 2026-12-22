@@ -216,7 +216,7 @@ pub(super) fn evaluate(args: &[String]) -> Result<()> {
         let report = unseen::evaluate(path, &rows, train, validation)?;
         if causal_id(path)? != base { return Err("base changed during evaluation".into()); }
         if !store.consent_matches("lora", &epoch)? { return Err("consent changed; discarded".into()); }
-        println!("offline only; no adapter saved or applied; base={base} events={n} train={train} validation={} test={}\nrank=2 epochs=3 optimizer=AdamW lr=0.025 seed=0 adjustment=add-one-train-suffix\n{report}",
+        println!("offline only; no adapter saved or applied; base={base} events={n} train={train} validation={} test={}\n{report}",
             validation - train, n - validation);
         return Ok(());
     }

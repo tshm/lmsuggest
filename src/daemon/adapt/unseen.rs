@@ -59,7 +59,8 @@ pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: u
     }
     if cases.is_empty() { return Ok("insufficient comparable examples".into()); }
     let trials: Vec<_> = cases.iter().map(|c| (c.prefix, c.items.iter().map(|item| &item.line[c.prefix.len()..]).collect())).collect();
-    let (known, results): (Scores, Vec<Ranking>) = serde_json::from_slice(&causal_run(path, &rows[..train], Some(&trials))?)?;
+    let (known, results, settings): (Scores, Vec<Ranking>, String) =
+        serde_json::from_slice(&causal_run(path, &rows[..train], Some(&trials))?)?;
     if known.is_empty() { return Ok("insufficient trainable continuations".into()); }
     if results.len() != cases.len() { return Err("incomplete offline evaluation".into()); }
     for (case, result) in cases.iter().zip(results) {
@@ -81,7 +82,8 @@ pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: u
             group.elapsed[i] += case.replay_ns + ns;
         }
     }
-    let mut report = String::new();
+    let mut report = settings;
+    report.push('\n');
     for (split, parts) in ["validation", "test"].into_iter().zip(groups) {
         for (name, group) in GROUPS.into_iter().zip(parts) {
             for (i, policy) in POLICIES.iter().enumerate() {

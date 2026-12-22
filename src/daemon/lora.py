@@ -10,7 +10,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
 torch.set_num_threads(1)
-torch.manual_seed(0)
+seed, epochs, rank_size = 0, 3, 2
+torch.manual_seed(seed)
 base = sys.argv[1]
 tokenizer = AutoTokenizer.from_pretrained(base, local_files_only=True, trust_remote_code=False)
 model = AutoModelForCausalLM.from_pretrained(base, local_files_only=True, trust_remote_code=False,
@@ -20,8 +21,8 @@ head = model.get_output_embeddings()
 if not isinstance(head, torch.nn.Linear):
     raise ValueError('incompatible output projection')
 # Only A and B are trainable. Keep even tied input/output embeddings frozen.
-a = torch.randn(2, head.in_features) / head.in_features ** .5
-b = torch.zeros(head.out_features, 2)
+a = torch.randn(rank_size, head.in_features) / head.in_features ** .5
+b = torch.zeros(head.out_features, rank_size)
 optimizer = torch.optim.AdamW([a.requires_grad_(), b.requires_grad_()], lr=.025)
 
 
@@ -42,7 +43,7 @@ def example(prefix, suffix):
 
 rows, trials = json.load(sys.stdin)
 frequency = Counter()
-for epoch in range(3):
+for epoch in range(epochs):
     for row in rows:
         sample = example(*row)
         if sample is None:
@@ -76,7 +77,7 @@ with torch.no_grad():
         scores[key] = [score(*sample, adapted) for adapted in (False, True)]
 if not scores:
     if trials is not None:
-        json.dump([{}, []], sys.stdout)
+        json.dump([{}, [], ''], sys.stdout)
         sys.exit()
     raise ValueError('no trainable continuations')
 if trials is None:
@@ -114,4 +115,6 @@ def rank(prefix, suffixes):
     return picks, times
 
 
-json.dump([scores, [rank(*trial) for trial in trials]], sys.stdout, allow_nan=False)
+settings = (f'rank={rank_size} epochs={epochs} optimizer={type(optimizer).__name__} '
+            f'lr={optimizer.param_groups[0]["lr"]} seed={seed} adjustment=add-one-train-suffix')
+json.dump([scores, [rank(*trial) for trial in trials], settings], sys.stdout, allow_nan=False)
