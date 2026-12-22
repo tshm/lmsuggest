@@ -478,6 +478,26 @@ def check_clear_during_execution(env, root):
         first.wait_for(b'waiting')
         second.run('lmsuggest clear')
         first.run('continue')
+        with sqlite3.connect(root/'clear-running/history.sqlite3') as db:
+            assert not db.execute("SELECT line FROM history WHERE line LIKE 'hold %'").fetchall()
+        with socket.socket(socket.AF_UNIX) as delayed:
+            delayed.settimeout(2)
+            delayed.connect(str(root/'clear-running/daemon.sock'))
+            replies = delayed.makefile('rb')
+            delayed.sendall(b'hello-v15\tdelayed\t\t\t\n')
+            for seq in (b'1', b'2'):
+                first.run('echo delayed-rejection')
+                delayed.sendall(b'predict\tdelayed\t' + seq + b'\t/\techo delayed-\n')
+                assert b'echo delayed-rejection' in replies.readline()
+                if seq == b'1':
+                    cli(env, 'clear')
+                    assert replies.readline() == b'reset\n'
+                delayed.sendall(b'feedback\tdelayed\t' + seq + b'\treject\techo delayed-rejection\nprotocol\n')
+                assert replies.readline() == b'hello-v15\n'
+                with sqlite3.connect(root/'clear-running/history.sqlite3') as db:
+                    expected = [] if seq == b'1' else [(-1,)]
+                    assert db.execute('SELECT weight FROM feedback').fetchall() == expected
+            replies.close()
         first.run('hold after-clear')
     finally:
         first.close()
@@ -487,6 +507,8 @@ def check_clear_during_execution(env, root):
         assert db.execute("SELECT line FROM history WHERE line LIKE 'hold %'").fetchall() == [('hold after-clear',)]
     shell = Shell(env, root)
     try:
+        with sqlite3.connect(root/'clear-running/history.sqlite3') as db:
+            assert db.execute('SELECT weight FROM feedback').fetchall() == [(-1,)]
         shell.type(b'hold ')
         shell.wait_for(b'after-clear')
         inspect(shell, b'ghost=<after-clear>')
@@ -1671,7 +1693,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))

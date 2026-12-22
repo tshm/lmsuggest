@@ -151,7 +151,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v14";
+const PROTOCOL: &str = "hello-v15";
 const SSH_TOOLS: &[&str] = &["ssh", "ssh-copy-id", "mosh", "scp", "sftp"];
 
 fn lock_until_ready(file: &File) -> io::Result<()> {

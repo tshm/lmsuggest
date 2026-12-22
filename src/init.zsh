@@ -371,7 +371,7 @@ _as_reject() {
   if (( _AS_POS && _AS_TRACK )) && [[ -n ${_AS_VIEWS[_AS_POS]-} ]]; then
     _as_send action $_AS_SESSION $_AS_VIEWS[_AS_POS] reject 0
   fi
-  (( _AS_POS )) && _as_send feedback $_AS_SESSION reject "$_AS_LINES[_AS_POS]"
+  (( _AS_POS )) && _as_send feedback $_AS_SESSION $_AS_ID reject "$_AS_LINES[_AS_POS]"
   _as_finish
   [[ $KEYMAP == viins ]] && zle .vi-cmd-mode
   return 0

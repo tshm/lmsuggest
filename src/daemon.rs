@@ -772,8 +772,11 @@ impl State {
                     last.transfer_only = false;
                 }
             }
-            ["feedback", _, "reject", line] if !sensitive(line) => {
-                self.store.feedback(line, false, now())?
+            ["feedback", sid, id, "reject", line] if !sensitive(line) => {
+                if self.sessions.get(*sid).and_then(|s| s.request.as_ref())
+                    .is_some_and(|r| r.id == *id && r.lines.iter().any(|item| item == line)) {
+                    self.store.feedback(line, false, now())?;
+                }
             }
             ["select", sid, id, revision, line] => {
                 let Some(r) = self.sessions.get_mut(*sid).and_then(|s| s.request.as_mut())
