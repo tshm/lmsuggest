@@ -150,7 +150,15 @@ _as_before() {
   (( ++_AS_SEQ ))
   # Register history-only executions too, so clear can invalidate their finish.
   if ! _as_learning_allowed "$3"; then
-    _as_send begin $_AS_SESSION $_AS_SEQ history
+    # A plain editor invocation can supply a filename, never screen content.
+    local -a args
+    args=( ${(z)3} )
+    if [[ $_AS_ORIGIN == typed && $#args == 2 && ${args[1]:t} == (vim|vi|nvim|nano|emacs) &&
+          ${(Q)args[2]} != -* ]] && _as_learning_allowed "$args[2]"; then
+      _as_send begin $_AS_SESSION $_AS_SEQ transfer
+    else
+      _as_send begin $_AS_SESSION $_AS_SEQ history
+    fi
     return 0
   fi
   local mode=eligible

@@ -115,6 +115,7 @@ struct Observed {
     project: String,
     event: Event,
     typed: bool,
+    transfer_only: bool,
 }
 struct Job {
     sid: String,
@@ -212,6 +213,7 @@ impl Explanation {
 struct Execution {
     seq: String,
     eligible: bool,
+    transfer_only: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -442,11 +444,11 @@ impl State {
                     } else { None };
                 }
             }
-            ["begin", sid, seq, mode @ ("eligible" | "history")] => {
+            ["begin", sid, seq, mode @ ("eligible" | "history" | "transfer")] => {
                 if let Some(session) = self.sessions.get_mut(*sid) {
                     // Zsh sequence numbers keep increasing across clear and pause.
                     if let Ok(n) = seq.parse() { session.last_started = n; }
-                    session.execution = Some(Execution { seq: seq.to_string(), eligible: *mode == "eligible" });
+                    session.execution = Some(Execution { seq: seq.to_string(), eligible: *mode == "eligible", transfer_only: *mode == "transfer" });
                 }
             }
             ["clear"] => {
@@ -683,12 +685,16 @@ impl State {
                 s.work.advance(&self.store, root, &event, typed, prior_events)?;
                 let contiguous = !s.gap;
                 s.gap = !eligible;
+                if typed && status == 0 {
+                    if let Some(source) = last.filter(|e| e.transfer_only || (contiguous && e.typed)) {
+                        self.transfers.observe(root, &source.event.command, line);
+                    }
+                }
                 if typed && status == 0 && contiguous {
                     if let Some(e) = prior.filter(|e| e.typed) {
                         s.work.observe(root, &e.event, line);
                     }
                     if let Some(source) = last.filter(|e| e.typed) {
-                        self.transfers.observe(root, &source.event.command, line);
                         predict::columns::observe(&self.store, root, &source.event, &event)?;
                     }
                 }
@@ -702,6 +708,7 @@ impl State {
                     project: root.to_string(),
                     event,
                     typed,
+                    transfer_only: run.transfer_only && origin == "typed" && !is_ssh(line),
                 });
                 self.recent.truncate(256);
             }
@@ -715,6 +722,7 @@ impl State {
                 }
                 if let Some(last) = self.recent.iter_mut().find(|e| e.sid == *sid) {
                     last.typed = false;
+                    last.transfer_only = false;
                 }
             }
             ["feedback", _, "reject", line] if !sensitive(line) => {
@@ -830,7 +838,7 @@ impl State {
             .filter(|e| e.project == root);
         let fast = Fast {
             db: &self.store, transfers: &self.transfers, root, stamp,
-            source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: session.gap,
+            source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed || e.transfer_only), gap: session.gap,
         };
         let ctx = Context {
             input: &r.input,
@@ -1031,7 +1039,10 @@ impl Fast<'_> {
             let previous = self.source.filter(|e| e.status == 0 && !self.gap).map(|e| e.command.as_str());
             let manual = previous.filter(|_| self.typed);
             let mut items = predict::candidates(ctx);
-            if let Some(c) = manual.and_then(|cmd| self.transfers.suggest(self.root, cmd, ctx.input)) {
+            // Editor arguments may transfer across a learning gap, but never
+            // supply history transitions, output columns or other training.
+            let transfer = self.source.filter(|e| self.typed && e.status == 0);
+            if let Some(c) = transfer.and_then(|e| self.transfers.suggest(self.root, &e.command, ctx.input)) {
                 items.push(c);
             }
             if let Some(patterns) = patterns {

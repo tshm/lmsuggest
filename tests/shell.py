@@ -1070,6 +1070,20 @@ def check_ties(shell):
 
 
 def check_transfer(shell):
+    shell.run('function vim { print editor-screen; [[ $1 != failed.py ]]; }')
+    shell.run('function python { return 0; }')
+    for name in ('a', 'b'):
+        shell.run('vim '+name+'.py')
+        shell.run('python '+name+'.py')
+    shell.run('vim c.py')
+    shell.type(b'python ')
+    shell.wait_for(b'c.py')
+    inspect(shell, b'buffer=<python > ghost=<c.py>')
+    shell.run('\x15vim failed.py')
+    shell.type(b'python f')
+    shell.wait_for(b'python f')
+    inspect(shell, b'buffer=<python f> ghost=<>')
+    shell.run('\x15unfunction vim python')
     shell.run('true a.py')
     shell.run(': a.py')
     shell.run('true b.py')

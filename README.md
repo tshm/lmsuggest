@@ -93,6 +93,8 @@ After `git status` or `git st`, type `git add ` in the same directory. With capt
 
 After `vim a.py` → `python a.py` and `vim b.py` → `python b.py` succeed in the same project, typing `python ` after `vim c.py` can suggest `c.py`. The same positions must match for at least two distinct values without conflicting examples. Neither accepted nor edited suggestions teach a rule. No model or statistics opt-in is needed.
 
+A successful manually typed `vim`, `vi`, `nvim`, `nano` or `emacs` invocation with one filename can supply that argument only. Editor screens are not captured and these invocations do not train personal models.
+
 The daemon keeps the last 256 eligible pairs in memory. `lmsuggest clear` or stopping the daemon resets them.
 
 ### Learn arguments from command output
