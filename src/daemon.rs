@@ -501,6 +501,9 @@ impl State {
                 for s in self.sessions.values_mut() {
                     s.cancel();
                 }
+                if let Some((_, token)) = self.preemptible.take() {
+                    token.store(true, Ordering::Release);
+                }
                 self.worker.take();
                 let _ = fs::remove_file(socket());
                 use std::os::fd::AsRawFd;
@@ -1288,6 +1291,8 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
         // a background job and publishing its cancellation token.
         let mut guard = state.lock().unwrap();
         guard.preemptible = None;
+        // Dropping the sender alone still lets the receiver drain queued work.
+        if guard.worker.is_none() { return; }
         queue.extend(rx.try_iter());
         queue.retain(|w| !matches!(w, Work::Predict(j) if j.cancel.load(Ordering::Acquire)));
         let index = queue.iter().enumerate().filter_map(|(i, work)| match work {
@@ -1312,7 +1317,7 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
         let work = queue.remove(index).unwrap();
         guard.preemptible = match &work {
             Work::Discover(_, _, token) => Some((Priority::Idle, token.clone())),
-            Work::Evaluate(..) => Some((Priority::Idle, Arc::new(AtomicBool::new(false)))),
+            Work::Evaluate(..) | Work::Check(_) => Some((Priority::Idle, Arc::new(AtomicBool::new(false)))),
             Work::Predict(j) if j.priority != Priority::Explicit => Some((j.priority, j.cancel.clone())),
             _ => None,
         };
@@ -1348,7 +1353,9 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
                 } else {
                     ("<|im_start|>user\nComplete git statu<|im_end|>\n<|im_start|>assistant\n```bash\n", "")
                 };
-                let _ = match model.generate(probe.into(), input, &AtomicBool::new(false)) {
+                let (_, token) = background.unwrap();
+                let _ = match model.generate(probe.into(), input, &token) {
+                    _ if token.load(Ordering::Acquire) => writeln!(conn, "LLM check interrupted"),
                     Ok(line) if !line.trim().is_empty() => {
                         writeln!(conn, "LLM OK: inference in {} ms", start.elapsed().as_millis())
                     }

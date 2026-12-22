@@ -127,6 +127,7 @@ Explanations use numbers instead of command text and never include terminal outp
 ## Use a local LLM (optional)
 
 Run `lmsuggest check-llm` to test inference through the shared daemon. It starts the daemon and loads the model if needed, reports inference time, and exits nonzero if no completion arrives. The fixed test prompt doesn't use or change your history.
+Interactive inference can interrupt this check, which then exits nonzero. `lmsuggest stop` cancels active and queued inference instead of waiting for completion.
 
 Automatic inference runs only when history and rules have no suggestion. Press `Ctrl+X` then `Ctrl+L` to request an alternative, then `Ctrl+X` then `Ctrl+N` to cycle. A reply never replaces a visible suggestion. Ties, safety filters and learned columns cannot be overridden. Editing or pausing cancels pending inference.
 

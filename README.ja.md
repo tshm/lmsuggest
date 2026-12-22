@@ -153,6 +153,7 @@ lxask から移行するには `lmsuggest download` を実行してデーモン�
 `lmsuggest eval --synthetic --llm --next-ms 500` でモデルなし・従来方式・候補なし時のみの方式を比較できます。次のキー入力までの時間は仮定値で、既定は500ミリ秒です。
 
 `lmsuggest check-llm` で共有デーモンを通して実際に推論し、所要時間を表示します。必要ならデーモンを起動し、モデルを読み込みます。応答が得られない場合は終了コードが非ゼロになります。固定のテスト入力を使い、履歴は参照・変更しません。
+対話入力の推論が優先され、診断が中断された場合も終了コードは非ゼロになります。`lmsuggest stop` は推論の完了を待たず、実行中・待機中の処理を取り消します。
 
 1. Unixドメインソケット対応の [llama.cpp](https://github.com/ggml-org/llama.cpp) の `llama-server` を `PATH` に置きます。CPUで使う場合は[実行環境に合わせたビルド手順](docs/poc-spec.md#model-and-data-handling)を推奨します。
 2. 次のコマンドでモデル（約105 MB）をダウンロードし、SHA-256を検証します。既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` にファイルの絶対パスを指定します。

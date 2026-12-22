@@ -77,6 +77,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["prompt"]
         text = "git status" if prompt.endswith("git sta") else "unused"
+        marker = os.path.join(os.environ["HOME"], "slow-diagnostic")
+        if prompt.endswith("git sta") and os.path.exists(marker):
+            with open(marker, "w") as log:
+                print(os.getpid(), file=log)
+            if select.select([self.connection], [], [], 3)[0]:
+                return
         if prompt == "slow evaluation" or prompt.endswith("urgent-"):
             with open(os.path.join(os.environ["HOME"], "calls"), "a") as log:
                 print("eval" if prompt == "slow evaluation" else "interactive", file=log)
@@ -112,6 +118,55 @@ socketserver.UnixStreamServer(sys.argv[sys.argv.index("--host")+1], Handler).ser
 ''')
     server.chmod(0o700)
     return server
+
+
+def check_inference_stop(env, root):
+    marker = root/'slow-diagnostic'
+    def diagnose():
+        marker.write_text('')
+        proc = subprocess.Popen([BIN, 'check-llm'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        limit = time.monotonic() + 3
+        while not marker.read_text():
+            assert time.monotonic() < limit and proc.poll() is None
+            time.sleep(.002)
+        return proc
+
+    shell = Shell(dict(env, LMSUGGEST_LOOKAHEAD='0'), root)
+    try:
+        shell.type(b'urgent-')
+        shell.wait_for(b'urgent-')
+        with diagnose() as check:
+            start = time.monotonic()
+            shell.type(b'\x18\x0c')
+            shell.wait_for(b'answer')
+            elapsed = (time.monotonic() - start) * 1000
+            out, err = check.communicate(timeout=2)
+            assert check.returncode and b'interrupted' in err and not out, (out, err)
+            assert elapsed < 200, elapsed
+            inspect(shell, b'buffer=<urgent-> ghost=<answer>')
+        with diagnose() as check, socket.socket(socket.AF_UNIX) as queued:
+            pid = int(marker.read_text())
+            queued.settimeout(2)
+            queued.connect(str(root/'idle-state/daemon.sock'))
+            queued.sendall(b'eval-model\t["slow evaluation",""]\nprotocol\n')
+            assert queued.recv(1024).startswith(b'hello-')
+            start = time.monotonic()
+            cli(env, 'stop')
+            stopped = (time.monotonic() - start) * 1000
+            assert stopped < 500 and check.wait(timeout=1) != 0
+            assert not queued.recv(1024)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('model server survived stop')
+            print(f'PTY diagnostic interruption: {elapsed:.2f} ms; stop: {stopped:.2f} ms')
+        marker.unlink()
+        assert b'LLM OK:' in cli(env, 'check-llm').stdout
+    finally:
+        shell.close()
+        cli(env, 'stop')
 
 
 def check_lookahead(env, root):
@@ -257,6 +312,7 @@ def check_lookahead(env, root):
         cli(env, 'stop')
 
 
+    check_inference_stop(env, root)
     model = root/'chat.gguf'
     model.touch()
     env.update(LMSUGGEST_MODEL=str(model), LMSUGGEST_SELECT='1', LMSUGGEST_LOOKAHEAD='0',
