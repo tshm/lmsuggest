@@ -159,6 +159,7 @@ def check_lookahead(env, root):
         shell.wait_for(b'ared')
         shell.run('\x1b[C')
         assert b'lookahead' in cli(env, 'stats').stdout
+        assert b'\tlookahead\t' in subprocess.check_output([BIN, 'stats', '--periods'], env=env)
         history = root/'idle-history'
         history.write_text('true\necho prepared\n')
         report = subprocess.check_output([BIN, 'eval', history, '--llm', '--lookahead-ms', '600000',
@@ -1267,6 +1268,8 @@ def check_stats(env, root):
         rows = {row[0]: row[1:] for row in (line.split('\t') for line in report.splitlines()[1:])}
         assert rows['history'][:7] == ['6', '2', '1', '2', '1', '50.0%', '9'], report
         assert rows['history'][-3:] == ['6', '1', '8'], report
+        periods = subprocess.check_output([BIN, 'stats', '--periods'], env=env).decode()
+        assert '\tcontrol\t' in periods and 'insufficient' in periods, periods
         # The cycled "api-1" was accepted but its five characters were discarded.
         assert rows['context'][-2:] == ['0', '-12'], report
         assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report
@@ -1282,6 +1285,7 @@ def check_stats(env, root):
             assert 'mycli logs 927' not in dump
         cli(env, 'clear')
         assert b'No displays' in cli(env, 'stats').stdout
+        assert b'unmeasured' in subprocess.check_output([BIN, 'stats', '--periods'], env=env)
         shell = Shell(env, root)
         try:
             # Keep output-derived candidates out of these project-history counts.

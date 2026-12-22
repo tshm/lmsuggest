@@ -151,7 +151,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v13";
+const PROTOCOL: &str = "hello-v14";
 const SSH_TOOLS: &[&str] = &["ssh", "ssh-copy-id", "mosh", "scp", "sftp"];
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
@@ -232,6 +232,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             && !matches!(&args[1..], [_, action] if action == "begin")
             && !matches!(&args[1..], [_, action, _, _, _] if action == "end") =>
             return Err("usage: lmsuggest pane BACKEND [begin | end MARK SESSION SEQ]".into()),
+        "stats" if args[1..] == ["--periods"] => {}
         "init" | "pane" | "eval" | "adapter" | "learn" => {}
         _ if args.len() != 1 => return Err(help::usage_error(cmd).into()),
         _ => {}
@@ -295,7 +296,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
         "stats" => {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
-            print!("{}", db.stats()?);
+            print!("{}", if args.len() == 2 { db.periods()? } else { db.stats()? });
         }
         "check-llm" => {
             start()?;

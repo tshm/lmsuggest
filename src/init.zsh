@@ -197,7 +197,14 @@ _as_show() {
     _AS_VIEWS[_AS_POS]=$_AS_COUNT
     (( ++_AS_COUNT ))
     local -i elapsed=$(( (EPOCHREALTIME - _AS_STARTED) * 1000000 ))
-    _as_send shown $_AS_SESSION "${_AS_SOURCE[_AS_POS]%%:*}" "$elapsed"
+    local policy=control
+    if [[ ${LMSUGGEST_LOOKAHEAD-0} == 1 ]]; then
+      policy=lookahead
+      [[ ${LMSUGGEST_SELECT-0} == 1 ]] && policy=both
+    elif [[ ${LMSUGGEST_SELECT-0} == 1 ]]; then
+      policy=selection
+    fi
+    _as_send shown $_AS_SESSION "${_AS_SOURCE[_AS_POS]%%:*}" "$elapsed" "$policy"
   fi
 }
 _as_refresh() {

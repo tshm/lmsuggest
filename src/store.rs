@@ -185,6 +185,11 @@ impl Store {
                  source TEXT, micros INTEGER, shown INTEGER, full INTEGER, partial INTEGER,
                  rejected INTEGER, edited INTEGER, saved INTEGER, PRIMARY KEY(source,micros)
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS usage_day(
+                 day TEXT, policy TEXT, micros INTEGER, shown INTEGER, full INTEGER, partial INTEGER,
+                 rejected INTEGER, edited INTEGER, correction INTEGER, net_saved INTEGER,
+                 PRIMARY KEY(day,policy,micros)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS usage_cost(
                  source TEXT PRIMARY KEY, measured INTEGER, correction INTEGER, net_saved INTEGER
              ) WITHOUT ROWID;
@@ -396,6 +401,7 @@ impl Store {
         self.0.execute_batch(
             "PRAGMA synchronous=FULL;
             BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage; DELETE FROM usage_cost;
+            DELETE FROM usage_day;
             DELETE FROM output_examples; DELETE FROM templates;
             DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters; DELETE FROM preference_history;
             UPDATE activation SET current=0,previous=0;

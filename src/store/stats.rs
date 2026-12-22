@@ -3,6 +3,8 @@ use std::fmt::Write;
 
 // One entry per displayed candidate, kept only until the line is finished.
 pub struct View {
+    pub policy: &'static str,
+    day: u64,
     source: &'static str,
     micros: i64,
     action: &'static str,
@@ -15,6 +17,8 @@ pub struct View {
 impl View {
     pub fn new(source: Source, micros: i64) -> Self {
         Self {
+            policy: "control",
+            day: crate::now() / 86400,
             source: source.id(),
             micros: micros.max(0),
             action: "shown",
@@ -61,13 +65,46 @@ impl Store {
                 "INSERT INTO usage_cost VALUES(?1,1,?2,?3)
                  ON CONFLICT(source) DO UPDATE SET measured=measured+1,
                  correction=correction+excluded.correction,net_saved=net_saved+excluded.net_saved")?;
+            let mut daily = tx.prepare_cached(
+                "INSERT INTO usage_day VALUES(date(?1*86400,'unixepoch'),?2,?3,1,?4='full',?4='partial',?4='reject',?5,?6,?7)
+                 ON CONFLICT(day,policy,micros) DO UPDATE SET shown=shown+1,
+                 full=full+excluded.full, partial=partial+excluded.partial,
+                 rejected=rejected+excluded.rejected, edited=edited+excluded.edited,
+                 correction=correction+excluded.correction, net_saved=net_saved+excluded.net_saved")?;
             for v in views {
                 insert.execute(params![v.source, v.micros, v.action, v.edited, v.saved])?;
                 let discarded = if abandoned { v.inserted } else { 0 };
-                cost.execute(params![v.source, v.correction, v.saved - discarded - v.correction])?;
+                let net = v.saved - discarded - v.correction;
+                cost.execute(params![v.source, v.correction, net])?;
+                daily.execute(params![v.day, v.policy, v.micros, v.action, v.edited, v.correction, net])?;
             }
         }
         tx.commit()
+    }
+
+    pub fn periods(&self) -> Result<String> {
+        let mut query = self.0.prepare(
+            "WITH ranked AS (
+               SELECT *,sum(shown) OVER (PARTITION BY day,policy ORDER BY micros) AS pos,
+                        sum(shown) OVER (PARTITION BY day,policy) AS n FROM usage_day
+             ) SELECT day,policy,n,sum(full),sum(partial),sum(rejected),sum(edited),
+                      sum(correction),sum(net_saved),
+                      (min(micros) FILTER (WHERE pos >= (n+1)/2) +
+                       min(micros) FILTER (WHERE pos >= (n+2)/2)) / 2000.0,
+                      min(micros) FILTER (WHERE pos >= (95*n+99)/100) / 1000.0
+               FROM ranked GROUP BY day,policy ORDER BY day,policy")?;
+        let mut rows = query.query([])?;
+        let mut out = String::from("utc_day\tpolicy\tshown\tfull\tpartial\trejected\tedited\tcorrection\tnet_saved\tmedian_ms\tp95_ms\tsample\n");
+        while let Some(r) = rows.next()? {
+            let n: i64 = r.get(2)?;
+            let sample = if n < 20 { "insufficient (<20)" } else { "descriptive" };
+            writeln!(out, "{}\t{}\t{n}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{sample}",
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?, r.get::<_, i64>(8)?, r.get::<_, f64>(9)?, r.get::<_, f64>(10)?).unwrap();
+        }
+        out.push_str("# Missing days or policies are unmeasured, not zero. Workload differences can bias comparisons.\n");
+        Ok(out)
     }
 
     pub fn stats(&self) -> Result<String> {
@@ -118,8 +155,18 @@ fn weighted_latency_and_net_keys() {
     views[0].update("edited", 0);
     views[1].update("partial", 4);
     views[2].update("reject", 0);
+    for v in &mut views { v.day = 1; }
     db.record_views(&views, false).unwrap();
     db.record_views(&[View::new(Source::Model, 300), View::new(Source::Model, 300)], false).unwrap();
+    let mut v = View::new(Source::Context, 300);
+    v.day = 1;
+    v.policy = "both";
+    v.update("full", 8);
+    v.update("edited", 2);
+    db.record_views(&[v], true).unwrap();
+    let periods = db.periods().unwrap();
+    assert!(periods.contains("1970-01-02\tcontrol\t20\t1\t1\t1\t1\t0\t7\t10.500\t19.000"));
+    assert!(periods.contains("1970-01-02\tboth\t1\t1\t0\t0\t1\t2\t-3\t0.300\t0.300"));
     let report = db.stats().unwrap();
     assert!(report.contains("history\t20\t1\t1\t1\t1\t10.0%\t7\t10.500\t19.000"), "{report}");
     assert!(report.contains("model\t2\t0\t0\t0\t0\t0.0%\t0\t0.300\t0.300"));

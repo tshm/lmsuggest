@@ -475,9 +475,15 @@ impl State {
                     s.views = Some(Vec::new());
                 }
             }
-            ["shown", sid, source, micros] => {
+            ["shown", sid, source, micros, policy] => {
                 if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.as_mut()) {
-                    views.push(stats::View::new(Source::parse(source).ok_or("unknown source")?, micros.parse()?));
+                    let mut view = stats::View::new(Source::parse(source).ok_or("unknown source")?, micros.parse()?);
+                    view.policy = match *policy {
+                        "control" => "control", "lookahead" => "lookahead",
+                        "selection" => "selection", "both" => "both",
+                        _ => return Err("invalid stats policy".into()),
+                    };
+                    views.push(view);
                 }
             }
             ["action", sid, index, event, chars] => {
