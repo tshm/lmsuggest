@@ -226,6 +226,17 @@ fn current_target_requires_fresh_unambiguous_evidence() {
     }
 }
 
+// Only fill a miss, never compete with a user's Git aliases or history.
+pub(super) fn git_verb(input: &str) -> Option<Candidate> {
+    let prefix = input.strip_prefix("git ")?;
+    if prefix.len() < 2 { return None; }
+    let mut matches = ["status", "show", "diff", "log", "describe", "ls-files", "ls-tree"]
+        .into_iter().filter(|verb| verb.starts_with(prefix));
+    let verb = matches.next()?;
+    if verb == prefix || matches.next().is_some() { return None; }
+    Some(Candidate::new(format!("git {verb}"), "read-only Git subcommand".into(), 1.))
+}
+
 pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
     let mut out = Vec::new();
     let input = ctx.input;

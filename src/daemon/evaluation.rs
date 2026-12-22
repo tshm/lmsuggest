@@ -727,6 +727,25 @@ fn live_single_field_expires_even_without_an_intervening_command() {
 }
 
 #[test]
+fn git_verbs_fill_only_unambiguous_subcommand_misses() {
+    let mut state = test_state("git-verbs");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    permitted_message(&mut state, &conn, &["finish", "s", "1", "/", "0", "git log --oneline", "typed"]);
+    let mut predict = |input| {
+        state.message(&conn, &["predict", "s", "2", "/", input]).unwrap();
+        state.sessions["s"].request.as_ref().unwrap().lines.clone()
+    };
+    assert_eq!(predict("git di"), ["git diff"]);
+    assert_eq!(predict("git sho"), ["git show"]);
+    assert_eq!(predict("git lo"), ["git log --oneline"]);
+    assert_eq!(predict("git "), ["git log --oneline"]);
+    for input in ["git s", "git ls-", "git pu", "git reset ", "git add sta", "git log sta", "git status"] {
+        assert!(predict(input).is_empty(), "{input}");
+    }
+}
+
+#[test]
 fn completed_lookahead_survives_only_compatible_edits() {
     let mut state = test_state("cache");
     let (conn, _peer) = UnixStream::pair().unwrap();

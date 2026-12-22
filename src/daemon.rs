@@ -1252,6 +1252,11 @@ impl Fast<'_> {
                 items.push(patterns::candidate(line.into(), 0, "validation"));
             }
             self.db.rank(&mut items, ctx.input, self.root, previous, self.stamp)?;
+            if items.is_empty() {
+                if let Some(verb) = predict::git_verb(ctx.input) {
+                    items.push(verb);
+                }
+            }
             items
         };
         let filtered = select(&mut items, ctx.input);

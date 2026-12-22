@@ -16,7 +16,7 @@ fn challenge_separates_recoverable_misses_from_blocked_generation() {
     assert!(dev.contains("case=queue fast=suppressed eligible=false calls=0"));
     let held = run("test", "500");
     assert!(!held.contains("case=orbit"));
-    for case in ["region", "deploy", "ticket", "retry", "package"] {
+    for case in ["region", "deploy", "ticket", "retry", "package", "diff"] {
         assert!(held.contains(&format!("case={case} fast=correct eligible=false calls=0")));
     }
     assert!(held.contains("case=worker fast=correct eligible=false calls=0"));
