@@ -53,23 +53,23 @@ fn identifier(value: &str) -> bool {
 
 // Use the label and the source command to distinguish an ID from e.g. a
 // table heading or an error message. Source and age stay with the event.
-fn entities<'a>(e: &'a Event, words: &[&str], latest: bool) -> Vec<(&'a str, &'static str)> {
+fn entities<'a>(e: &'a Event, words: &[&str], current_target_eligible: bool) -> Vec<(&'a str, &'static str)> {
     let mut result = vec![];
     if e.status != 0 || words.len() < 2 || e.command.split_whitespace().next() != Some(words[0]) {
         return result;
     }
-    // A state label is not itself a candidate. Never reuse an old target.
-    if e.output.lines().any(|line| line.split_once(':').is_some_and(|(k, _)| matches!(k.trim(), "active" | "current" | "target"))) {
-        if latest && e.same_session && !e.incomplete && e.age < 300 && e.output.lines().count() == 1 {
-            let value = e.output.split_once(':').unwrap().1.trim();
-            if identifier(value) && !value.starts_with(['/', ':']) && !value.contains("..") {
-                result.push((value, "current target"));
-            }
-        }
-        return result;
-    }
     let mut names = 0;
     for line in e.output.lines().take(64) {
+        if let Some((key, value)) = line.split_once(':').filter(|(key, _)| matches!(key.trim(), "active" | "current" | "target")) {
+            let value = value.trim();
+            if current_target_eligible && e.same_session && !e.incomplete && e.age < 300
+                && e.output.lines().count() == 1 && key == key.trim()
+                && matches!(e.command.split_whitespace().nth(1), Some("current" | "status"))
+                && identifier(value) && !value.starts_with(['/', ':']) && !value.contains("..") {
+                result.push((value, "current target"));
+            }
+            continue;
+        }
         let fields: Vec<_> = line.split_whitespace().collect();
         if fields.is_empty() {
             continue;
@@ -123,6 +123,12 @@ fn current_target_requires_fresh_unambiguous_evidence() {
     let words = ["zone", "use"];
     assert_eq!(entities(&event, &words, true)[0].0, "south");
     assert!(entities(&event, &words, false).is_empty());
+    event.command = "zone log".into();
+    assert!(entities(&event, &words, true).is_empty());
+    event.command = "zone current".into();
+    event.output = "NAME\nred\nblue\nactive: red".into();
+    assert_eq!(entities(&event, &words, true).len(), 2);
+    event.output = "active: south".into();
     event.age = 300;
     assert!(entities(&event, &words, true).is_empty());
     event.age = 0;
@@ -289,9 +295,9 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
             "chmod" | "chown" | "rm" | "sudo" | "cd" => (),
             _ if input.contains(' ') => {
                 let base = &input[..=input.rfind(' ').unwrap()];
-                let latest = index == 0 && input.matches(' ').count() == 2
+                let current_target_eligible = index == 0 && input.matches(' ').count() == 2
                     && ctx.cwd.is_none_or(|cwd| cwd == e.cwd);
-                for (value, kind) in entities(e, &words, latest) {
+                for (value, kind) in entities(e, &words, current_target_eligible) {
                     add(format!("{base}{}", quote(value)), reason(kind), score);
                 }
             }
