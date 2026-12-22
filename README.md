@@ -119,6 +119,8 @@ Unlike output mappings, these command transformations live only in daemon memory
 
 Clear the input line with `Ctrl+U` if needed, then run `lmsuggest why` directly in the same Zsh. It distinguishes a tie from no eligible candidates and lists up to three choices in cycling order. History scores show weighted frequency, project match, successful transitions from the previous command, failure penalties and feedback.
 
+Every 30 days the transition bonus and feedback weight halve, rounding toward zero. Transitions use the second most recent successful repetition; feedback uses the last explicit decision. Undated records contribute neither bonus nor penalty.
+
 Explanations use numbers instead of command text and never include terminal output. They live in memory for this shell only and are discarded on pause, `clear` or shell exit. Statistics need not be enabled.
 
 ## Use a local LLM (optional)

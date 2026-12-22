@@ -67,6 +67,7 @@ pub struct Rank {
 struct History {
     frequency: f64,
     transitions: usize,
+    transition_points: i32,
     local: bool,
     succeeded: bool,
 }
@@ -76,7 +77,7 @@ impl History {
         [
             (self.frequency.ln_1p() * 8.).min(18.),
             if self.local { 12. } else { 0. },
-            if self.transitions >= 2 { 20. } else { 0. },
+            self.transition_points.into(),
             if self.succeeded { 0. } else { -20. },
         ]
     }
@@ -103,7 +104,7 @@ impl Rank {
     }
 
     fn history(history: History) -> Self {
-        let (source, reason) = if history.transitions >= 2 {
+        let (source, reason) = if history.transition_points > 0 {
             (Source::Transition, "project transition")
         } else if history.local {
             (Source::Project, "project history")
@@ -143,7 +144,7 @@ impl std::fmt::Display for Rank {
         } else {
             write!(f, " base={:.3}", self.score - f64::from(self.feedback))?;
         }
-        write!(f, " feedback={:+}", self.feedback)
+        write!(f, " feedback={:+} (previous and feedback halve every 30d)", self.feedback)
     }
 }
 
@@ -216,6 +217,10 @@ impl Store {
         )?;
         if needs_origin {
             db.execute_batch("ALTER TABLE history ADD COLUMN origin TEXT")?;
+        }
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('feedback') WHERE name='stamp')",
+                         [], |row| row.get::<_, bool>(0))? {
+            db.execute_batch("ALTER TABLE feedback ADD COLUMN stamp INTEGER")?;
         }
         Ok(Self(db))
     }
@@ -312,13 +317,15 @@ impl Store {
         tx.commit()
     }
 
-    pub fn feedback(&self, line: &str, accepted: bool) -> Result<()> {
+    pub fn feedback(&self, line: &str, accepted: bool, now: u64) -> Result<()> {
         // A dismissed or partially edited suggestion need never be executed.
         let key = Sha256::digest(line.as_bytes());
         self.0.execute(
-            "INSERT INTO feedback VALUES(?,?) ON CONFLICT(key) DO UPDATE SET
-            weight=max(-5,min(5,weight+excluded.weight))",
-            params![&key[..], if accepted { 1 } else { -1 }],
+            "INSERT INTO feedback(key,weight,stamp) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET
+             weight=max(-5,min(5,excluded.weight + CASE WHEN stamp>0 THEN
+                weight / (1 << min(3,max(0,(excluded.stamp-stamp)/2592000))) ELSE 0 END)),
+             stamp=excluded.stamp",
+            params![&key[..], if accepted { 1 } else { -1 }, now],
         )?;
         Ok(())
     }
@@ -358,7 +365,7 @@ impl Store {
                 let line: String = r.get(0)?;
                 let local = r.get::<_, Option<String>>(1)?.as_deref() == Some(project);
                 let ok = r.get::<_, Option<i32>>(2)?.is_none_or(|s| s == 0);
-                let stamp: i64 = r.get(3)?;
+                let stamp = r.get::<_, Option<i64>>(3)?.unwrap_or_default();
                 let transition = local
                     && previous.is_some()
                     && r.get::<_, Option<String>>(4)?.as_deref() == previous;
@@ -371,12 +378,18 @@ impl Store {
                 let s = stats.entry(line).or_default();
                 let edited = r.get_ref(5)?.as_str().ok() == Some("edited");
                 s.frequency += weight * if ok && !edited { 1. } else { 0.1 };
-                s.transitions += usize::from(transition && ok && !edited);
+                if transition && ok && !edited && stamp > 0 {
+                    s.transitions += 1;
+                    // Newest first: a single fresh example cannot revive an old habit.
+                    if s.transitions == 2 {
+                        s.transition_points = 20 >> (age / 2_592_000).min(5);
+                    }
+                }
                 s.local |= local;
                 s.succeeded |= ok;
             }
             for (line, history) in stats {
-                if input.is_empty() && history.transitions < 2 {
+                if input.is_empty() && history.transition_points == 0 {
                     continue;
                 }
                 out.push(Candidate {
@@ -387,10 +400,11 @@ impl Store {
         }
         let mut q = self
             .0
-            .prepare_cached("SELECT coalesce((SELECT weight FROM feedback WHERE key=?),0)")?;
+            .prepare_cached("SELECT coalesce((SELECT weight / (1 << min(3,max(0,(?2-stamp)/2592000)))
+                             FROM feedback WHERE key=?1 AND stamp>0),0)")?;
         for c in out {
             let key = Sha256::digest(c.line.as_bytes());
-            let weight: i32 = q.query_row([&key[..]], |r| r.get(0))?;
+            let weight: i32 = q.query_row(params![&key[..], now], |r| r.get(0))?;
             c.rank.feedback = weight * 6;
             c.rank.score += f64::from(c.rank.feedback);
         }
@@ -410,4 +424,47 @@ impl Store {
             PRAGMA synchronous=NORMAL;",
         )
     }
+}
+
+#[test]
+fn habits_age_without_reviving_undated_or_assisted_evidence() {
+    let mut db = Store::open(Path::new(":memory:")).unwrap();
+    let month = 2_592_000;
+    let now = 1 + 6 * month;
+    let record = |line: &str, stamp, origin| {
+        db.0.execute("INSERT INTO history(line,project,status,stamp,previous,origin)
+                      VALUES(?,'p',0,?,'build',?)", params![line, stamp, origin]).unwrap();
+    };
+    let rank = |prefix, time| {
+        let mut items = vec![];
+        db.rank(&mut items, prefix, "p", Some("build"), time).unwrap();
+        items.sort_by(|a, b| b.rank.score.total_cmp(&a.rank.score));
+        items
+    };
+    for _ in 0..2 {
+        record("make legacy", 1u64, "typed");
+        db.feedback("make legacy", true, 1).unwrap();
+    }
+    assert_eq!(rank("", 1)[0].line, "make legacy");
+    assert_eq!(rank("", 1)[0].rank.feedback, 12);
+    assert_eq!(rank("", 1 + month)[0].rank.feedback, 6);
+    assert!(rank("", now).is_empty());
+    for origin in ["accepted", "edited", "typed"] {
+        record("make current", now, origin);
+    }
+    assert!(rank("", now).is_empty());
+    record("make current", now, "typed");
+    let items = rank("make ", now);
+    assert_eq!(items[0].line, "make current");
+    assert_eq!(items[1].rank.feedback, 0);
+    assert!(items[1].rank.to_string().contains("previous=+0 (matches=2)"));
+    // Before decay both transitions earned 20, and the old two accepts earned 12.
+    assert!(items[1].rank.score + 20. + 12. > items[0].rank.score);
+    db.feedback("make legacy", false, now).unwrap();
+    assert_eq!(rank("make l", now)[0].rank.feedback, -6);
+    db.0.execute_batch("UPDATE feedback SET stamp=NULL; UPDATE history SET stamp=NULL").unwrap();
+    assert_eq!(rank("make l", now)[0].rank.feedback, 0);
+    assert!(rank("", now).is_empty());
+    db.clear().unwrap();
+    assert_eq!(db.0.query_row("SELECT count(*) FROM feedback", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }

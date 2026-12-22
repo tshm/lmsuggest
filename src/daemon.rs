@@ -667,7 +667,7 @@ impl State {
                     })?;
                 }
                 if eligible && status == 0 && origin == "accepted" && edit.first() == Some(line) {
-                    self.store.feedback(line, true)?;
+                    self.store.feedback(line, true, stamp)?;
                 }
                 let previous = previous.filter(|_| eligible && !s.gap && last.is_some_and(|e| e.typed));
                 if s.work.mode == "rules" && !s.work.skip_pair && typed && status == 0 {
@@ -738,7 +738,7 @@ impl State {
                 }
             }
             ["feedback", _, "reject", line] if !sensitive(line) => {
-                self.store.feedback(line, false)?
+                self.store.feedback(line, false, now())?
             }
             ["select", sid, id, revision, line] => {
                 let Some(r) = self.sessions.get_mut(*sid).and_then(|s| s.request.as_mut())

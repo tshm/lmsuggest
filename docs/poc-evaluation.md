@@ -2,6 +2,17 @@
 
 Compare “history search only,” “context without an LLM,” and “context with an LLM” on the same work scenarios. Evaluate improvements over history search separately from the effect of adding an LLM. In particular, report separately on commands whose complete form is absent from history at prediction time.
 
+## Time-decayed habits
+
+`cargo test --release habits_age` checks a fixed-clock change of habit. After two successful `build` → `make legacy` transitions and two explicit accepts, predict on blank, then again after 180 days with no expected continuation. Finally predict `make ` after two recent manual transitions to `make current` (one accepted and one edited execution do not teach transitions). Compare with the former +20 for any two matching transitions and +6 per feedback unit, keeping frequency decay unchanged.
+
+| Scoring | Correct first | Gained | Lost | Wrong displays | Estimated net keys |
+|---|---:|---:|---:|---:|---:|
+| Former | 1 | — | — | 2 | 14 |
+| Decayed | 2 | 1 | 0 | 0 | 16 |
+
+The first blank saves 10 keys in both cases. The idle blank saves none. The last suffix saves 4 keys via a cycle versus 6 via direct acceptance. These three probes measure ranking, not adoption.
+
 ## Synthetic copy tasks
 
 `lmsuggest eval --corpus` uses project-authored synthetic-copy-v1. The local teacher is a deterministic finite-state copy model, not an external LLM. It copies the current row from a two-row listing, constrained to the given candidates for selection. An independently specified event target and the display safety filter check its output. The commands and identifiers are invented, never executed. No third-party weights, data or teacher output are needed for local training or conversion. No redistribution grant is assumed; do not publish the data or weights.
