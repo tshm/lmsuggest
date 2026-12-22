@@ -11,6 +11,8 @@ pub struct Tracking {
     pub work: String,
     pub opportunities: usize,
     pub displayed: usize,
+    // ZLE can still cycle delivered choices after the daemon cancels its job.
+    pub pending_display: bool,
     pub views: Vec<View>,
 }
 

@@ -1879,6 +1879,7 @@ def check_coverage(env, root):
         inspect(shell, b'buffer=<>')
         shell.type(b'never-stored-xyz')
         shell.wait_for(b'never-stored-xyz')
+        shell.type(b'\x1b[D')
         inspect(shell, b'buffer=<never-stored-xyz> ghost=<>')
         shell.type(b'\x03')
         shell.wait_for(b'AS> ')
@@ -1889,6 +1890,8 @@ def check_coverage(env, root):
         shell.type(b'echo tie-')
         shell.wait_for(b'echo tie-')
         time.sleep(.05)
+        # Another client cancels the job, but ZLE still has the choices.
+        subprocess.run([BIN, 'forget-patterns'], env=env, cwd=home, check=True, capture_output=True)
         for suffix in (b'a', b'b', b'a'):
             shell.type(b'\x18\x0e')
             shell.wait_for(suffix)
@@ -1898,6 +1901,11 @@ def check_coverage(env, root):
         before, = coverage('--periods', '--config')
         assert before['opportunities'] == '7' and before['displayed'] == '2', before
         assert before['net_saved'] == '-3' and before['policy'] == 'control', before
+        shell.type(b'echo sk-abcdefghijkl')
+        inspect(shell, b'buffer=<echo sk-abcdefghijkl> ghost=<>')
+        shell.type(b'\x03')
+        shell.wait_for(b'AS> ')
+        inspect(shell, b'buffer=<>')
         shell.run('echo secret-value')
         shell.run('lmsuggest-pause')
         shell.run('echo paused')
@@ -1938,6 +1946,8 @@ def check_stats(env, root):
             CREATE TABLE feedback(key BLOB PRIMARY KEY, weight INTEGER);
             INSERT INTO feedback VALUES(zeroblob(32),5);
         ''')
+    legacy = subprocess.check_output([BIN, 'stats', '--coverage'], env=env).splitlines()
+    assert not [line for line in legacy[1:] if not line.startswith(b'#')], legacy
     (root/'history').write_text('echo alpha\necho bravo\necho charlie more\necho delta\n'
                                 'echo foxtrot\necho golf\necho hidden\n')
     try:

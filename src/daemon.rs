@@ -155,7 +155,6 @@ struct Request {
     lines: Vec<String>,
     alternatives: Vec<String>,
     filter: Option<ShellFilter>,
-    displayed: bool,
     selected: Option<String>,
     revision: usize,
     cycles: usize,
@@ -615,7 +614,7 @@ impl State {
             }
             ["shown", sid, source, micros] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
-                    let (Some(track), Some(request)) = (&mut s.tracking, &mut s.request) else { return Ok(()) };
+                    let Some(track) = &mut s.tracking else { return Ok(()) };
                     let (method, source) = source.split_once('/').ok_or("missing retrieval method")?;
                     let method = Retrieval::parse(method).ok_or("unknown retrieval method")?;
                     let source = Source::parse(source).ok_or("unknown source")?;
@@ -625,8 +624,7 @@ impl State {
                         view.model = "disabled".into();
                     } else if generated || source == Source::Selected {
                         if let Some(id) = s.model_id {
-                            let family = if model::terllm() { "terllm" } else { "chatml" };
-                            view.model = format!("{family}-{id:016x}");
+                            view.model = format!("{}-{id:016x}", track.model);
                         }
                     } else {
                         view.model = "unused".into();
@@ -639,8 +637,7 @@ impl State {
                     };
                     view.work = s.work.stats_mode(method);
                     view.policy = track.policy;
-                    if !request.displayed {
-                        request.displayed = true;
+                    if std::mem::take(&mut track.pending_display) {
                         track.displayed += 1;
                     }
                     track.views.push(view);
@@ -935,6 +932,7 @@ impl State {
                     return Ok(());
                 };
                 if !input.is_empty() && sensitive(input) {
+                    s.tracking = None;
                     s.cancel();
                     return Ok(());
                 }
@@ -968,7 +966,10 @@ impl State {
                 s.select_next = select_next;
                 s.prepared = prepared;
                 s.lookahead = cached;
-                if let Some(track) = &mut s.tracking { track.opportunities += 1; }
+                if let Some(track) = &mut s.tracking {
+                    track.opportunities += 1;
+                    track.pending_display = true;
+                }
                 s.request = Some(Request {
                     id: id.to_string(),
                     input: input.to_string(),
@@ -978,7 +979,6 @@ impl State {
                     lines: Vec::new(),
                     alternatives: Vec::new(),
                     filter: kind.ends_with("-filter").then(ShellFilter::default),
-                    displayed: false,
                     selected: None,
                     revision: 0,
                     cycles: 0,

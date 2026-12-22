@@ -32,6 +32,7 @@ fn help_needs_no_home_daemon_or_installed_tools() {
 fn invalid_arguments_show_scoped_usage_before_any_side_effect() {
     for args in [
         &["clear", "unexpected"][..], &["download", "extra"], &["init", "zsh", "bad"],
+        &["stats", "--coverage", "--coverage"], &["stats", "--coverage", "--lookahead"],
         &["adapter", "use", "0"], &["learn", "lora", "maybe"], &["eval", "--synthetic", "--holdout", "1"],
         &["eval", "--synthetic", "--next-ms", "oops"], &["eval", "--synthetic", "--work", "typo"],
         &["eval", "--corpus", "v2", "--distill", "--help"], &["eval", "--lora", "--llm"],
