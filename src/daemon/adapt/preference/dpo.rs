@@ -32,10 +32,10 @@ impl Dpo {
         usize::from(score(&pair[1]) > 1. + score(&pair[0]))
     }
 
-    pub(in crate::daemon) fn live(&self, root: &str, prefix: &str, choices: &[Candidate]) -> usize {
-        let [a, b] = choices else { return 0 };
+    pub(in crate::daemon) fn live(&self, root: &str, prefix: &str, choices: &[Candidate]) -> Option<usize> {
+        let [a, b] = choices else { return None };
         let (context, options) = features(root, prefix, &a.line, &b.line);
-        self.pick(&context, &options)
+        Some(self.pick(&context, &options))
     }
 
     pub(super) fn encode(&self) -> Result<String> {

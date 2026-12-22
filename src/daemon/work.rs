@@ -88,6 +88,24 @@ impl Workflows {
         matches!(mode, "structure" | "embedding" | "sequence" | "both" | "task" | "rules")
     }
 
+    pub fn stats_mode(&self, choices: &[Candidate]) -> &'static str {
+        let structural = || VECTORS.is_none() || choices.iter().any(|c|
+            c.rank.reason.starts_with("similar work") && c.rank.reason.contains("structure")
+                && !c.rank.reason.contains("embedding"));
+        match self.mode.as_str() {
+            "" => "disabled",
+            "embedding" if structural() => "embedding:structure",
+            "both" if structural() => "both:structure",
+            "embedding" => "embedding",
+            "both" => "both",
+            "structure" => "structure",
+            "task" => "task",
+            "sequence" => "sequence",
+            "rules" => "rules",
+            _ => "unknown",
+        }
+    }
+
     pub fn uses_sequences(&self) -> bool {
         matches!(self.mode.as_str(), "structure" | "embedding" | "sequence" | "both" | "task")
     }

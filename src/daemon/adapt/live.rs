@@ -46,12 +46,13 @@ impl Active {
         let n = choices.len().min(CHOICE_LIMIT);
         let items = &mut choices[..n];
         if !comparable(input, items) { return; }
-        for item in items.iter_mut() { item.rank.adapter = Some(self.version); }
-        let i = match &self.policy {
-            Policy::Rank(adapter) => adapter.pick(input, items),
-            Policy::Causal(scores) => causal_pick(scores, input, items).unwrap_or_default()[1],
+        let pick = match &self.policy {
+            Policy::Rank(adapter) => Some(adapter.pick(input, items)),
+            Policy::Causal(scores) => causal_pick(scores, input, items).map(|pair| pair[1]),
             Policy::Dpo(policy) => policy.live(root, input, items),
         };
+        let Some(i) = pick else { return };
+        for item in items.iter_mut() { item.rank.adapter = Some(self.version); }
         if i > 0 {
             items[..=i].rotate_right(1);
             let method = if self.kind == preference::KIND { "dpo" } else { "lora" };
@@ -59,6 +60,22 @@ impl Active {
             items[0].rank.source = Source::Personal;
         }
     }
+}
+
+#[test]
+fn only_scored_rankings_attribute_an_adapter() {
+    let mut choices: Vec<_> = ["a", "b", "c"].iter().enumerate().map(|(i, arg)|
+        Candidate::new(format!("echo {arg}"), "history".into(), 50. - i as f64).sourced(Source::Project)
+    ).collect();
+    let mut active = Active { kind: "lora".into(), version: 7, policy: Policy::Causal(Scores::new()) };
+    active.apply("/", "echo ", &mut choices);
+    assert!(choices.iter().all(|item| item.rank.adapter.is_none()));
+    active.policy = Policy::Dpo(dpo::Dpo::default());
+    active.apply("/", "echo ", &mut choices);
+    assert!(choices.iter().all(|item| item.rank.adapter.is_none()));
+    active.apply("/", "echo ", &mut choices[..2]);
+    assert_eq!(choices[0].line, "echo a");
+    assert_eq!(choices[0].rank.adapter, Some(7));
 }
 
 // The isolated ZLE probe gets one authorized held-out ranking over a private

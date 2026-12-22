@@ -1444,7 +1444,8 @@ def check_columns(shell, root):
 def check_stats(env, root):
     root.mkdir()
     state = root/'state'
-    env = dict(env, HOME=str(root), LMSUGGEST_HOME=str(state), LMSUGGEST_STATS='1')
+    env = dict(env, HOME=str(root), LMSUGGEST_HOME=str(state), LMSUGGEST_STATS='1',
+               LMSUGGEST_VECTORS=str(root/'absent-vectors'))
     state.mkdir(mode=0o700)
     with sqlite3.connect(state/'history.sqlite3') as db:
         db.executescript('''
@@ -1512,6 +1513,13 @@ def check_stats(env, root):
         assert 'disabled\tdisabled\tdisabled\tcontrol\t12\t33.3%' in configs, configs
         assert 'insufficient' in configs and str(root) not in configs and 'alpha' not in configs
         assert 'legacy displays without configuration: 3' in configs, configs
+        fallback = Shell(dict(env, LMSUGGEST_WORK='embedding'), root)
+        fallback.type(b'echo a')
+        fallback.wait_for(b'lpha')
+        fallback.run('\x1b[C')
+        fallback.close()
+        configs = subprocess.check_output([BIN, 'stats', '--config'], env=env).decode()
+        assert '\tembedding:structure\tcontrol\t' in configs, configs
         # The cycled "api-1" was accepted but its five characters were discarded.
         assert rows['context'][-2:] == ['0', '-12'], report
         assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report

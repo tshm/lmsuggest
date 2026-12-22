@@ -213,6 +213,8 @@ Replay scores each command before learning it. It never executes commands or upd
 
 ## Usage statistics (opt-in)
 
+A work mode ending in `:structure` identifies structural fallback instead of embedding matches.
+
 `lmsuggest stats --config` groups displays by contributing model, applied adapter version, shell work mode and policy. Model IDs use the model family and a local file metadata fingerprint, not paths or contents. Replacing or copying a file can change its ID. `disabled` means off, `unused` means enabled but not involved in that display, and `unknown` means missing attribution. Legacy displays are counted separately. Compare acceptance, correction cost, net keys and p95; groups below 20 displays are flagged. Different workloads can skew comparisons.
 
 Set `export LMSUGGEST_STATS=1` before `lmsuggest init zsh` in `.zshrc`, open a new shell, then run `lmsuggest stats`. Each source has its own row. Acceptance is full plus partial accepts divided by actual displays. Redraws and revisiting the same choice don't count again. Only Esc counts as rejection.

@@ -243,6 +243,15 @@ struct LookaheadStats {
 }
 
 #[derive(Default)]
+enum AdapterUse {
+    #[default]
+    Unknown,
+    Disabled,
+    Unused,
+    Applied(&'static str, i64),
+}
+
+#[derive(Default)]
 struct Session {
     notifications: Option<UnixStream>,
     execution: Option<Execution>,
@@ -263,7 +272,8 @@ struct Session {
     capture: Option<(String, (String, bool))>,
     views: Option<Vec<stats::View>>,
     model_id: Option<u64>,
-    ranked_adapter: Option<String>,
+    ranked_adapter: AdapterUse,
+    ranked_work: Option<&'static str>,
     explanation: Option<Explanation>,
     before_l: Option<Option<Explanation>>,
     gap: bool,
@@ -307,7 +317,8 @@ impl Session {
         self.capture = None;
         self.views = None;
         self.model_id = None;
-        self.ranked_adapter = None;
+        self.ranked_adapter = AdapterUse::Unknown;
+        self.ranked_work = None;
         self.explanation = None;
         self.before_l = None;
         self.gap = false;
@@ -556,14 +567,13 @@ impl State {
                     } else {
                         view.model = "unused".into();
                     }
-                    if let Some(adapter) = &s.ranked_adapter {
-                        view.adapter = if generated && adapter != "disabled" { "unused".into() } else { adapter.clone() };
-                    }
-                    if s.work.mode.is_empty() {
-                        view.work = "disabled".into();
-                    } else if Workflows::supported(&s.work.mode) {
-                        view.work.clone_from(&s.work.mode);
-                    }
+                    view.adapter = match s.ranked_adapter {
+                        AdapterUse::Unknown => "unknown".into(),
+                        AdapterUse::Disabled => "disabled".into(),
+                        AdapterUse::Applied(kind, version) if !generated => format!("{kind}-v{version}"),
+                        _ => "unused".into(),
+                    };
+                    view.work = s.ranked_work.unwrap_or("unknown");
                     view.policy = match *policy {
                         "control" => "control", "lookahead" => "lookahead",
                         "selection" => "selection", "both" => "both",
@@ -888,11 +898,15 @@ impl State {
             &ctx, &self.patterns, &session.work, self.active.as_ref().filter(|_| !explicit), self.trial.as_ref(),
         )?;
         if !explicit && session.views.is_some() {
-            session.ranked_adapter = Some(match (&self.active, choices.first().and_then(|c| c.rank.adapter)) {
-                (None, _) => "disabled".into(),
-                (Some(_), None) => "unused".into(),
-                (Some(active), Some(version)) => format!("{}-v{version}", active.kind),
-            });
+            session.ranked_work = Some(session.work.stats_mode(&choices));
+            session.ranked_adapter = match (&self.active, choices.first().and_then(|c| c.rank.adapter)) {
+                (None, _) => AdapterUse::Disabled,
+                (Some(_), None) => AdapterUse::Unused,
+                (Some(active), Some(version)) => {
+                    let kind = if active.kind == adapt::preference::KIND { "dpo" } else { "lora" };
+                    AdapterUse::Applied(kind, version)
+                }
+            };
         }
         let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
