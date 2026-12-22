@@ -2,7 +2,7 @@ pub mod stats;
 mod learning;
 
 use crate::{sensitive, Candidate, Event};
-use rusqlite::{params, Connection, Result};
+use rusqlite::{params, Connection, OptionalExtension, Result};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -60,7 +60,22 @@ pub struct Rank {
     pub reason: String,
     pub score: f64,
     history: Option<History>,
-    feedback: i32,
+    feedback: Feedback,
+}
+
+const MONTH: u64 = 30 * 86400;
+
+#[derive(Clone, Debug, Default)]
+struct Feedback {
+    weight: i32,
+    months: u64,
+}
+
+impl Feedback {
+    fn effective(&self) -> i32 {
+        self.weight / (1 << self.months.min(3))
+    }
+    fn points(&self) -> i32 { self.effective() * 6 }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,6 +83,7 @@ struct History {
     frequency: f64,
     transitions: usize,
     transition_points: i32,
+    transition_months: u64,
     local: bool,
     succeeded: bool,
 }
@@ -99,7 +115,7 @@ impl Rank {
             reason,
             score,
             history: None,
-            feedback: 0,
+            feedback: Feedback::default(),
         }
     }
 
@@ -121,7 +137,7 @@ impl Rank {
             score,
             selection: None,
             history: Some(history),
-            feedback: 0,
+            feedback: Feedback::default(),
         }
     }
 }
@@ -142,9 +158,17 @@ impl std::fmt::Display for Rank {
                 h.frequency, h.transitions
             )?;
         } else {
-            write!(f, " base={:.3}", self.score - f64::from(self.feedback))?;
+            write!(f, " base={:.3}", self.score - f64::from(self.feedback.points()))?;
         }
-        write!(f, " feedback={:+} (previous and feedback halve every 30d)", self.feedback)
+        write!(f, " feedback={:+}", self.feedback.points())?;
+        if let Some(h) = self.history.as_ref().filter(|h| h.transitions >= 2) {
+            write!(f, " previous_age={}x30d (+20 → +{})", h.transition_months, h.transition_points)?;
+        }
+        if self.feedback.weight != 0 {
+            write!(f, " feedback_age={}x30d (weight={:+} → {:+})",
+                self.feedback.months, self.feedback.weight, self.feedback.effective())?;
+        }
+        Ok(())
     }
 }
 
@@ -317,17 +341,21 @@ impl Store {
         tx.commit()
     }
 
+    fn feedback_at(&self, key: &[u8], now: u64) -> Result<Feedback> {
+        let mut q = self.0.prepare_cached("SELECT weight,stamp FROM feedback WHERE key=? AND stamp>0")?;
+        Ok(q.query_row([key], |r| Ok(Feedback {
+            weight: r.get(0)?, months: now.saturating_sub(r.get(1)?) / MONTH,
+        })).optional()?.unwrap_or_default())
+    }
+
     pub fn feedback(&self, line: &str, accepted: bool, now: u64) -> Result<()> {
         // A dismissed or partially edited suggestion need never be executed.
         let key = Sha256::digest(line.as_bytes());
-        self.0.execute(
-            "INSERT INTO feedback(key,weight,stamp) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET
-             weight=max(-5,min(5,excluded.weight + CASE WHEN stamp>0 THEN
-                weight / (1 << min(3,max(0,(excluded.stamp-stamp)/2592000))) ELSE 0 END)),
-             stamp=excluded.stamp",
-            params![&key[..], if accepted { 1 } else { -1 }, now],
-        )?;
-        Ok(())
+        let tx = self.0.unchecked_transaction()?;
+        let weight = self.feedback_at(&key, now)?.effective() + if accepted { 1 } else { -1 };
+        tx.execute("INSERT OR REPLACE INTO feedback(key,weight,stamp) VALUES(?,?,?)",
+                   params![&key[..], weight.clamp(-5, 5), now])?;
+        tx.commit()
     }
 
     pub fn successors(&self, input: &str, previous: &str) -> Result<Vec<Candidate>> {
@@ -373,7 +401,7 @@ impl Store {
                 let weight = if stamp == 0 {
                     0.25
                 } else {
-                    1.0 / (1.0 + age as f64 / 2_592_000.)
+                    1.0 / (1.0 + age as f64 / MONTH as f64)
                 };
                 let s = stats.entry(line).or_default();
                 let edited = r.get_ref(5)?.as_str().ok() == Some("edited");
@@ -382,7 +410,8 @@ impl Store {
                     s.transitions += 1;
                     // Newest first: a single fresh example cannot revive an old habit.
                     if s.transitions == 2 {
-                        s.transition_points = 20 >> (age / 2_592_000).min(5);
+                        s.transition_months = age / MONTH;
+                        s.transition_points = 20 >> s.transition_months.min(5);
                     }
                 }
                 s.local |= local;
@@ -398,15 +427,10 @@ impl Store {
                 });
             }
         }
-        let mut q = self
-            .0
-            .prepare_cached("SELECT coalesce((SELECT weight / (1 << min(3,max(0,(?2-stamp)/2592000)))
-                             FROM feedback WHERE key=?1 AND stamp>0),0)")?;
         for c in out {
             let key = Sha256::digest(c.line.as_bytes());
-            let weight: i32 = q.query_row(params![&key[..], now], |r| r.get(0))?;
-            c.rank.feedback = weight * 6;
-            c.rank.score += f64::from(c.rank.feedback);
+            c.rank.feedback = self.feedback_at(&key, now)?;
+            c.rank.score += f64::from(c.rank.feedback.points());
         }
         Ok(())
     }
@@ -446,8 +470,8 @@ fn habits_age_without_reviving_undated_or_assisted_evidence() {
         db.feedback("make legacy", true, 1).unwrap();
     }
     assert_eq!(rank("", 1)[0].line, "make legacy");
-    assert_eq!(rank("", 1)[0].rank.feedback, 12);
-    assert_eq!(rank("", 1 + month)[0].rank.feedback, 6);
+    assert_eq!(rank("", 1)[0].rank.feedback.points(), 12);
+    assert_eq!(rank("", 1 + month)[0].rank.feedback.points(), 6);
     assert!(rank("", now).is_empty());
     for origin in ["accepted", "edited", "typed"] {
         record("make current", now, origin);
@@ -456,14 +480,14 @@ fn habits_age_without_reviving_undated_or_assisted_evidence() {
     record("make current", now, "typed");
     let items = rank("make ", now);
     assert_eq!(items[0].line, "make current");
-    assert_eq!(items[1].rank.feedback, 0);
+    assert!(items[1].rank.to_string().contains("feedback_age=6x30d (weight=+2 → +0)"));
     assert!(items[1].rank.to_string().contains("previous=+0 (matches=2)"));
     // Before decay both transitions earned 20, and the old two accepts earned 12.
     assert!(items[1].rank.score + 20. + 12. > items[0].rank.score);
     db.feedback("make legacy", false, now).unwrap();
-    assert_eq!(rank("make l", now)[0].rank.feedback, -6);
+    assert_eq!(rank("make l", now)[0].rank.feedback.points(), -6);
     db.0.execute_batch("UPDATE feedback SET stamp=NULL; UPDATE history SET stamp=NULL").unwrap();
-    assert_eq!(rank("make l", now)[0].rank.feedback, 0);
+    assert_eq!(rank("make l", now)[0].rank.feedback.points(), 0);
     assert!(rank("", now).is_empty());
     db.clear().unwrap();
     assert_eq!(db.0.query_row("SELECT count(*) FROM feedback", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
