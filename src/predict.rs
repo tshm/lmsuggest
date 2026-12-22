@@ -1,3 +1,4 @@
+pub mod branches;
 pub mod columns;
 pub mod transfer;
 
@@ -309,23 +310,6 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
                 }
             }
             _ => (),
-        }
-    }
-    if matches!(words.as_slice(), ["git", "switch" | "checkout", ..])
-        && input.matches(' ').count() == 2
-    {
-        if let Some(root) = cwd.and_then(|dir| dir.ancestors().find(|p| p.join(".git").exists())) {
-            if let Ok(branches) = root.join(".git/refs/heads").read_dir() {
-                for branch in branches.flatten().take(256).filter(|b| b.path().is_file()) {
-                    if let Some(name) = branch.file_name().to_str() {
-                        add(
-                            format!("git {} {}", words[1], quote(name)),
-                            "Git branch".into(),
-                            90.,
-                        );
-                    }
-                }
-            }
         }
     }
     out

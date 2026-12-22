@@ -1069,6 +1069,45 @@ def check_ties(shell):
     shell.run('\x15')
 
 
+def check_branches(env, root):
+    env = dict(env, LMSUGGEST_HOME=str(root/'branch-state'), LMSUGGEST_NO_PTY='1')
+    repo = root/'branches'
+    repo.mkdir()
+    def git(*args, data=None):
+        subprocess.run(['git', *args], cwd=repo, env=env, check=True, input=data,
+                       stdout=subprocess.DEVNULL)
+    git('init', '-q', '-b', 'main')
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.org',
+        'commit', '-qm', 'base', '--allow-empty')
+    git('branch', 'feature/login')
+    git('update-ref', '--stdin', data=b''.join(
+        f'create refs/heads/bulk/{n} HEAD\n'.encode() for n in range(3000)))
+    git('pack-refs', '--all')
+    git('branch', 'feature/logout')
+    git('worktree', 'add', '-q', '--detach', str(root/'linked'))
+    sub = root/'linked/src'
+    sub.mkdir()
+    shell = Shell(env, sub)
+    try:
+        for command, tail in [(b'git switch feature/logi', b'n'), (b'git checkout feature/logo', b'ut')]:
+            shell.type(command)
+            shell.wait_for(command + tail)
+            inspect(shell, b'buffer=<' + command + b'> ghost=<' + tail + b'>')
+            shell.type(b'\x15')
+        shell.type(b'git switch feature/log')
+        shell.wait_for(b'feature/log')
+        time.sleep(.05)
+        inspect(shell, b'buffer=<git switch feature/log> ghost=<>')
+        shell.run('\x15cd ../..')
+        shell.type(b'git switch feature/logi')
+        shell.wait_for(b'feature/logi')
+        time.sleep(.05)
+        inspect(shell, b'buffer=<git switch feature/logi> ghost=<>')
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_transfer(shell):
     shell.run('function vim { print editor-screen; [[ $1 != failed.py ]]; }')
     shell.run('function python { return 0; }')
@@ -1619,6 +1658,7 @@ zle -N zle-line-pre-redraw track_redraw
         check_lookahead(env, root)
         check_work(env, root)
         check_clear_during_execution(env, root)
+        check_branches(env, root)
         check_adapter(env, root)
         check_preferences(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')

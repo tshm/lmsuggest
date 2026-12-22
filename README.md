@@ -87,6 +87,8 @@ The LLM rows check files in your current environment and report whether the runn
 
 When the top suggestions tie, nothing appears automatically. Type more to narrow the choices or use the cycle shortcut. Tab completion is unchanged.
 
+`git switch ` and `git checkout ` complete local branches, including packed and nested names, from subdirectories and linked worktrees. Narrow ambiguous names by typing a prefix.
+
 After `git status` or `git st`, type `git add ` in the same directory. With captured status output, lmsuggest offers the first modified or untracked path. Cycle to `git add .` or another path with `Ctrl+X` then `Ctrl+N`.
 
 ### Reuse an argument from the previous command

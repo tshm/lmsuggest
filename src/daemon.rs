@@ -1035,6 +1035,10 @@ impl Fast<'_> {
     }
 
     fn rank_with(&self, ctx: &Context<'_>, patterns: Option<&Patterns>, trial: Option<&str>, work: Option<&Workflows>) -> Result<(Vec<Candidate>, usize, bool)> {
+        if let Some(mut branches) = predict::branches::candidates(ctx) {
+            let filtered = select(&mut branches, ctx.input);
+            return Ok((branches, filtered, true));
+        }
         let column = match self.source {
             Some(e) => predict::columns::candidates(self.db, self.root, e, ctx.input, ctx.cwd)?,
             None => None,
