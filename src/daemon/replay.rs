@@ -366,6 +366,7 @@ impl Replay {
             cwd: String::new(),
             age: 0,
             same_session: true,
+            distance: 1,
         };
         if status == 0 {
             let previous = self.recent.first().filter(|e| e.status == 0).map(|e| e.command.as_str());
@@ -397,6 +398,7 @@ impl Replay {
             predict::columns::observe(&self.history.db, "", last, &event)?;
         }
         self.recent.truncate(23);
+        for e in &mut self.recent { e.distance += 1; }
         self.recent.insert(0, event);
         Ok(())
     }
@@ -1179,7 +1181,7 @@ mod tests {
     fn selection_prompt_uses_only_same_session_output() {
         let old = Event {
             command: "echo stale".into(), status: 0, output: "old output".into(),
-            incomplete: false, cwd: String::new(), age: 0, same_session: false,
+            incomplete: false, cwd: String::new(), age: 0, same_session: false, distance: 1,
         };
         let current = Event { command: "echo current".into(), output: "current output".into(), same_session: true, ..old.clone() };
         let ctx = Context { input: "echo ", cwd: None, recent: &[old.clone(), current], aliases: "", commands: "" };

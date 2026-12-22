@@ -89,7 +89,7 @@ fn examples() -> Vec<Example> {
         for (task, value, expected) in [("complete", a, a), ("select", b, b), ("abstain", c, "")] {
             let other = if value == a { b } else { a };
             let output = if i % 2 == 0 { format!("old {other}\ncurrent {value}") } else { format!("current {value}\nold {other}") };
-            let previous = Event { command: cmd.into(), output, status: 0, cwd: String::new(), incomplete: false, age: 0, same_session: true };
+            let previous = Event { command: cmd.into(), output, status: 0, cwd: String::new(), incomplete: false, age: 0, same_session: true, distance: 1 };
             let mut choices = vec![];
             if task != "complete" {
                 let pair = if i % 2 == 0 { [a, b] } else { [b, a] };

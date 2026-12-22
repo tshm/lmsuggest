@@ -674,6 +674,7 @@ impl State {
                     incomplete,
                     age: 0,
                     same_session: true,
+                    distance: 1,
                 };
                 let stamp = now();
                 if typed && status == 0 && self.store.allowed("lora")? {
@@ -1073,8 +1074,10 @@ impl State {
 fn recent_events(recent: &VecDeque<Observed>, sid: &str, root: &str, stamp: u64) -> Vec<Event> {
     let mut events = Vec::new();
     for same in [true, false] {
-        for e in recent.iter().filter(|e| (e.sid == sid) == same && e.project == root).take(24) {
+        for (index, e) in recent.iter().filter(|e| (e.sid == sid) == same)
+            .enumerate().filter(|(_, e)| e.project == root).take(24) {
             let mut event = e.event.clone();
+            event.distance = index + 1;
             event.age = stamp.saturating_sub(e.stamp);
             event.same_session = same;
             events.push(event);

@@ -31,6 +31,7 @@ fn compare(with_model: bool) {
             output: output.into(),
             age: 0,
             same_session: true,
+            distance: 1,
             incomplete: false,
             cwd: cwd.into(),
         };
@@ -48,6 +49,7 @@ fn compare(with_model: bool) {
                 cwd: cwd.into(),
                 age: 0,
                 same_session: true,
+                distance: 1,
                 incomplete: false,
             };
             db.record(&seed, cwd, previous, stamp, None, None).unwrap();

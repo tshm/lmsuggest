@@ -189,7 +189,7 @@ fn entities<'a>(e: &'a Event, words: &[&str], current_target_eligible: bool) -> 
 #[test]
 fn current_target_requires_fresh_unambiguous_evidence() {
     let mut event = Event { command: "zone current".into(), cwd: String::new(), output: "active: south".into(),
-        same_session: true, incomplete: false, age: 0, status: 0 };
+        same_session: true, incomplete: false, age: 0, status: 0, distance: 1 };
     let words = ["zone", "use"];
     assert_eq!(entities(&event, &words, true)[0].0, "south");
     assert!(entities(&event, &words, false).is_empty());
@@ -330,7 +330,7 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
         } else {
             "same project"
         };
-        let reason = |kind: &str| format!("{kind} · {source} · {} commands ago", index + 1);
+        let reason = |kind: &str| format!("{kind} · {source} · {} commands ago", e.distance);
         let score =
             if e.same_session { 125. } else { 70. } - index as f64 - (e.age / 300).min(15) as f64;
         match cmd {
@@ -365,7 +365,7 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
             "chmod" | "chown" | "rm" | "sudo" | "cd" => (),
             _ if input.contains(' ') => {
                 let base = &input[..=input.rfind(' ').unwrap()];
-                let current_target_eligible = index == 0 && input.matches(' ').count() == 2
+                let current_target_eligible = e.distance == 1 && input.matches(' ').count() == 2
                     && ctx.cwd.is_none_or(|cwd| cwd == e.cwd);
                 for (value, kind) in entities(e, &words, current_target_eligible) {
                     add(format!("{base}{}", quote(value)), reason(kind), score);

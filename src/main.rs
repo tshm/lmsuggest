@@ -30,6 +30,7 @@ pub struct Event {
     pub incomplete: bool,
     pub age: u64,
     pub same_session: bool,
+    pub distance: usize,
 }
 
 pub struct Context<'a> {

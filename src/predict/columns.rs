@@ -403,6 +403,7 @@ mod tests {
             cwd: String::new(),
             age: 0,
             same_session: true,
+            distance: 1,
             incomplete: false,
         }
     }

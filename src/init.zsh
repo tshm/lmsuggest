@@ -149,7 +149,9 @@ _as_before() {
     return 0
   fi
   _as_check_edit "$1"
-  _AS_CMD=$1 _AS_CWD=$PWD _AS_PREPARE=0
+  _AS_CWD=${PWD:P}
+  [[ $_AS_CWD != *[[:cntrl:]]* ]] || { _as_send gap $_AS_SESSION; return 0; }
+  _AS_CMD=$1 _AS_PREPARE=0
   (( ++_AS_SEQ ))
   # Register history-only executions too, so clear can invalidate their finish.
   if ! _as_learning_allowed "$3"; then
@@ -234,14 +236,14 @@ _as_refresh() {
   if (( _AS_DIRTY )) || [[ $BUFFER != $_AS_PREFIX || $CURSOR != ${_AS_CURSOR-} ]]; then
     _as_clear
     _AS_DIRTY=0 _AS_PREFIX='' _AS_CURSOR=$CURSOR _AS_ABANDON=0
-    if (( CURSOR == ${#BUFFER} )) && _as_allowed "$BUFFER"; then
+    if (( CURSOR == ${#BUFFER} )) && [[ $_AS_CWD != *[[:cntrl:]]* ]] && _as_allowed "$BUFFER"; then
       _AS_PREFIX=$BUFFER
       _AS_IGNORE=${HISTORY_IGNORE-} _AS_PRIVATE=${LMSUGGEST_PRIVATE_COMMANDS-}
       (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME _AS_ABANDON=1
       if [[ ${LMSUGGEST_SELECT-0} == 1 ]]; then
-        _as_send predict-select $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
+        _as_send predict-select $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"
       else
-        _as_send predict $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
+        _as_send predict $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"
       fi
     else
       _as_send cancel $_AS_SESSION
@@ -250,6 +252,7 @@ _as_refresh() {
   _as_show
 }
 _as_init() {
+  _AS_CWD=${PWD:P}
   _AS_ORIGIN=typed _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX='' _AS_ACCEPT_ID='' _AS_ACCEPTED=''
   [[ -n $_AS_FD ]] || _as_connect || return 0
   _as_send line-init $_AS_SESSION

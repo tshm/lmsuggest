@@ -148,7 +148,7 @@ fn a_failed_preference_write_cannot_leave_unlinked_history() {
         BEGIN SELECT RAISE(ABORT, 'failed reference'); END;").unwrap();
     let event = Event {
         command: "echo example".into(), status: 0, cwd: "/".into(), output: String::new(),
-        same_session: true, incomplete: false, age: 0,
+        same_session: true, incomplete: false, age: 0, distance: 1,
     };
     assert!(db.record(&event, "/", None, 1, Some("typed"), Some(Preference::Typed)).is_err());
     let mut choices = Vec::new();

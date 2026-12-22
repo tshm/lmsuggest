@@ -37,7 +37,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         if name != "fast" && budget > 0 { query(conn, "Reply NONE".into(), "")?; }
         for &(case, ref output, target) in &cases {
             let recent = [Event { command: command.into(), status: 0, output: output.clone(),
-                cwd: String::new(), age: 0, incomplete: false, same_session: true }];
+                cwd: String::new(), age: 0, incomplete: false, same_session: true, distance: 1 }];
             let ctx = Context { input, cwd: None, recent: &recent, aliases: "", commands: "" };
             // Fixed snapshots isolate selection from changing retrieval quality.
             let mut choices = vec![
