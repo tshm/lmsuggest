@@ -58,8 +58,9 @@ fn entities<'a>(e: &'a Event, words: &[&str], current_target_eligible: bool) -> 
     if e.status != 0 || words.len() < 2 || e.command.split_whitespace().next() != Some(words[0]) {
         return result;
     }
-    if e.output.trim_start().starts_with(['{', '[']) { return result; }
+    if columns::json_output(&e.output) { return result; }
     let mut names = 0;
+    let mut table = false;
     for line in e.output.lines().take(64) {
         if let Some((key, value)) = line.split_once(':').filter(|(key, _)| matches!(key.trim(), "active" | "current" | "target")) {
             let value = value.trim();
@@ -71,8 +72,8 @@ fn entities<'a>(e: &'a Event, words: &[&str], current_target_eligible: bool) -> 
             }
             continue;
         }
-        if line.split_once(':').is_some_and(|(key, _)| !matches!(key, "id" | "name" | "identifier" | "host" | "pid"))
-            || line.contains('=') { continue; }
+        if !table && columns::label_pair(line).is_some_and(|(key, _)| !matches!(key.to_ascii_lowercase().as_str(),
+            "id" | "name" | "identifier" | "host" | "pid")) { continue; }
         let fields: Vec<_> = line.split_whitespace().collect();
         if fields.is_empty() {
             continue;
@@ -81,6 +82,7 @@ fn entities<'a>(e: &'a Event, words: &[&str], current_target_eligible: bool) -> 
             .iter()
             .rposition(|f| matches!(*f, "NAME" | "NAMES" | "ID" | "IDENTIFIER"))
         {
+            table = true;
             names = if fields[i] == "NAMES" { usize::MAX } else { i };
             continue;
         }
@@ -126,6 +128,8 @@ fn current_target_requires_fresh_unambiguous_evidence() {
     let words = ["zone", "use"];
     assert_eq!(entities(&event, &words, true)[0].0, "south");
     assert!(entities(&event, &words, false).is_empty());
+    let containers = Event { command: "docker ps".into(), output: "ID IMAGE PORTS NAMES\nabc nginx:latest 80:80 web".into(), ..event.clone() };
+    assert_eq!(entities(&containers, &["docker", "logs"], true)[0].0, "web");
     event.command = "zone log".into();
     assert!(entities(&event, &words, true).is_empty());
     event.command = "zone current".into();

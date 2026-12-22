@@ -54,7 +54,18 @@ fn selector(table: bool, label: &str) -> [u8; 32] {
 
 const BULK: [u8; 32] = [0; 32];
 
-fn json_output(text: &str) -> bool {
+fn field_selector(json: bool, table: bool, label: &str) -> [u8; 32] {
+    if json {
+        Sha256::new().chain_update([2]).chain_update(label).finalize().into()
+    } else { selector(table, label) }
+}
+
+pub(super) fn label_pair(text: &str) -> Option<(&str, &str)> {
+    let (key, value) = text.split_once([':', '='])?;
+    field_name(key.trim()).then_some((key.trim(), value.trim()))
+}
+
+pub(super) fn json_output(text: &str) -> bool {
     text.trim_start().starts_with(['{', '['])
 }
 
@@ -78,7 +89,7 @@ fn json_rows(text: &str) -> Option<Vec<(String, String)>> {
             _ => return None,
         };
         if !field_name(&key) || !field_value(&value) { return None; }
-        Some((format!("json:{key}"), value))
+        Some((key, value))
     }).collect()
 }
 
@@ -132,6 +143,8 @@ impl<'a> Fields<'a> {
                         (&line[..2], &line[3..]),
                     _ => continue,
                 }
+            } else if let Some(pair) = label_pair(text) {
+                pair
             } else if let Some((label, value)) = text.split_once(": ").or_else(|| text.split_once('=')) {
                 (label, value.trim_start())
             } else if let Some((label, value)) = text.split_once(char::is_whitespace) {
@@ -207,7 +220,8 @@ pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> R
     let add = matches!(words.as_slice(), [tool, verb, _] if tool == "git" && verb == "add");
     if words.len() < 2 || runs_code(&words) { return Ok(()); }
     let json;
-    let fields = if json_output(&source.output) {
+    let structured = json_output(&source.output);
+    let fields = if structured {
         if add { return Ok(()); }
         let Some(rows) = json_rows(&source.output) else { return Ok(()) };
         json = rows;
@@ -227,7 +241,7 @@ pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> R
     }
     if let Some((slot, label)) = matched {
         let Ok(prefix) = shlex::try_join(words[..slot].iter().map(String::as_str)) else { return Ok(()) };
-        db.record_output(project, &source.command, &prefix, &selector(fields.table, label), &words[slot], 0)?;
+        db.record_output(project, &source.command, &prefix, &field_selector(structured, fields.table, label), &words[slot], 0)?;
     }
     Ok(())
 }
@@ -262,14 +276,13 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
             && matches!(producer.next(), Some("publish" | "pending" | "list" | "show" | "create" | "build" | "get")) {
             let single = if structured {
                 json.as_deref().and_then(|rows| match rows {
-                    [(key, value)] => Some((&key[5..], value.as_str())),
+                    [(key, value)] => Some((key.as_str(), value.as_str())),
                     _ => None,
                 })
             } else {
-                let text = source.output.trim();
-                text.split_once(':').or_else(|| text.split_once('=')).map(|(k, v)| (k.trim(), v.trim()))
+                label_pair(source.output.trim())
             };
-            if let Some((key, value)) = single.filter(|(k, v)| field_name(k) && field_value(v)) {
+            if let Some((key, value)) = single.filter(|(_, v)| field_value(v)) {
                 if !matches!(key, "active" | "current" | "target" | "command" | "instruction" | "message" | "error") {
                     let line = format!("{head} {}", quote(value));
                     if line.len() > input.len() && line.starts_with(input) {
@@ -313,7 +326,7 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
     };
     for (i, &(label, value)) in fields.rows.iter().enumerate() {
         if !fields.table || identifier(value) {
-            push(value, selector(fields.table, label), 125. - i as f64);
+            push(value, field_selector(structured, fields.table, label), 125. - i as f64);
         }
     }
     if width > 0 { push(".", BULK, 124.5); }
@@ -352,6 +365,13 @@ mod tests {
         }
         assert_eq!(predict(r#"[{"name":"worker","id":43}]"#)[0].line, "fleet logs 43");
         assert!(predict(r#"{"name":"worker"}"#).is_empty());
+        assert!(predict("json:id NAME\n44 worker").is_empty());
+        for id in ["51", "52"] {
+            let source = event("tasks list", &format!("node:{id}"));
+            observe(&db, "p", &source, &event(&format!("open {id}"), "")).unwrap();
+        }
+        let source = event("tasks list", "node:53");
+        assert_eq!(candidates(&db, "p", &source, "open ", None).unwrap().unwrap()[0].line, "open 53");
         let truncated = Event { incomplete: true, ..event("fleet list", r#"{"id":44}"#) };
         assert!(candidates(&db, "p", &truncated, "fleet logs ", None).unwrap().unwrap().is_empty());
     }
