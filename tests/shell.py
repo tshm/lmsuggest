@@ -66,6 +66,38 @@ def inspect(s, expected):
     s.wait_for(expected)
 
 
+def check_private(env, root):
+    # Seed candidates in a shell without the second shell's local exclusions.
+    commands = ['cat /dev/null', 'command cat /dev/null', 'env -u LANG X=1 cat /dev/null',
+                'echo hi | cat', 'viewfile /dev/null']
+    plain = Shell(env, root)
+    try:
+        plain.run('alias viewfile="command cat"')
+        for line in commands:
+            plain.run(line)
+    finally:
+        plain.close()
+    restricted = Shell(dict(env, LMSUGGEST_PRIVATE_COMMANDS='cat'), root)
+    try:
+        restricted.run('alias viewfile="command cat"')
+        for line in commands:
+            restricted.run(line + ' # omitted-private')
+            prefix = line[:-2].encode()
+            restricted.type(prefix)
+            restricted.wait_for(prefix)
+            time.sleep(.05)
+            restricted.type(b'\x18\x0e\x1b[1;5C\x1b[C')
+            inspect(restricted, b'buffer=<' + prefix + b'> ghost=<>')
+            restricted.run('\x15')
+        restricted.run('echo cat visible-argument')
+        restricted.type(b'echo cat visible-')
+        restricted.wait_for(b'argument')
+    finally:
+        restricted.close()
+    with sqlite3.connect(Path(env['LMSUGGEST_HOME'])/'history.sqlite3') as db:
+        assert not db.execute("select 1 from history where line like '%omitted-private%'").fetchone()
+
+
 def selection_server(root):
     server = root/'idle-server'
     server.write_text(f'#!{sys.executable}\n' + '''
@@ -2049,6 +2081,7 @@ zle -N zle-line-pre-redraw track_redraw
         check_paths(env, root)
         check_adapter(env, root)
         check_preferences(env, root)
+        check_private(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:
         if (state/'daemon.sock').exists():

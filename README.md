@@ -243,6 +243,7 @@ Remove the setting to stop collecting display counts and latency in new shells. 
 Recent execution context, including output sent to the local model, stays within the current Git worktree or, outside Git, the current directory. Other shells in that scope can contribute suggestions. General command history remains available across projects.
 
 Each Zsh filters complete suggestions against its own `HISTORY_IGNORE` and `LMSUGGEST_PRIVATE_COMMANDS` before display, cycling or acceptance. This does not erase existing history.
+`LMSUGGEST_PRIVATE_COMMANDS='cat myprivate'` excludes command names, including ordinary aliases, `command`, `env` and pipeline stages, not matching arguments. This is a lexical check, not an interpreter: pause before using dynamic commands.
 
 Predictions run locally. By default, lmsuggest imports your Zsh history on the first connection. It saves command history and prediction statistics in `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. It doesn't persist raw terminal output or input you haven't executed.
 

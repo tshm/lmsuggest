@@ -68,18 +68,51 @@ _as_connect() {
   [[ -z ${LMSUGGEST_WORK-} ]] || _as_send work $_AS_SESSION "$LMSUGGEST_WORK"
   zle -Fw $_AS_FD .lmsuggest-read
 }
+# Inspect lexical command positions only. Never expand parameters or run substitutions.
+_as_public_commands() {
+  local -a words skip
+  skip=( "${(@Q)${(z)LMSUGGEST_PRIVATE_COMMANDS}}" )
+  words=( ${(z)1} )
+  local raw cmd wrapper='' previous=''
+  local -i i expect=1 expansions=0
+  for (( i=1; i <= $#words; ++i )); do
+    raw=$words[i]
+    case $raw in
+      '|'|'|&'|'||'|'&&'|';'|'&'|'('|'{' ) expect=1 wrapper='' previous=''; continue;;
+    esac
+    (( expect )) || continue
+    cmd=${(Q)raw}
+    if [[ $wrapper == env ]]; then
+      case $cmd in
+        -u|--unset|-C|--chdir|-a|--argv0) (( ++i )); continue;;
+        -S|--split-string|-S?*|--split-string=*) return 1;;
+        -*|*=*) continue;;
+      esac
+    elif [[ $wrapper == command && $cmd == -* ]]; then
+      continue
+    fi
+    [[ $raw != [A-Za-z_]*=* && $raw != '!' ]] || continue
+    (( ! ${skip[(Ie)$cmd]} && ! ${skip[(Ie)${cmd:t}]} )) || return 1
+    if [[ $raw == "$cmd" && $cmd != "$previous" && -n ${aliases[$cmd]-} ]]; then
+      (( ++expansions <= 32 )) || return 1
+      words[i,i]=( ${(z)aliases[$cmd]} )
+      previous=$cmd
+      (( --i ))
+      continue
+    fi
+    case ${cmd:t} in
+      command|env) wrapper=${cmd:t};;
+      *) expect=0;;
+    esac
+  done
+  return 0
+}
 _as_allowed() {
   (( !_AS_PAUSED && ${#1} <= 4096 )) || return 1
   [[ $1 != [[:space:]]* && $1 != *[[:cntrl:]]* && $PWD != *[[:cntrl:]]* ]] || return 1
   [[ -z ${HISTORY_IGNORE-} || $1 != ${~HISTORY_IGNORE} ]] || return 1
   [[ $1 != [A-Za-z_]*=* || ${1%%=*} == *' '* ]] || return 1
-  local -a skip words
-  skip=( "${(@Q)${(z)${LMSUGGEST_PRIVATE_COMMANDS-}}}" )
-  words=( ${(z)1} )
-  if (( $#words && $#skip )); then
-    local cmd=${(Q)words[1]}
-    (( ! ${skip[(Ie)$cmd]} && ! ${skip[(Ie)${cmd:t}]} )) || return 1
-  fi
+  [[ -z ${LMSUGGEST_PRIVATE_COMMANDS-} ]] || _as_public_commands "$1" || return 1
   case ${1:l} in
     lmsuggest-*|*password*|*passwd*|*secret*|*token*|*credential*|*passphrase*|*authorization*|*api_key*|*api-key*|*'bearer '*|*'private key'*|*'://'*':'*'@'*|export\ *) return 1;;
   esac
