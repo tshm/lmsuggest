@@ -1070,7 +1070,7 @@ def check_ties(shell):
 
 
 def check_branches(env, root):
-    env = dict(env, LMSUGGEST_HOME=str(root/'branch-state'), LMSUGGEST_NO_PTY='1')
+    env = dict(env, LMSUGGEST_HOME=str(root/'branch-state'), GIT_PAGER='cat')
     repo = root/'branches'
     repo.mkdir()
     def git(*args, data=None):
@@ -1080,6 +1080,8 @@ def check_branches(env, root):
     git('-c', 'user.name=test', '-c', 'user.email=test@example.org',
         'commit', '-qm', 'base', '--allow-empty')
     git('branch', 'feature/login')
+    for name in ('a!1', 'a!2', 'ab', 'ac'):
+        git('branch', name)
     git('update-ref', '--stdin', data=b''.join(
         f'create refs/heads/bulk/{n} HEAD\n'.encode() for n in range(3000)))
     git('pack-refs', '--all')
@@ -1094,10 +1096,17 @@ def check_branches(env, root):
             shell.wait_for(command + tail)
             inspect(shell, b'buffer=<' + command + b'> ghost=<' + tail + b'>')
             shell.type(b'\x15')
-        shell.type(b'git switch feature/log')
+        shell.type(b'git switch a')
+        shell.wait_for(b'git switch a')
+        time.sleep(.05)
+        inspect(shell, b'buffer=<git switch a> ghost=<>')
+        shell.type(b'\x15git switch feature/log')
         shell.wait_for(b'feature/log')
         time.sleep(.05)
         inspect(shell, b'buffer=<git switch feature/log> ghost=<>')
+        shell.run('\x15git branch --list feature/logout')
+        shell.type(b'git switch feature/log')
+        shell.wait_for(b'feature/logout')
         shell.run('\x15cd ../..')
         shell.type(b'git switch feature/logi')
         shell.wait_for(b'feature/logi')

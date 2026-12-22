@@ -1,6 +1,6 @@
 use super::{quote, Candidate, Context, Path};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::time::{Duration, Instant};
 
 fn read(path: &Path, limit: u64) -> io::Result<String> {
@@ -14,7 +14,10 @@ fn read(path: &Path, limit: u64) -> io::Result<String> {
     Ok(text)
 }
 
-fn scan(git: &Path, base: &str, input: &str) -> io::Result<Vec<Candidate>> {
+fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate) -> bool) -> io::Result<Vec<Candidate>> {
+    let input = ctx.input;
+    let listing = ctx.recent.iter().find(|e| e.same_session && Some(e.cwd.as_str()) == ctx.cwd
+        && e.status == 0 && e.command.starts_with("git branch"));
     let deadline = Instant::now() + Duration::from_millis(10);
     let dir = if git.is_file() {
         let pointer = read(git, 4096)?;
@@ -31,10 +34,15 @@ fn scan(git: &Path, base: &str, input: &str) -> io::Result<Vec<Candidate>> {
         if name.starts_with(prefix) && name != prefix && !name.starts_with('-') && !name.ends_with(".lock") {
             let line = format!("{base}{}", quote(name));
             if line.starts_with(input) && !matches.iter().any(|c: &Candidate| c.line == line) {
-                matches.push(Candidate::new(line, "Git branch".into(), 90.));
+                let listed = listing.is_some_and(|e| e.output.lines().any(|s| s.trim() == name));
+                if !listed && matches.len() >= 3 { return false; }
+                let candidate = if listed {
+                    Candidate::new(line, "Git branch · this session".into(), 125.)
+                } else { Candidate::new(line, "Git branch".into(), 90.) };
+                if eligible(&candidate) { matches.push(candidate); }
             }
         }
-        matches.len() == 3
+        matches.len() >= 3 && (listing.is_none() || matches.iter().filter(|c| c.rank.score > 90.).count() >= 2)
     };
     let heads = common.join("refs/heads");
     let mut dirs = vec![heads.clone()];
@@ -55,22 +63,36 @@ fn scan(git: &Path, base: &str, input: &str) -> io::Result<Vec<Candidate>> {
         }
     }
     // Never claim a unique match after a partial scan.
-    match read(&common.join("packed-refs"), 8 << 20) {
-        Ok(text) => for line in text.lines() {
-            if Instant::now() >= deadline { return Ok(Vec::new()); }
-            if let Some((_, name)) = line.split_once(" refs/heads/") {
+    let packed = common.join("packed-refs");
+    match packed.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(matches),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Ok(Vec::new()),
+        _ => (),
+    }
+    let mut reader = BufReader::new(File::open(packed)?);
+    let mut line = String::new();
+    let mut sorted = false;
+    let target = format!("refs/heads/{prefix}");
+    loop {
+        line.clear();
+        if reader.by_ref().take(8192).read_line(&mut line)? == 0 { break; }
+        if Instant::now() >= deadline || !line.ends_with('\n') { return Ok(Vec::new()); }
+        if line.starts_with("# pack-refs") {
+            sorted = line.split_whitespace().any(|word| word == "sorted");
+        } else if let Some((_, reference)) = line.trim_end().split_once(' ') {
+            if sorted && reference > target.as_str() && !reference.starts_with(&target) { break; }
+            if let Some(name) = reference.strip_prefix("refs/heads/") {
                 if add(name) { break; }
             }
-        },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
+        }
     }
     Ok(matches)
 }
 
-pub fn candidates(ctx: &Context<'_>) -> Option<Vec<Candidate>> {
+pub fn candidates(ctx: &Context<'_>, eligible: impl Fn(&Candidate) -> bool) -> Option<Vec<Candidate>> {
     let base = ["git switch ", "git checkout "].into_iter().find(|b| ctx.input.starts_with(b))?;
     if ctx.input[base.len()..].starts_with('-') || ctx.input[base.len()..].contains(' ') { return None; }
-    let git = Path::new(ctx.cwd?).ancestors().map(|p| p.join(".git")).find(|p| p.exists())?;
-    Some(scan(&git, base, ctx.input).unwrap_or_default())
+    let git = Path::new(ctx.cwd?).ancestors().map(|p| p.join(".git")).find(|p| p.exists());
+    Some(git.and_then(|path| scan(&path, base, ctx, eligible).ok()).unwrap_or_default())
 }
