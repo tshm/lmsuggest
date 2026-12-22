@@ -563,6 +563,32 @@ def can_activate(run, report, version):
     return False
 
 
+def check_forget_reply(env, root):
+    with tempfile.TemporaryDirectory(dir=root) as state, socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(state + '/daemon.sock')
+        listener.listen()
+        listener.settimeout(3)
+        for cmd, reply, expected in [
+            ('patterns', b'', b''), ('forget-patterns', b'ok\n', b'ok\n'),
+            ('forget-patterns', b'', b'no response'), ('forget-patterns', b'o', b'invalid'),
+            ('forget-patterns', b'ok\nerror', b'invalid'), ('forget-patterns', None, b'timed out'),
+        ]:
+            with subprocess.Popen([BIN, cmd], env=dict(env, LMSUGGEST_HOME=state),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                with listener.accept()[0] as conn:
+                    conn.settimeout(3)
+                    with conn.makefile('rb') as request:
+                        assert request.readline().startswith(cmd.encode() + b'\t')
+                    if reply is not None:
+                        conn.sendall(reply)
+                        conn.shutdown(socket.SHUT_WR)
+                    out, err = proc.communicate(timeout=6)
+                if cmd == 'patterns' or reply == b'ok\n':
+                    assert proc.returncode == 0 and out == expected, (out, err)
+                else:
+                    assert proc.returncode != 0 and not out and expected in err, (out, err)
+
+
 def check_clear_during_execution(env, root):
     env = dict(env, LMSUGGEST_HOME=str(root/'clear-running'), LMSUGGEST_NO_PTY='1')
     first, second = Shell(env, root), Shell(env, root)
@@ -2283,6 +2309,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert ('echo preexisting argument', 0) in captured, captured
         assert ('echo excluded-history-line', 0) not in captured, captured
         assert b'No displays' in cli(env, 'stats').stdout
+        check_forget_reply(env, root)
         check_coverage(env, root)
         check_stats(env, root/'metrics')
         check_refresh(env, root/'refresh')

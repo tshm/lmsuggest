@@ -304,7 +304,20 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             conn.set_read_timeout(Some(Duration::from_secs(3)))?;
             writeln!(conn, "{cmd}\t{cwd}")?;
             conn.shutdown(std::net::Shutdown::Write)?;
-            io::copy(&mut conn, &mut io::stdout())?;
+            if cmd == "patterns" {
+                io::copy(&mut conn, &mut io::stdout())?;
+            } else {
+                use io::Read;
+                let mut reply = Vec::new();
+                match conn.take(4).read_to_end(&mut reply) {
+                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+                        return Err("forget-patterns: timed out waiting for confirmation".into()),
+                    Err(e) => return Err(e.into()),
+                    Ok(0) => return Err("forget-patterns: no response from daemon".into()),
+                    Ok(_) if reply != b"ok\n" => return Err("forget-patterns: invalid daemon response".into()),
+                    Ok(_) => println!("ok"),
+                }
+            }
         }
         "stats" => {
             private_dir()?;
