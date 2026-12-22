@@ -195,6 +195,26 @@ fn git_status(command: &str) -> bool {
     words.next() == Some("git") && matches!(words.next(), Some("st" | "status"))
 }
 
+// Porcelain v2: ordinary records have eight fixed fields before the path.
+// Renames, conflicts, submodules and staged-only entries are not add targets.
+fn porcelain_v2(line: &str) -> Option<(&str, &str)> {
+    if let Some(path) = line.strip_prefix("? ") { return Some(("?", path)); }
+    let mut parts = line.strip_prefix("1 ")?.splitn(8, ' ');
+    let xy = parts.next()?;
+    if !matches!(xy.as_bytes(), [b'.' | b'M' | b'A' | b'T', b'M' | b'T']) || parts.next()? != "N..." {
+        return None;
+    }
+    for _ in 0..3 {
+        let mode = parts.next()?;
+        if mode.len() != 6 || !mode.bytes().all(|b| matches!(b, b'0'..=b'7')) { return None; }
+    }
+    let head = parts.next()?;
+    let index = parts.next()?;
+    if !matches!(head.len(), 40 | 64) || index.len() != head.len()
+        || !head.bytes().chain(index.bytes()).all(|b| b.is_ascii_hexdigit()) { return None; }
+    Some((xy, parts.next()?))
+}
+
 impl<'a> Fields<'a> {
     fn parse(source: &'a Event, add: bool, cwd: Option<&str>) -> Self {
         let status = git_status(&source.command);
@@ -204,8 +224,12 @@ impl<'a> Fields<'a> {
                 return Self { rows, table: true, paths: false };
             }
         }
-        let porcelain = status && source.command.split_whitespace().skip(2)
-            .take_while(|word| *word != "--").any(|word| word.starts_with("--porcelain"));
+        let flags = source.command.split_whitespace().skip(2).take_while(|word| *word != "--");
+        let porcelain = status && flags.clone().any(|word| word.starts_with("--porcelain"));
+        let v2 = porcelain && flags.clone().any(|word| matches!(word, "--porcelain=v2" | "--porcelain=2"));
+        if v2 && flags.into_iter().any(|word| word == "-z" || word == "--null") {
+            return Self { rows: Vec::new(), table: false, paths: add };
+        }
         let repo = cwd.filter(|_| add && status).and_then(|dir| {
             let dir = Path::new(dir);
             let root = dir.ancestors().find(|p| p.join(".git").exists())?;
@@ -221,7 +245,11 @@ impl<'a> Fields<'a> {
             }
             // Git's index column and long-format headings determine eligibility,
             // not which paths the user prefers or what command consumes them.
-            let (label, value) = if status {
+            let (label, value) = if v2 {
+                let Some(pair) = porcelain_v2(line) else { continue };
+                if pair.1.starts_with('"') != pair.1.ends_with('"') { continue; }
+                pair
+            } else if status {
                 match line.as_bytes() {
                     [b' ', ..] if !section.is_empty() => match section {
                         "Changes not staged for commit:" => {
@@ -249,16 +277,32 @@ impl<'a> Fields<'a> {
             let mut value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
             if add && status {
                 if porcelain {
-                    let Some((_, subdir)) = repo else { continue };
-                    // Keep the leaf borrowed for both learning and completion.
-                    let Some(relative) = subdir.iter().try_fold(value, |rest, component| {
+                    let Some((root, subdir)) = repo else { continue };
+                    // Unlike v1, v2 can honor status.relativePaths. Never choose
+                    // between two existing interpretations of the same record.
+                    let relative = subdir.iter().try_fold(value, |rest, component| {
                         let (part, tail) = rest.split_once('/')?;
                         (git_path(part)? == component.to_str()?).then_some(tail)
-                    }) else { continue };
-                    value = relative;
+                    });
+                    if v2 && !subdir.as_os_str().is_empty() {
+                        let Some(full) = git_path(value).filter(|s| safe_value(s)) else { continue };
+                        let local = root.join(subdir).join(full.as_ref()).symlink_metadata();
+                        let global = root.join(full.as_ref()).symlink_metadata();
+                        match (local, global) {
+                            (Ok(_), Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            (Err(e), Ok(_)) if e.kind() == std::io::ErrorKind::NotFound => {
+                                let Some(path) = relative else { continue };
+                                value = path;
+                            }
+                            _ => continue,
+                        }
+                    } else {
+                        let Some(path) = relative else { continue };
+                        value = path;
+                    }
                 }
                 let Some(path) = git_path(value).filter(|path| safe_value(path)) else { continue };
-                if let Some((root, subdir)) = repo.filter(|(_, subdir)| !subdir.as_os_str().is_empty()) {
+                if let Some((root, subdir)) = repo.filter(|(_, subdir)| v2 || !subdir.as_os_str().is_empty()) {
                     // An alias can change formats; status.relativePaths=false can
                     // also make short output root-relative. Never guess between files.
                     if source.command.split_whitespace().nth(1) == Some("st")
@@ -505,6 +549,19 @@ mod tests {
             same_session: true,
             distance: 1,
             incomplete: false,
+        }
+    }
+
+    #[test]
+    fn porcelain_v2_excludes_metadata_and_unsupported_records() {
+        let hash = "a".repeat(64);
+        let fields = format!("N... 100644 100644 100644 {hash} {hash}");
+        let row = format!("1 .M {fields} name with spaces");
+        assert_eq!(porcelain_v2(&row), Some((".M", "name with spaces")));
+        for line in ["# branch.head main", "! ignored", "1 .M N... too short", "u UU conflict",
+                     &format!("1 M. {fields} staged"), &format!("2 RM {fields} R100 new\told"),
+                     &format!("1 .M {fields}"), &format!("1 .M {fields}x forged")] {
+            assert!(porcelain_v2(line).is_none(), "{line}");
         }
     }
 

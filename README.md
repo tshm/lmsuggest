@@ -90,7 +90,7 @@ When the top suggestions tie, nothing appears automatically. Type more to narrow
 After a successful `build` or `package` operation reports one archive with `Artifact written to …` or `Artifact: …`, `tar -tf ` and `unzip -l ` can complete its path in the same directory. The archive must exist inside that directory.
 When history and context have no match, a unique prefix of at least two letters can complete a read-only Git subcommand, such as `git sta` → `git status`.
 `git switch ` and `git checkout ` complete local branches, including packed and nested names, from subdirectories and linked worktrees. Narrow ambiguous names by typing a prefix.
-Branches in use by any worktree are skipped. Recent successful switches in the same directory take priority. In subdirectories, `git add` converts porcelain v1 paths to local paths and skips ambiguous short output.
+Branches in use by any worktree are skipped. Recent successful switches in the same directory take priority. In subdirectories, `git add` converts porcelain v1 and v2 paths to local paths and skips ambiguous short output. For `git status --porcelain=v2`, only unstaged changes to ordinary files and untracked paths are used, not rename or conflict records.
 
 `cd` and `git add` preserve typed quotes and escaped spaces. `Ctrl+→` accepts one shell argument, including spaces inside it, without executing the command.
 
