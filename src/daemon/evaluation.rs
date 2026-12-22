@@ -655,10 +655,15 @@ fn speculative_work_yields_to_interactive_requests_in_another_shell() {
         state.message(&conn, &[crate::PROTOCOL, sid, "", "", ""]).unwrap();
     }
     permitted_message(&mut state, &conn, &["finish", "a", "1", "/", "0", "echo hello", "typed", "", "", "", "1"]);
+    state.message(&conn, &["track", "a"]).unwrap();
     state.message(&conn, &["predict", "a", "1", "/", ""]).unwrap();
     let Work::Predict(idle) = jobs.try_recv().unwrap() else { panic!() };
-    state.message(&conn, &["predict", "b", "2", "/", "unknowncmd "]).unwrap();
+    state.message(&conn, &["capture", "a", "1", r#""hello""#]).unwrap();
     assert!(idle.cancel.load(Ordering::Acquire));
+    let Work::Predict(refreshed) = jobs.try_recv().unwrap() else { panic!() };
+    state.message(&conn, &["predict", "b", "2", "/", "unknowncmd "]).unwrap();
+    assert!(refreshed.cancel.load(Ordering::Acquire));
+    assert_eq!(state.sessions["a"].idle.cancelled, 1);
     assert!(matches!(jobs.try_recv(), Ok(Work::Predict(_))));
 }
 

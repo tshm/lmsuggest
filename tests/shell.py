@@ -293,10 +293,12 @@ def check_lookahead(env, root):
         modes = {row[1]: row for row in (line.split(b'\t') for line in report.splitlines()) if row[0] == b'all'}
         combined = modes[b'work+select+llm']
         assert combined[2] == modes[b'personal'][2] and int(combined[9]) > int(modes[b'personal+llm'][9]) > 0, report
-        def paired(idle, lead, budget='500'):
-            report = subprocess.check_output([BIN, 'eval', '--combined', idle, lead, '--next-ms', budget], env=rules_env, timeout=10)
+        def policies(report):
             return {line.split()[0]: dict(item.split(b'=') for item in line.split()[1:])
                     for line in report.splitlines() if line.startswith(b'policy:')}
+
+        def paired(idle, lead, budget='500'):
+            return policies(subprocess.check_output([BIN, 'eval', '--combined', idle, lead, '--next-ms', budget], env=rules_env, timeout=10))
         results = paired('10000', '10000')
         both = results[b'policy:both']
         assert len(results) == 5 and int(both[b'reused']) and int(both[b'selected']), results
@@ -306,12 +308,13 @@ def check_lookahead(env, root):
         assert late[b'cancelled'] == late[b'idle_calls'] and late[b'select_calls'] == b'0', late
         for mode in paired('10000', '10000', '0').values():
             assert mode[b'shown'] == mode[b'top1'] == mode[b'net_keys'] == b'0', mode
-        def lookahead(idle):
-            report = subprocess.check_output([BIN, 'eval', '--lookahead-study', idle, '--next-ms', '150'],
+        def lookahead(idle, budget='150'):
+            report = subprocess.check_output([BIN, 'eval', '--lookahead-study', idle, '--next-ms', budget],
                                              env=rules_env, timeout=10)
             assert b'paired-alpha' not in report and b'echo prepared' not in report, report
-            return {line.split()[0]: dict(item.split(b'=') for item in line.split()[1:])
-                    for line in report.splitlines() if line.startswith(b'policy:')}
+            return policies(report)
+        expired = lookahead('10000', '0')[b'policy:current']
+        assert expired[b'late'] == expired[b'top1'] == b'0' and int(expired[b'rank_late']) > 0, expired
         study = lookahead('10000')
         for mode in (b'policy:current', b'policy:focused'):
             row = study[mode]

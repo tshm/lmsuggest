@@ -142,16 +142,26 @@ bindkey '^X^B' inspect_line
                 raise RuntimeError('missing completed alternative or barrier; stability unmeasured')
         inspect(shell, b'buffer=<print > ghost=<cobalt-item>')
         # A second delayed request must not repopulate a replaced buffer.
-        os.kill(pid, signal.SIGSTOP)
-        try:
+        shell.type(b'\x15print c')
+        shell.wait_for(b'obalt-item')
+        with (root / 'slots').open('rb') as log:
+            log.seek(0, os.SEEK_END)
             shell.type(b'\x18\x0c')
-            time.sleep(.1)
-            shell.type(b'\x15print a')
-            shell.wait_for(b'mber-item')
-            inspect(shell, b'buffer=<print a> ghost=<mber-item>')
-        finally:
-            os.kill(pid, signal.SIGCONT)
-        drain()
+            end = time.monotonic() + 4
+            trace = b''
+            while b'processing task,' not in trace and time.monotonic() < end:
+                time.sleep(.005)
+                trace += log.read()
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                if b'processing task,' not in trace or b'stop processing:' in trace + log.read():
+                    raise RuntimeError('no in-flight request; stale edit unmeasured')
+                shell.type(b'\x15print a')
+                shell.wait_for(b'mber-item')
+                inspect(shell, b'buffer=<print a> ghost=<mber-item>')
+            finally:
+                os.kill(pid, signal.SIGCONT)
+            drain()
         inspect(shell, b'buffer=<print a> ghost=<mber-item>')
         print('stopped input, delayed alternative and stale edit: PASS', flush=True)
         return echoes, spaces

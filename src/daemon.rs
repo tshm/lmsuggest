@@ -214,9 +214,18 @@ struct Execution {
     eligible: bool,
 }
 
+#[derive(Default, PartialEq)]
+enum IdleJob {
+    #[default]
+    Off,
+    Ineligible,
+    Pending,
+    Counted,
+}
+
 #[derive(Default)]
 struct LookaheadStats {
-    pending: bool,
+    job: IdleJob,
     ineligible: usize,
     cancelled: usize,
     late: usize,
@@ -292,7 +301,10 @@ impl Session {
     }
 
     fn invalidate_prediction(&mut self) {
-        if std::mem::take(&mut self.idle.pending) { self.idle.cancelled += 1; }
+        if self.idle.job == IdleJob::Pending {
+            self.idle.cancelled += 1;
+            self.idle.job = IdleJob::Counted;
+        }
         self.lookahead = None;
         self.speculative = false;
         self.selecting = None;
@@ -303,6 +315,7 @@ impl Session {
     }
     fn cancel(&mut self) {
         self.invalidate_prediction();
+        if std::mem::take(&mut self.idle.job) == IdleJob::Ineligible { self.idle.ineligible += 1; }
         self.prepare = false;
         self.request = None;
     }
@@ -550,6 +563,8 @@ impl State {
                             predict::columns::observe(&self.store, &e.project, &e.event, &next.event)?;
                         }
                         if s.request.is_some() {
+                            // Replace the job, not the execution boundary being measured.
+                            if s.idle.job == IdleJob::Pending { s.idle.job = IdleJob::Off; }
                             s.invalidate_prediction();
                             self.predict(sid, false)?;
                         }
@@ -760,13 +775,12 @@ impl State {
                     .is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input)));
                 let prepare = s.prepare && s.request.is_none() && input.is_empty();
                 // Resolve each tracked blank exactly once, at the first typed edit.
-                let mut pending = !input.is_empty() && std::mem::take(&mut s.idle.pending);
-                if pending && s.running.is_some() {
-                    s.idle.late += 1;
-                    pending = false;
-                }
+                let pending = !input.is_empty() && s.idle.job == IdleJob::Pending;
+                let late = pending && s.running.is_some();
+                if pending { s.idle.job = IdleJob::Off; }
                 s.cancel();
-                s.idle.pending = pending;
+                if late { s.idle.late += 1; }
+                else if pending { s.idle.job = IdleJob::Pending; }
                 s.prepare = prepare;
                 s.select_next = select_next;
                 s.prepared = prepared;
@@ -855,13 +869,12 @@ impl State {
             .is_some_and(|(line, _)| model_allowed(&r.input, &llm(line.clone())));
         let speculative = !allowed && !more && session.prepare && last.is_some_and(|e| e.event.cwd == r.cwd)
             && prepare_on_blank(&ctx, &choices, filtered, from_column);
-        if r.input.is_empty() && session.prepare && session.views.is_some() && !explicit {
-            if (allowed || speculative) && self.worker.is_some() {
-                session.idle.pending = true;
-            } else {
-                session.idle.ineligible += 1;
-            }
-        } else if !r.input.is_empty() && std::mem::take(&mut session.idle.pending) {
+        if r.input.is_empty() && session.prepare && session.views.is_some() && !explicit && session.idle.job != IdleJob::Counted {
+            session.idle.job = if (allowed || speculative) && self.worker.is_some() {
+                IdleJob::Pending
+            } else { IdleJob::Ineligible };
+        } else if !r.input.is_empty() && session.idle.job == IdleJob::Pending {
+            session.idle.job = IdleJob::Off;
             if reuse { session.idle.reused += 1; }
             else if !choices.is_empty() { session.idle.fast += 1; }
             else { session.idle.mismatch += 1; }

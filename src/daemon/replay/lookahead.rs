@@ -9,6 +9,7 @@ struct Policy {
     mismatch: usize,
     fast: usize,
     reused: usize,
+    rank_late: usize,
 }
 
 #[derive(PartialEq)]
@@ -78,10 +79,11 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             let mut busy = 0;
             if let Some((line, us)) = answer {
                 p.score.calls += 1;
-                if us >= idle || rank_us >= deadline {
+                if us >= idle {
                     p.score.late += 1;
                     busy = us.saturating_sub(idle);
-                } else if edit == NewDirectory { p.mismatch += 1; }
+                } else if rank_us >= deadline { p.rank_late += 1; }
+                else if edit == NewDirectory { p.mismatch += 1; }
                 else if !choices.is_empty() { p.fast += 1; }
                 else {
                     if allow { result = fast.with_reply(0, input, expected, line); }
@@ -102,8 +104,8 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     println!("warmup_us={warmup} measured_requests={}", times.len() - 1);
     for (name, p) in policies {
         let s = p.score;
-        println!("policy:{name} n={} top1={} timely_gained={} timely_lost={} wrong={} net_keys={} calls={} ineligible={} cancelled={} late={} mismatch={} fast={} reused={}",
-            s.cases, s.top1, s.gained, s.lost, s.wrong, s.saved, s.calls, p.ineligible, p.cancelled, s.late, p.mismatch, p.fast, p.reused);
+        println!("policy:{name} n={} top1={} timely_gained={} timely_lost={} wrong={} net_keys={} calls={} ineligible={} cancelled={} late={} rank_late={} mismatch={} fast={} reused={}",
+            s.cases, s.top1, s.gained, s.lost, s.wrong, s.saved, s.calls, p.ineligible, p.cancelled, s.late, p.rank_late, p.mismatch, p.fast, p.reused);
     }
     Ok(())
 }
