@@ -301,6 +301,10 @@ fn git_add_uses_unstaged_status_paths() {
     assert!(predict("8", "git status", r#"?? "my \044bad""#, "git add my\\ ").is_empty());
     assert!(predict("9", "git status", "?? {a,b}.txt", "git add {a,b}").is_empty());
     assert!(predict("10", "git status", r#"?? "se\143ret file""#, "git add se").is_empty());
+    let ja = "コミット予定の変更 :\n\t変更 : staged\nコミット予定ではない変更 :\n\t変更 : \"\\346\\227\\245\\346\\234\\254 a\"\n未追跡ファイル:\n  (use git add)\n\tdraft:";
+    assert_eq!(predict("11", "git status", ja, "git add "),
+        ["git add '日本 a'", "git add .", "git add draft:"]);
+    assert!(predict("12", "git status", "Unknown:\n\t変更 : staged", "git add ").is_empty());
 }
 
 #[test]

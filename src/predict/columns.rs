@@ -260,8 +260,14 @@ impl<'a> Fields<'a> {
         let mut section = "";
         for line in source.output.lines() {
             let text = line.trim_start();
-            if !v2 && line == text && line.ends_with(':') {
-                section = line;
+            // A short XY record can itself end in a colon.
+            if !v2 && line == text && line.ends_with(':')
+                && !(status && line.as_bytes().get(2) == Some(&b' ')) {
+                section = match line {
+                    "コミット予定ではない変更 :" | "コミット予定ではない変更:" => "Changes not staged for commit:",
+                    "未追跡ファイル:" | "未追跡ファイル :" => "Untracked files:",
+                    _ => line,
+                };
                 continue;
             }
             // Git's index column and long-format headings determine eligibility,
@@ -274,7 +280,7 @@ impl<'a> Fields<'a> {
                 match line.as_bytes() {
                     [b' ', ..] if !section.is_empty() => match section {
                         "Changes not staged for commit:" => {
-                            let Some(path) = text.strip_prefix("modified:") else { continue };
+                            let Some(path) = text.strip_prefix("modified:").or_else(|| text.strip_prefix("変更 :")) else { continue };
                             (section, path.trim_start())
                         }
                         "Untracked files:" if !text.starts_with('(') => (section, text),

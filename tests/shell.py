@@ -1517,6 +1517,11 @@ def check_paths(env, root):
         shell.type(b'git add my\\ ')
         shell.wait_for("'文\".txt'".encode())
         inspect(shell, "buffer=<git add my\\ > ghost=<'文\".txt'>".encode())
+        for mode in ('--short', '--porcelain=v1'):
+            shell.run('\x15git status ' + mode)
+            shell.type(b'git add not')
+            shell.wait_for(b'es:')
+            inspect(shell, b'buffer=<git add not> ghost=<es:>')
         shell.run('\x15git status --porcelain=v2 --branch -uall')
         shell.type(b"git add 'tracked ")
         shell.wait_for(b"file'")
