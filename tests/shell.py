@@ -66,10 +66,19 @@ def inspect(s, expected):
     s.wait_for(expected)
 
 
+def check_excluded(shell, prefix):
+    shell.type(prefix)
+    shell.wait_for(prefix)
+    time.sleep(.05)
+    shell.type(b'\x18\x0e\x1b[1;5C\x1b[C')
+    inspect(shell, b'buffer=<' + prefix + b'> ghost=<>')
+    shell.run('\x15')
+
+
 def check_private(env, root):
     # Seed candidates in a shell without the second shell's local exclusions.
     commands = ['cat /dev/null', 'command cat /dev/null', 'env -u LANG X=1 cat /dev/null',
-                'echo hi | cat', 'viewfile /dev/null']
+                'env -iu LANG cat /dev/null', 'echo hi | cat', 'viewfile /dev/null']
     plain = Shell(env, root)
     try:
         plain.run('alias viewfile="command cat"')
@@ -79,16 +88,15 @@ def check_private(env, root):
         plain.close()
     restricted = Shell(dict(env, LMSUGGEST_PRIVATE_COMMANDS='cat'), root)
     try:
-        restricted.run('alias viewfile="command cat"')
+        restricted.run('alias viewfile="2>/dev/null command cat"')
         for line in commands:
             restricted.run(line + ' # omitted-private')
-            prefix = line[:-2].encode()
-            restricted.type(prefix)
-            restricted.wait_for(prefix)
-            time.sleep(.05)
-            restricted.type(b'\x18\x0e\x1b[1;5C\x1b[C')
-            inspect(restricted, b'buffer=<' + prefix + b'> ghost=<>')
-            restricted.run('\x15')
+            prefix = line.split('cat')[0] + 'ca' if 'cat' in line else 'viewfi'
+            check_excluded(restricted, prefix.encode())
+        restricted.run('command -v cat')
+        restricted.type(b'command -v ca')
+        restricted.wait_for(b'cat')
+        restricted.run('\x15')
         restricted.run('echo cat visible-argument')
         restricted.type(b'echo cat visible-')
         restricted.wait_for(b'argument')
@@ -1976,11 +1984,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
             restricted.wait_for(b'visible')
             inspect(restricted, b'buffer=<echo scoped-visible> ghost=<>')
             restricted.run("\x15LMSUGGEST_PRIVATE_COMMANDS='\"echo\"'")
-            restricted.type(b'ech')
-            restricted.wait_for(b'ech')
-            time.sleep(.05)
-            restricted.type(b'\x18\x0e\x1b[1;5C\x1b[C')
-            inspect(restricted, b'buffer=<ech> ghost=<>')
+            check_excluded(restricted, b'ech')
             shell.type(b'echo scoped-')
             shell.wait_for(b'hidden')
             shell.run('\x15')

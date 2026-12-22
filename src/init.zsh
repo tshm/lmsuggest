@@ -70,6 +70,7 @@ _as_connect() {
 }
 # Inspect lexical command positions only. Never expand parameters or run substitutions.
 _as_public_commands() {
+  setopt localoptions extendedglob
   local -a words skip
   skip=( "${(@Q)${(z)LMSUGGEST_PRIVATE_COMMANDS}}" )
   words=( ${(z)1} )
@@ -81,14 +82,20 @@ _as_public_commands() {
       '|'|'|&'|'||'|'&&'|';'|'&'|'('|'{' ) expect=1 wrapper='' previous=''; continue;;
     esac
     (( expect )) || continue
+    # Zsh splits a leading redirection (including its fd) from its target.
+    if [[ $raw == ([0-9]#|'&')('>'|'<')* ]]; then
+      (( ++i ))
+      continue
+    fi
     cmd=${(Q)raw}
     if [[ $wrapper == env ]]; then
       case $cmd in
-        -u|--unset|-C|--chdir|-a|--argv0) (( ++i )); continue;;
-        -S|--split-string|-S?*|--split-string=*) return 1;;
+        -[i0v]#[uCa]|--unset|--chdir|--argv0) (( ++i )); continue;;
+        -[i0v]#S*|--split-string|--split-string=*) return 1;;
         -*|*=*) continue;;
       esac
     elif [[ $wrapper == command && $cmd == -* ]]; then
+      [[ $cmd != -*[vV]* ]] || expect=0
       continue
     fi
     [[ $raw != [A-Za-z_]*=* && $raw != '!' ]] || continue
