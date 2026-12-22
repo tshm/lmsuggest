@@ -175,6 +175,7 @@ lmsuggest eval --corpus          # synthetic-copy-v1; add --llm for a running lo
 lmsuggest eval --corpus --distill copy.json   # offline experiment; new file only
 lmsuggest eval --corpus v2 --distill workflow.json  # learn actions and IDs, then reload int8
 lmsuggest eval --corpus v2 --student workflow.json  # fixed unseen workflows; no activation
+lmsuggest eval --combined 800 750 --next-ms 500    # running ChatML daemon; idle, selector lead and next edit (ms)
 lmsuggest eval --corpus --student copy.json
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm

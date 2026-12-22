@@ -136,6 +136,24 @@ cargo build --locked --release
 )
 ```
 
+## Paired generation and selection
+
+With a fresh private daemon configured for ChatML, run `lmsuggest eval --combined 800 750 --next-ms 500`. Unlike `--select --lookahead-ms`, this includes generation lookahead. `paired-v1` uses six fixed, independent test sessions with earlier commands only, no fitting, no user history and no execution. Each has a frequent blank-line successor so ordinary ChatML blank generation does not already cover it. Three inputs arrive in one edit; three type `print` then a space with a reachable selector boundary. The space is the scored edit in those cases.
+
+Simulated: 800 ms until typing, 750 ms selector preparation lead, 500 ms until the next edit. Each distinct request runs once; all policies share its measured response and service time. A cancelled result is unusable. Conservatively reserve the single slot until its measured completion, overlapping debounce with waiting. Actual cancellation may free the slot sooner. Selection must finish strictly before the boundary. Invalid and late selections don't change the visible order. Calls below are simulated launches, not independent measurements of each policy's cache behavior. Gains/losses are timely top-one differences against fast. Top three includes reachable manual choices. Generation-only models are unsupported; a missing daemon is not a zero score.
+
+Linux x86-64, i5-12600H, CPU only, four threads, release, b12977, lxask round4 Q4_K_M (same checksum as below). Measured 11 requests: first including startup 1841.842 ms, remaining mean 517.175 ms.
+
+| Policy | Top 1 / 3 | Display | Wrong | Net keys | Calls | Cancelled | Gained / lost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Fast | 2 / 3 | 4/6 | 2 | 14 | 0 | 0 | 0 / 0 |
+| Conditional | 2 / 3 | 4/6 | 2 | 14 | 2 | 0 | 0 / 0 |
+| + generation lookahead | 2 / 3 | 4/6 | 2 | 14 | 7 | 1 | 0 / 0 |
+| + selection | 1 / 3 | 2/6 | 1 | 12 | 5 | 1 | 0 / 1 |
+| + both | 1 / 3 | 2/6 | 1 | 12 | 10 | 2 | 0 / 1 |
+
+Both launched six idle generations and three selections. No generation was reused; two selections abstained and one was late. **Do not enable by default**: fewer estimated savings despite fewer wrong displays. These timings are not measured user edit intervals or evidence of adoption.
+
 ## Real-model Zsh latency
 
 Run this opt-in benchmark separately from ordinary shell tests. Supply the actual files (no model download); set `LMSUGGEST_LLAMA_SERVER` to the absolute executable if not on `PATH`. It needs Git, Zsh, Python 3 and the b12977 slot log format. It starts a private daemon and a fresh interactive shell per condition. Only synthetic input and history are used. No model answer is accepted or executed.

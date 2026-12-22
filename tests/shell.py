@@ -83,6 +83,8 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(.25)
         if "Reply PATH" in prompt:
             text = "PATH tests/test_{}__unit.py"
+        if '\"prefix\":\"\"' in prompt and 'paired-alpha' in prompt:
+            text = "echo prepared"
         if "1-based index" in prompt:
             text = "99" if "builds explain" in prompt else "2"
         if prompt.endswith("<|cmd|>"):
@@ -289,6 +291,19 @@ def check_lookahead(env, root):
         modes = {row[1]: row for row in (line.split(b'\t') for line in report.splitlines()) if row[0] == b'all'}
         combined = modes[b'work+select+llm']
         assert combined[2] == modes[b'personal'][2] and int(combined[9]) > int(modes[b'personal+llm'][9]) > 0, report
+        def paired(idle, lead, budget='500'):
+            report = subprocess.check_output([BIN, 'eval', '--combined', idle, lead, '--next-ms', budget], env=rules_env, timeout=10)
+            return {line.split()[0]: dict(item.split(b'=') for item in line.split()[1:])
+                    for line in report.splitlines() if line.startswith(b'policy:')}
+        results = paired('10000', '10000')
+        both = results[b'policy:both']
+        assert len(results) == 5 and int(both[b'reused']) and int(both[b'selected']), results
+        assert int(both[b'top1']) > int(results[b'policy:conditional'][b'top1']), results
+        late = paired('0', '150')[b'policy:both']
+        assert late[b'reused'] == late[b'selected'] == b'0', late
+        assert late[b'cancelled'] == late[b'idle_calls'] and late[b'select_calls'] == b'0', late
+        for mode in paired('10000', '10000', '0').values():
+            assert mode[b'shown'] == mode[b'top1'] == mode[b'net_keys'] == b'0', mode
         corpus = subprocess.check_output([BIN, 'eval', '--corpus', '--llm'], env=rules_env, timeout=5)
         assert any(b'llm task=select n=2' in line and b'invalid=1' in line for line in corpus.splitlines()), corpus
         assert b'llm task=abstain n=2' in corpus, corpus

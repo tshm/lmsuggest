@@ -20,6 +20,7 @@ pub const EVAL: &str = "usage: lmsuggest eval HISTORY [--holdout N] [--edit-ms-f
        lmsuggest eval --synthetic [--work MODE] [--next-ms N] [OPTIONS]
        lmsuggest eval --synthetic --work compare
        lmsuggest eval --challenge dev|test [--llm] [--next-ms N]
+       lmsuggest eval --combined IDLE_MS LEAD_MS [--next-ms N]
        lmsuggest eval --corpus [v2] [--llm] [--student FILE | --distill FILE [--licensed-teacher]]
        lmsuggest eval --lora [BASE_ID | --unseen]
        lmsuggest eval --preferences | --dpo
@@ -43,6 +44,9 @@ OPTIONS for HISTORY and --synthetic:
   terllm only generates.
   --lookahead-ms requires --llm or --select; with --select it simulates prefix lead.
 --challenge: separate dev/test workflows measuring conditional generation.
+--combined: five policies on fixed workflows; requires a running ChatML daemon.
+  IDLE_MS is time before typing, LEAD_MS from selector preparation to space.
+  Unlike --select --lookahead-ms this also evaluates generation lookahead.
 --corpus: independent synthetic teacher tasks, copy v1 by default or workflows v2.
   Use options in the order shown. --student reads a matching local int8 file;
   --distill writes a NEW file. --licensed-teacher requires a local ChatML model
