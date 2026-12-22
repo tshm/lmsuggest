@@ -35,7 +35,13 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let idle = u128::from(idle)*1000;
     let lead = u128::from(lead)*1000;
     let deadline = u128::from(budget)*1000;
-    let mut policies = [Policy::default(); 5];
+    let mut policies = [
+        ("fast", false, false, false),
+        ("conditional", true, false, false),
+        ("lookahead", true, true, false),
+        ("selection", true, false, true),
+        ("both", true, true, true),
+    ].map(|settings| (settings, Policy::default()));
     let mut times = Vec::new();
     // Independent sessions: seed only earlier commands. The blank line has a
     // frequent safe successor, so ChatML would not generate without lookahead.
@@ -78,9 +84,8 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             Some(measure(&mut times, || generate(conn, &ctx, &[]))?)
         } else { None };
         let remaining = expected[input.len()..].chars().count();
-        for (i, p) in policies.iter_mut().enumerate() {
-            let ahead = matches!(i, 2 | 4);
-            let selector = matches!(i, 3 | 4);
+        for (settings, p) in &mut policies {
+            let (_, conditional, ahead, selector) = *settings;
             let mut result = fast;
             // Cancellation invalidates the reply immediately. Conservatively
             // charge the slot until completion: socket cancellation doesn't
@@ -96,7 +101,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 result = fast.with_reply(0, input, expected, cached.clone());
                 p.reused += 1;
             } else if let Some((line, us)) = &fallback {
-                if i != 0 && busy.max(rank_us + delay) < deadline {
+                if conditional && busy.max(rank_us + delay) < deadline {
                     p.score.calls += 1;
                     if busy.max(rank_us + delay) + us < deadline {
                         result = fast.with_reply(0, input, expected, line.clone());
@@ -117,7 +122,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         }
     }
     println!("measured_requests={} first_us={} subsequent_mean_us={}", times.len(), times[0], times[1..].iter().sum::<u128>()/(times.len()-1) as u128);
-    for (name,p) in ["fast","conditional","lookahead","selection","both"].into_iter().zip(policies) {
+    for ((name, ..), p) in policies {
         let s = p.score;
         println!("policy:{name} n={} top1={} top3={} shown={} display_pct={:.1} wrong={} net_keys={} calls={} timely_gained={} timely_lost={} idle_calls={} select_calls={} cancelled={} reused={} selected={} abstained={} invalid={}",
             s.cases,s.top1,s.top3,s.shown,100.*s.shown as f64/s.cases as f64,s.wrong,s.saved,s.calls,s.gained,s.lost,p.idle_calls,p.select_calls,p.cancelled,p.reused,p.selected,s.abstained,s.invalid);
