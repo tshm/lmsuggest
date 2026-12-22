@@ -586,9 +586,9 @@ def check_clear_during_execution(env, root):
             delayed.sendall(greeting.rstrip() + b'\tdelayed\t\t\t\n')
             for seq in (b'1', b'2'):
                 first.run('echo delayed-rejection')
-                delayed.sendall(b'track\tdelayed\npredict\tdelayed\t' + seq + b'\t/\techo delayed-\n')
+                delayed.sendall(b'track\tdelayed\tcontrol\npredict\tdelayed\t' + seq + b'\t/\techo delayed-\n')
                 assert b'echo delayed-rejection' in replies.readline()
-                delayed.sendall(b'shown\tdelayed\tunused/project\t123\tcontrol\nprotocol\n')
+                delayed.sendall(b'shown\tdelayed\tunused/project\t123\nprotocol\n')
                 assert replies.readline() == greeting
                 if seq == b'1':
                     cli(env, 'clear')
@@ -1850,6 +1850,80 @@ def check_columns(shell, root):
     assert (root/'list-count').read_text().splitlines() == ['list'] * 3
 
 
+def check_coverage(env, root):
+    home = root/'coverage'
+    home.mkdir()
+    state = home/'state'
+    env = dict(env, HOME=str(home), ZDOTDIR=str(home), LMSUGGEST_HOME=str(state),
+               LMSUGGEST_NO_PTY='1', LMSUGGEST_STATS='1')
+    (home/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
+    (home/'.zshrc').write_text('source "$HOME/../.zshrc"\n')
+    (home/'history').write_text('echo single\necho tie-a\necho tie-b\n')
+
+    def coverage(*args):
+        text = subprocess.check_output([BIN, 'stats', '--coverage', *args], env=env).decode()
+        lines = text.splitlines()
+        return [dict(zip(lines[0].split('\t'), row.split('\t'))) for row in lines[1:] if not row.startswith('#')]
+
+    shell = Shell(env, home)
+    try:
+        # Wait for ZLE on each blank line so queued input cannot coalesce it.
+        inspect(shell, b'buffer=<>')
+        shell.type(b'echo si')
+        shell.wait_for(b'ngle')
+        shell.type(b'\x0c')
+        shell.wait_for(b'ngle')
+        shell.type(b'\x1b[C')
+        inspect(shell, b'buffer=<echo single> ghost=<>')
+        shell.run('')
+        inspect(shell, b'buffer=<>')
+        shell.type(b'never-stored-xyz')
+        shell.wait_for(b'never-stored-xyz')
+        inspect(shell, b'buffer=<never-stored-xyz> ghost=<>')
+        shell.type(b'\x03')
+        shell.wait_for(b'AS> ')
+        inspect(shell, b'buffer=<>')
+        row, = coverage()
+        assert (row['opportunities'], row['displayed'], row['coverage'], row['net_saved'],
+                row['net_per_opportunity']) == ('5', '1', '20.0%', '3', '0.600'), row
+        shell.type(b'echo tie-')
+        shell.wait_for(b'echo tie-')
+        time.sleep(.05)
+        for suffix in (b'a', b'b', b'a'):
+            shell.type(b'\x18\x0e')
+            shell.wait_for(suffix)
+        shell.type(b'\x03')
+        shell.wait_for(b'AS> ')
+        inspect(shell, b'buffer=<>')
+        before, = coverage('--periods', '--config')
+        assert before['opportunities'] == '7' and before['displayed'] == '2', before
+        assert before['net_saved'] == '-3' and before['policy'] == 'control', before
+        shell.run('echo secret-value')
+        shell.run('lmsuggest-pause')
+        shell.run('echo paused')
+        shell.run('lmsuggest-resume')
+        assert coverage('--config', '--periods') == [before]
+        shell.run('lmsuggest-pause')
+        shell.close()
+        shell = Shell(dict(env, LMSUGGEST_STATS='0'), home)
+        shell.run('true')
+        shell.close()
+        shell = Shell(dict(env, LMSUGGEST_PRIVATE_COMMANDS='echo', LMSUGGEST_SELECT='1'), home)
+        shell.run('echo private')
+        assert coverage('--periods', '--config') == [before]
+        inspect(shell, b'buffer=<>')
+        shell.run('true')
+        rows = coverage('--config')
+        assert {r['policy'] for r in rows} == {'control', 'selection'}, rows
+        with sqlite3.connect(state/'history.sqlite3') as db:
+            assert 'never-stored-xyz' not in '\n'.join(db.iterdump())
+        cli(env, 'clear')
+        assert not coverage('--periods')
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_stats(env, root):
     root.mkdir()
     state = root/'state'
@@ -2109,7 +2183,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15', 'hello-v16', 'hello-v17'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15', 'hello-v16', 'hello-v17', 'hello-v18'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))
@@ -2182,6 +2256,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert ('echo preexisting argument', 0) in captured, captured
         assert ('echo excluded-history-line', 0) not in captured, captured
         assert b'No displays' in cli(env, 'stats').stdout
+        check_coverage(env, root)
         check_stats(env, root/'metrics')
         check_refresh(env, root/'refresh')
         check_patterns(env, root/'patterns')

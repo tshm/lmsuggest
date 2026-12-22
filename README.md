@@ -224,6 +224,10 @@ Replay scores each command before learning it. It never executes commands or upd
 
 ## Usage statistics (opt-in)
 
+`lmsuggest stats --coverage` counts each eligible prediction request, including the initial blank line, as one opportunity. Edits can start new requests. Cancellation before display counts as a miss. Redraws, late results and cycling do not start requests; one or more visible suggestions count as one displayed opportunity. `coverage` is the displayed percentage. `net_per_opportunity` divides net saved keys across all views by all opportunities, including misses.
+
+Add `--periods` for UTC days or `--config` for model family, active adapter version (0 means off), work mode and policy at line start. Combine both for daily comparisons. These are settings, not attribution to the displayed candidate. Counts are committed only on eligible execution or abandonment; private, paused and pre-upgrade activity is unmeasured.
+
 A work mode ending in `:structure` identifies structural fallback instead of embedding matches.
 
 `lmsuggest stats --config` groups displays by contributing model, applied adapter version, shell work mode and policy. Model IDs use the model family and a local file metadata fingerprint, not paths or contents. Replacing or copying a file can change its ID. `disabled` means off, `unused` means enabled but not involved in that display, and `unknown` means missing attribution. Legacy displays are counted separately. Compare acceptance, correction cost, net keys and p95; groups below 20 displays are flagged. Different workloads can skew comparisons.

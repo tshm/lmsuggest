@@ -155,6 +155,7 @@ struct Request {
     lines: Vec<String>,
     alternatives: Vec<String>,
     filter: Option<ShellFilter>,
+    displayed: bool,
     selected: Option<String>,
     revision: usize,
     cycles: usize,
@@ -316,7 +317,7 @@ struct Session {
     selecting: Option<String>,
     prepared: Option<(String, String)>,
     capture: Option<(String, (String, bool))>,
-    views: Option<Vec<stats::View>>,
+    tracking: Option<stats::Tracking>,
     model_id: Option<u64>,
     ranked_adapter: AdapterUse,
     explanation: Option<Explanation>,
@@ -360,7 +361,7 @@ impl Session {
         self.cancel();
         self.idle = LookaheadStats::default();
         self.capture = None;
-        self.views = None;
+        self.tracking = None;
         self.model_id = None;
         self.ranked_adapter = AdapterUse::Unknown;
         self.explanation = None;
@@ -594,14 +595,27 @@ impl State {
                 writeln!(&*conn, "ineligible={} cancelled={} late={} mismatch={} fast={} reused={}",
                     total.ineligible, total.cancelled, total.late, total.mismatch, total.fast, total.reused)?;
             }
-            ["track", sid] => {
+            ["track", sid, policy] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
-                    s.views = Some(Vec::new());
+                    let policy = match *policy {
+                        "control" => "control", "lookahead" => "lookahead",
+                        "selection" => "selection", "both" => "both",
+                        _ => return Err("invalid stats policy".into()),
+                    };
+                    let model = if self.worker.is_none() { "disabled" }
+                        else if model::terllm() { "terllm" } else { "chatml" };
+                    let work = match s.work.mode.as_str() {
+                        "" => "disabled", mode if Workflows::supported(mode) => mode, _ => "unknown",
+                    };
+                    s.tracking = Some(stats::Tracking {
+                        policy, model, adapter: self.active.as_ref().map_or(0, |a| a.version),
+                        work: work.into(), day: now() / 86400, ..Default::default()
+                    });
                 }
             }
-            ["shown", sid, source, micros, policy] => {
+            ["shown", sid, source, micros] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
-                    let Some(views) = s.views.as_mut() else { return Ok(()) };
+                    let (Some(track), Some(request)) = (&mut s.tracking, &mut s.request) else { return Ok(()) };
                     let (method, source) = source.split_once('/').ok_or("missing retrieval method")?;
                     let method = Retrieval::parse(method).ok_or("unknown retrieval method")?;
                     let source = Source::parse(source).ok_or("unknown source")?;
@@ -624,24 +638,24 @@ impl State {
                         _ => "unused".into(),
                     };
                     view.work = s.work.stats_mode(method);
-                    view.policy = match *policy {
-                        "control" => "control", "lookahead" => "lookahead",
-                        "selection" => "selection", "both" => "both",
-                        _ => return Err("invalid stats policy".into()),
-                    };
-                    views.push(view);
+                    view.policy = track.policy;
+                    if !request.displayed {
+                        request.displayed = true;
+                        track.displayed += 1;
+                    }
+                    track.views.push(view);
                 }
             }
             ["action", sid, index, event, chars] => {
-                if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.as_mut()) {
-                    if let Some(view) = views.get_mut(index.parse::<usize>()?) {
+                if let Some(track) = self.sessions.get_mut(*sid).and_then(|s| s.tracking.as_mut()) {
+                    if let Some(view) = track.views.get_mut(index.parse::<usize>()?) {
                         view.update(event, chars.parse()?);
                     }
                 }
             }
             ["abandon", sid] => {
-                if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.take()) {
-                    self.store.record_views(&views, true)?;
+                if let Some(track) = self.sessions.get_mut(*sid).and_then(|s| s.tracking.take()) {
+                    self.store.record_views(&track, true)?;
                 }
             }
             ["cancel", sid] => {
@@ -702,7 +716,7 @@ impl State {
                 let last = prior.filter(|e| e.event.status == 0);
                 let previous = last.map(|e| e.event.command.as_str());
                 let status = status.parse()?;
-                let views = s.views.take();
+                let tracking = s.tracking.take();
                 // Only the shell sees alias expansion. Lack of permission is a
                 // learning boundary on both sides, not a missing success label.
                 let eligible = run.permission == Permission::Eligible && !is_ssh(line);
@@ -799,8 +813,8 @@ impl State {
                         predict::columns::observe(&self.store, root, &source.event, &event)?;
                     }
                 }
-                if let Some(views) = views {
-                    self.store.record_views(&views, false)?;
+                if let Some(track) = tracking {
+                    self.store.record_views(&track, false)?;
                 }
                 self.recent.push_front(Observed {
                     sid: sid.to_string(),
@@ -816,6 +830,7 @@ impl State {
             ["gap", sid] | ["finish", sid, ..] => {
                 if let Some(session) = self.sessions.get_mut(*sid) {
                     session.execution = None;
+                    session.tracking = None;
                     session.cancel();
                     session.gap = true;
                     session.choice = None;
@@ -953,6 +968,7 @@ impl State {
                 s.select_next = select_next;
                 s.prepared = prepared;
                 s.lookahead = cached;
+                if let Some(track) = &mut s.tracking { track.opportunities += 1; }
                 s.request = Some(Request {
                     id: id.to_string(),
                     input: input.to_string(),
@@ -962,6 +978,7 @@ impl State {
                     lines: Vec::new(),
                     alternatives: Vec::new(),
                     filter: kind.ends_with("-filter").then(ShellFilter::default),
+                    displayed: false,
                     selected: None,
                     revision: 0,
                     cycles: 0,
@@ -1005,7 +1022,7 @@ impl State {
         let (mut choices, filtered, from_column) = fast.live_ranking(
             &ctx, &self.patterns, &session.work, self.active.as_ref().filter(|_| !explicit), self.trial.as_ref(),
         )?;
-        if !explicit && session.views.is_some() {
+        if !explicit && session.tracking.is_some() {
             session.ranked_adapter = match (&self.active, choices.first().and_then(|c| c.rank.adapter)) {
                 (None, _) => AdapterUse::Disabled,
                 (Some(_), None) => AdapterUse::Unused,
@@ -1055,7 +1072,7 @@ impl State {
             .is_some_and(|(line, _)| model_allowed(&r.input, &llm(line.clone())));
         let speculative = !allowed && !more && session.prepare && last.is_some_and(|e| e.event.cwd == r.cwd)
             && prepare_on_blank(&ctx, &choices, filtered, from_column);
-        if r.input.is_empty() && session.prepare && session.views.is_some() && !explicit && session.idle.job != IdleJob::Counted {
+        if r.input.is_empty() && session.prepare && session.tracking.is_some() && !explicit && session.idle.job != IdleJob::Counted {
             session.idle.job = if (allowed || speculative) && self.worker.is_some() {
                 IdleJob::Pending
             } else { IdleJob::Ineligible };
@@ -1487,7 +1504,7 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
             continue;
         };
         s.running = None;
-        if s.views.is_some() { s.model_id = model.stats_id(); }
+        if s.tracking.is_some() { s.model_id = model.stats_id(); }
         if let Some(request) = &mut s.request {
             request.more_pending = false;
         }

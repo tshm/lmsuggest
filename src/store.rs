@@ -284,6 +284,11 @@ impl Store {
                  shown INTEGER, accepted INTEGER, correction INTEGER, net_saved INTEGER,
                  PRIMARY KEY(day,model,adapter,work,policy,micros)
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS usage_coverage(
+                 day TEXT, model TEXT, adapter INTEGER, work TEXT, policy TEXT,
+                 opportunities INTEGER, displayed INTEGER, net_saved INTEGER,
+                 PRIMARY KEY(day,model,adapter,work,policy)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS usage_cost(
                  source TEXT PRIMARY KEY, measured INTEGER, correction INTEGER, net_saved INTEGER
              ) WITHOUT ROWID;
@@ -529,6 +534,7 @@ impl Store {
             "PRAGMA synchronous=FULL;
             BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage; DELETE FROM usage_cost;
             DELETE FROM usage_day; DELETE FROM usage_config; DELETE FROM usage_config_day;
+            DELETE FROM usage_coverage;
             DELETE FROM output_examples; DELETE FROM templates;
             DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters; DELETE FROM preference_history;
             UPDATE activation SET current=0,previous=0;

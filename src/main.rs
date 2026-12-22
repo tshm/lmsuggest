@@ -152,7 +152,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v18";
+const PROTOCOL: &str = "hello-v19";
 const SSH_TOOLS: &[&str] = &["ssh", "ssh-copy-id", "mosh", "scp", "sftp"];
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
@@ -233,8 +233,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             && !matches!(&args[1..], [_, action] if action == "begin")
             && !matches!(&args[1..], [_, action, _, _, _] if action == "end") =>
             return Err("usage: lmsuggest pane BACKEND [begin | end MARK SESSION SEQ]".into()),
-        "stats" if args[1..] == ["--periods"] || args[1..] == ["--config"]
-            || args[1..] == ["--periods", "--config"] || args[1..] == ["--config", "--periods"] => {}
+        "stats" if args[1..].iter().enumerate().all(|(i, flag)| {
+            matches!(flag.as_str(), "--periods" | "--config" | "--coverage") && !args[1..i+1].contains(flag)
+        }) => {}
         "stats" if args[1..] == ["--lookahead"] => {
             let mut conn = UnixStream::connect(socket())?;
             conn.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -309,6 +310,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
             print!("{}", match args.get(1).map(String::as_str) {
+                _ if args.iter().any(|a| a == "--coverage") =>
+                    db.coverage(args.iter().any(|a| a == "--periods"), args.iter().any(|a| a == "--config"))?,
                 Some("--periods") if args.len() == 2 => db.periods()?,
                 Some("--config" | "--periods") => db.configs(args.len() == 3)?,
                 _ => db.stats()?,

@@ -257,14 +257,7 @@ _as_show() {
     _AS_VIEWS[_AS_POS]=$_AS_COUNT
     (( ++_AS_COUNT ))
     local -i elapsed=$(( (EPOCHREALTIME - _AS_STARTED) * 1000000 ))
-    local policy=control
-    if [[ ${LMSUGGEST_LOOKAHEAD-0} == 1 ]]; then
-      policy=lookahead
-      [[ ${LMSUGGEST_SELECT-0} == 1 ]] && policy=both
-    elif [[ ${LMSUGGEST_SELECT-0} == 1 ]]; then
-      policy=selection
-    fi
-    _as_send shown $_AS_SESSION "${_AS_SOURCE[_AS_POS]%%:*}" "$elapsed" "$policy"
+    _as_send shown $_AS_SESSION "${_AS_SOURCE[_AS_POS]%%:*}" "$elapsed"
   fi
 }
 # A widget can return to the same logical path via a retargeted symlink.
@@ -307,7 +300,14 @@ _as_init() {
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.
     (( _AS_ABANDON )) && _as_send abandon $_AS_SESSION
     _AS_COUNT=0 _AS_ABANDON=0
-    _as_send track $_AS_SESSION
+    local policy=control
+    if [[ ${LMSUGGEST_LOOKAHEAD-0} == 1 ]]; then
+      policy=lookahead
+      [[ ${LMSUGGEST_SELECT-0} == 1 ]] && policy=both
+    elif [[ ${LMSUGGEST_SELECT-0} == 1 ]]; then
+      policy=selection
+    fi
+    _as_send track $_AS_SESSION "$policy"
   fi
   _AS_DIRTY=1
   _as_refresh

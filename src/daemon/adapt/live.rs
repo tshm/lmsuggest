@@ -8,7 +8,7 @@ enum Policy {
 }
 
 pub(in crate::daemon) struct Active {
-    version: i64,
+    pub(in crate::daemon) version: i64,
     pub(in crate::daemon) kind: String,
     policy: Policy,
 }

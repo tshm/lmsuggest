@@ -700,7 +700,7 @@ fn speculative_work_yields_to_interactive_requests_in_another_shell() {
         state.message(&conn, &[crate::PROTOCOL, sid, "", "", ""]).unwrap();
     }
     permitted_message(&mut state, &conn, &["finish", "a", "1", "/", "0", "echo hello", "typed", "", "", "", "1"]);
-    state.message(&conn, &["track", "a"]).unwrap();
+    state.message(&conn, &["track", "a", "control"]).unwrap();
     state.message(&conn, &["predict", "a", "1", "/", ""]).unwrap();
     let Work::Predict(idle) = jobs.try_recv().unwrap() else { panic!() };
     state.message(&conn, &["capture", "a", "1", r#""hello""#]).unwrap();

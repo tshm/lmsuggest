@@ -81,7 +81,7 @@ pub fn usage_error(cmd: &str) -> String {
 
 pub fn detail(cmd: &str) -> Result<(), &'static str> {
     match cmd {
-        "stats" => println!("usage: lmsuggest stats [[--periods] [--config] | --lookahead]\nBy source, UTC day and policy, model/adapter/work mode, or lookahead outcomes in active shells only.\nCombine --periods --config for daily configuration and retrieval results.\nRequires LMSUGGEST_STATS=1 before Zsh initialization for collection."),
+        "stats" => println!("usage: lmsuggest stats [[--periods] [--config] [--coverage] | --lookahead]\nBy source, UTC day and policy, model/adapter/work mode, or lookahead outcomes in active shells only.\nCombine --periods --config for daily configuration and retrieval results.\n--coverage reports display rate and net keys per prediction request, including misses.\nRequires LMSUGGEST_STATS=1 before Zsh initialization for collection."),
         "eval" => println!("{EVAL}\n\n{REPLAY}"),
         "learn" => println!("{LEARN}\n\nConsent is prospective and separate for typed successes (lora), explicit\ncomparisons (preferences) and saved project templates (patterns). Turning a\npurpose off deletes its learning data and derived versions.\n\nExamples:\n  lmsuggest learn lora on\n  lmsuggest learn preferences off\n  lmsuggest learn patterns on"),
         "adapter" => println!("{ADAPTER}\n\nList compatibility and evaluation results. Use a positive, eligible VERSION\nwith matching consent and base. Disable selects the base; rollback swaps\nthe current and previous selections.\n\nExamples:\n  lmsuggest adapter list\n  lmsuggest adapter use 2\n  lmsuggest adapter rollback"),

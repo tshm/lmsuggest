@@ -1,6 +1,19 @@
 use super::{params, Result, Source, Store};
 use std::fmt::Write;
 
+// Discard the whole line if it turns out to be private. No buffers or request IDs.
+#[derive(Default)]
+pub struct Tracking {
+    pub day: u64,
+    pub policy: &'static str,
+    pub model: &'static str,
+    pub adapter: i64,
+    pub work: String,
+    pub opportunities: usize,
+    pub displayed: usize,
+    pub views: Vec<View>,
+}
+
 // One entry per displayed candidate, kept only until the line is finished.
 pub struct View {
     pub policy: &'static str,
@@ -53,12 +66,11 @@ impl View {
 }
 
 impl Store {
-    pub fn record_views(&self, views: &[View], abandoned: bool) -> Result<()> {
-        if views.is_empty() {
-            return Ok(());
-        }
+    pub fn record_views(&self, track: &Tracking, abandoned: bool) -> Result<()> {
+        if track.opportunities == 0 { return Ok(()); }
         let tx = self.0.unchecked_transaction()?;
-        {
+        let mut net_saved = 0;
+        if !track.views.is_empty() {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO usage VALUES(?1,?2,1,?3='full',?3='partial',?3='reject',?4,?5)
                  ON CONFLICT(source,micros) DO UPDATE SET
@@ -82,16 +94,52 @@ impl Store {
                  ON CONFLICT(day,model,adapter,work,policy,micros) DO UPDATE SET shown=shown+1,
                  accepted=accepted+excluded.accepted, correction=correction+excluded.correction,
                  net_saved=net_saved+excluded.net_saved")?;
-            for v in views {
+            for v in &track.views {
                 insert.execute(params![v.source, v.micros, v.action, v.edited, v.saved])?;
                 let discarded = if abandoned { v.inserted } else { 0 };
                 let net = v.saved - discarded - v.correction;
+                net_saved += net;
                 cost.execute(params![v.source, v.correction, net])?;
                 daily.execute(params![v.day, v.policy, v.micros, v.action, v.edited, v.correction, net])?;
                 config.execute(params![v.model, v.adapter, v.work, v.policy, v.micros, v.action, v.correction, net, v.day])?;
             }
         }
+        tx.execute(
+            "INSERT INTO usage_coverage VALUES(date(?1*86400,'unixepoch'),?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(day,model,adapter,work,policy) DO UPDATE SET
+             opportunities=opportunities+excluded.opportunities,
+             displayed=displayed+excluded.displayed,net_saved=net_saved+excluded.net_saved",
+            params![track.day, track.model, track.adapter, track.work, track.policy,
+                    track.opportunities, track.displayed, net_saved])?;
         tx.commit()
+    }
+
+    pub fn coverage(&self, daily: bool, config: bool) -> Result<String> {
+        let mut query = self.0.prepare(
+            "SELECT CASE WHEN ?1 THEN day END, CASE WHEN ?2 THEN model END,
+                    CASE WHEN ?2 THEN adapter END, CASE WHEN ?2 THEN work END, policy,
+                    sum(opportunities), sum(displayed), sum(net_saved)
+             FROM usage_coverage GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5")?;
+        let mut rows = query.query([daily, config])?;
+        let mut out = String::new();
+        if daily { out.push_str("utc_day\t"); }
+        if config { out.push_str("model_family\tadapter_version\twork\t"); }
+        out.push_str("policy\topportunities\tdisplayed\tcoverage\tnet_saved\tnet_per_opportunity\n");
+        while let Some(row) = rows.next()? {
+            if daily { write!(out, "{}\t", row.get::<_, String>(0)?).unwrap(); }
+            if config {
+                write!(out, "{}\t{}\t{}\t", row.get::<_, String>(1)?,
+                       row.get::<_, i64>(2)?, row.get::<_, String>(3)?).unwrap();
+            }
+            let policy: String = row.get(4)?;
+            let n: i64 = row.get(5)?;
+            let displayed: i64 = row.get(6)?;
+            let net: i64 = row.get(7)?;
+            writeln!(out, "{policy}\t{n}\t{displayed}\t{:.1}%\t{net}\t{:.3}",
+                     100. * displayed as f64 / n as f64, net as f64 / n as f64).unwrap();
+        }
+        out.push_str("# Legacy and missing periods are unmeasured, not zero. Excludes pre-coverage displays.\n");
+        Ok(out)
     }
 
     pub fn configs(&self, daily: bool) -> Result<String> {
@@ -203,6 +251,13 @@ fn weighted_latency_and_net_keys() {
     let db = Store::open(std::path::Path::new(":memory:")).unwrap();
     db.0.execute("INSERT INTO usage VALUES('project',250,1,1,0,0,1,8)", []).unwrap();
     assert!(db.stats().unwrap().contains("100.0%\t0\tNA\tNA"));
+    assert!(db.coverage(false, false).unwrap().lines().nth(1).unwrap().starts_with("# Legacy"));
+    let record = |views: Vec<View>, abandoned| {
+        db.record_views(&Tracking {
+            opportunities: views.len(), displayed: views.len(), policy: views[0].policy,
+            day: views[0].day, views, ..Default::default()
+        }, abandoned).unwrap();
+    };
     let mut views: Vec<_> = (1..=20).map(|n| View::new(Source::History, n * 1000)).collect();
     views[0].update("cycle", 0);
     views[0].update("full", 8);
@@ -210,14 +265,15 @@ fn weighted_latency_and_net_keys() {
     views[1].update("partial", 4);
     views[2].update("reject", 0);
     for v in &mut views { v.day = 1; v.model = "disabled".into(); }
-    db.record_views(&views, false).unwrap();
-    db.record_views(&[View::new(Source::Model, 300), View::new(Source::Model, 300)], false).unwrap();
+    record(views, false);
+    record(vec![View::new(Source::Model, 300), View::new(Source::Model, 300)], false);
     let mut v = View::new(Source::Context, 300);
     v.day = 1;
     v.policy = "both";
     v.update("full", 8);
     v.update("edited", 2);
-    db.record_views(&[v], true).unwrap();
+    record(vec![v], true);
+    assert!(db.coverage(true, false).unwrap().contains("1970-01-02\tboth\t1\t1\t100.0%\t-3\t-3.000"));
     let configs = db.configs(false).unwrap();
     assert!(configs.contains("disabled\tunknown\tunknown\tcontrol\t20\t10.0%\t0\t7\t19.000\tdescriptive"), "{configs}");
     assert!(configs.contains("unknown\tunknown\tunknown\tboth\t1\t100.0%\t2\t-3\t0.300\tinsufficient"));
@@ -232,7 +288,7 @@ fn weighted_latency_and_net_keys() {
     let mut changed = View::new(Source::History, 2000);
     changed.model = "disabled".into();
     changed.day = 2;
-    db.record_views(&[changed], false).unwrap();
+    record(vec![changed], false);
     let daily = db.configs(true).unwrap();
     assert!(daily.contains("1970-01-02\tdisabled\tunknown\tunknown\tcontrol\t20\t10.0%\t0\t7\t19.000\tdescriptive"), "{daily}");
     assert!(daily.contains("1970-01-03\tdisabled\tunknown\tunknown\tcontrol\t1\t0.0%\t0\t0\t2.000\tinsufficient"), "{daily}");
@@ -242,7 +298,7 @@ fn weighted_latency_and_net_keys() {
     let mut current = View::new(Source::Personal, 700);
     current.work = "both:structure".into();
     current.model = "disabled".into();
-    db.record_views(&[current], false).unwrap();
+    record(vec![current], false);
     let totals = db.configs(false).unwrap();
     assert!(totals.contains("both:unknown\tcontrol\t1\t100.0%"), "{totals}");
     assert!(totals.contains("both:structure\tcontrol\t1\t0.0%"), "{totals}");
