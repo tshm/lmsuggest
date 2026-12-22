@@ -267,18 +267,19 @@ _as_show() {
     _as_send shown $_AS_SESSION "${_AS_SOURCE[_AS_POS]%%:*}" "$elapsed" "$policy"
   fi
 }
+# A widget can return to the same logical path via a retargeted symlink.
+# Keep _AS_CWD intact until the executing command's finish event.
+_as_chpwd() { _AS_PWD=''; }
 _as_refresh() {
-  # A widget can change directory without accepting or editing the line.
-  if [[ $PWD != "$_AS_PWD" ]]; then
-    _AS_PWD=$PWD _AS_CWD=${PWD:P}
-    _AS_DIRTY=1
-    _as_clear
-  fi
   # Coalesce a paste or queued burst. Never display a stale suffix mid-edit.
   if (( PENDING || KEYS_QUEUED_COUNT )); then
     (( _AS_DIRTY )) || _as_clear
     _AS_DIRTY=1
     return 0
+  fi
+  if [[ $PWD != "$_AS_PWD" ]]; then
+    _AS_PWD=$PWD _AS_CWD=${PWD:P}
+    _AS_DIRTY=1
   fi
   if (( _AS_DIRTY )) || [[ $BUFFER != $_AS_PREFIX || $CURSOR != ${_AS_CURSOR-} ]]; then
     _as_clear
@@ -475,6 +476,7 @@ _as_install_redraw() {
     zle -N zle-line-pre-redraw _as_refresh
   fi
 }
+chpwd_functions+=(_as_chpwd)
 preexec_functions+=(_as_before)
 precmd_functions=(_as_after _as_install_redraw $precmd_functions)
 zshexit_functions+=(_as_exit_hook)

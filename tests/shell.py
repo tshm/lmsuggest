@@ -1357,6 +1357,8 @@ def check_branches(env, root):
         # Queue an old-directory reply and try accepting before the next redraw.
         shell.run('function jump { _as_send predict $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"; '
                   'builtin cd away && _as_accept; }; zle -N jump; bindkey "^Xj" jump')
+        shell.run('function revisit { local dest=$PWD; cd / && cd "$dest" && _as_accept; }; '
+                  'zle -N revisit; bindkey "^Xr" revisit')
         shell.run("function scope { print -l ID job-$2; }")
         shell.run('scope list local')
         shell.run('cd ..')
@@ -1380,6 +1382,11 @@ def check_branches(env, root):
         shell.type(b'\x18j')
         shell.wait_for(b'foreign')
         inspect(shell, b'buffer=<scope logs job-> ghost=<foreign>')
+        (sub/'away').unlink()
+        (sub/'away').symlink_to(sub)
+        shell.type(b'\x18r')
+        shell.wait_for(b'local')
+        inspect(shell, b'buffer=<scope logs job-> ghost=<local>')
         shell.run('\x15cd ' + str(sub))
         local_job(shell)
         shell.run('\x15')
