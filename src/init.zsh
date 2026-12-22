@@ -13,6 +13,8 @@ if [[ -z $_AS_TOKEN && -t 0 && -t 1 && -z ${ZSH_EXECUTION_STRING-} && ${LMSUGGES
     _AS_PANE=tmux
   elif [[ ${HERDR_ENV-} == 1 ]]; then
     _AS_PANE=herdr
+  elif [[ -n ${HC_TERMINAL_ID-} || -n ${HC_TERMINAL_SOCKET-} ]]; then
+    _AS_PANE=hc
   elif [[ -n ${KITTY_WINDOW_ID-} || $TERM == xterm-kitty ]]; then
     _AS_PANE=kitty
   elif [[ -n ${WEZTERM_PANE-} || ${TERM_PROGRAM-} == WezTerm ]]; then

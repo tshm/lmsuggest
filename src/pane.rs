@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::env;
 use std::io::{self, BufRead, Read};
+use std::os::unix::fs::FileTypeExt;
 use std::process::{Command, Stdio};
 
 fn snapshot(backend: &str, probe: bool) -> io::Result<String> {
@@ -23,6 +24,19 @@ fn snapshot(backend: &str, probe: bool) -> io::Result<String> {
         "herdr" => {
             cmd.args(["herdr", "pane", "read", &var("HERDR_PANE_ID")?])
                 .args(["--raw", "--source", "recent-unwrapped", "--lines", "128"]);
+        }
+        "hc" => {
+            // Herdr Desktop: pin the local Core socket, not the CLI's default session.
+            let socket = var("HC_TERMINAL_SOCKET")?;
+            let id = var("HC_TERMINAL_ID")?;
+            if !socket.starts_with('/')
+                || !id.starts_with('t') || id.len() == 1
+                || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+                || !std::fs::metadata(&socket)?.file_type().is_socket()
+            {
+                return Err(missing());
+            }
+            cmd.env("HC_SOCKET", socket).args(["hc", "read", &id, "--lines", "128"]);
         }
         "kitty" => {
             // Never send remote-control requests via the TTY or prompt for permission.

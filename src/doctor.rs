@@ -70,6 +70,7 @@ pub fn run() {
             "pty" => ("capture (pty)", None),
             "tmux" => ("capture (tmux)", Some("tmux")),
             "herdr" => ("capture (herdr)", Some("herdr")),
+            "hc" => ("capture (herdr-core)", Some("hc")),
             "kitty" => ("capture (kitty)", Some("kitten")),
             "wezterm" => ("capture (wezterm)", Some("wezterm")),
             _ => ("capture", None),

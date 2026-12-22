@@ -65,7 +65,7 @@ eval "$(lmsuggest init zsh)"
 
 Open a new terminal. Zsh starts the background service and checks once for native pane access in tmux, Herdr, Kitty and WezTerm. This keeps automatic titles and foreground process detection working without a nested pseudoterminal (PTY). Other terminals use the PTY wrapper by default.
 
-Native capture requires `timeout` and the terminal's CLI. Kitty needs an existing local remote-control socket with permission to read text; WezTerm needs its local Unix socket. lmsuggest doesn't change permissions, titles or existing tmux pipes. If access is unavailable, suggestions continue without terminal output.
+Native capture requires `timeout` and the terminal's CLI. Herdr Desktop uses `hc` (Herdr Core); the Herdr TUI uses `herdr`. Kitty needs an existing local remote-control socket with permission to read text; WezTerm needs its local Unix socket. lmsuggest doesn't change permissions, titles or existing tmux pipes. If access is unavailable, suggestions continue without terminal output.
 
 **Try it:** In a directory with exactly one subdirectory, run `ls`. Then type `cd` followed by a space. You should see the subdirectory name after the cursor.
 

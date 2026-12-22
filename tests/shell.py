@@ -2283,7 +2283,7 @@ def main(root):
                LMSUGGEST_HOME=str(state), LMSUGGEST_MODEL=str(root/'absent'),
                PATH=f'{BIN.parent}:{os.environ["PATH"]}')
     for key in ('TMUX', 'TMUX_PANE', 'HERDR_ENV', 'HERDR_PANE_ID', 'KITTY_WINDOW_ID',
-                'WEZTERM_PANE', 'TERM_PROGRAM'):
+                'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'WEZTERM_PANE', 'TERM_PROGRAM'):
         env.pop(key, None)
     env.pop('LMSUGGEST_NO_PTY', None)
     env.pop('LMSUGGEST_PTY', None)
@@ -2482,9 +2482,12 @@ zle -N zle-line-pre-redraw track_redraw
         check_doctor(env, root)
         # Multiplexers derive automatic titles from the outer PTY's foreground job.
         for mux in ({'TMUX': '/tmp/tmux-test,1,0'}, {'HERDR_ENV': '1'},
+                    {'HC_TERMINAL_ID': 't1', 'HC_TERMINAL_SOCKET': str(root/'missing.sock'),
+                     'TERM_PROGRAM': 'ghostty'},
                     {'TERM': 'xterm-kitty'}, {'TERM_PROGRAM': 'WezTerm'}):
             shell = Shell(dict(env, **mux), root)
             try:
+                assert os.tcgetpgrp(shell.fd) == shell.pid, mux
                 shell.run('cd ..')
                 foreground = Path(f'/proc/{os.tcgetpgrp(shell.fd)}')
                 assert (foreground/'cwd').resolve() == root.parent, mux
