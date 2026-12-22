@@ -1285,7 +1285,8 @@ def check_stats(env, root):
             assert 'mycli logs 927' not in dump
         cli(env, 'clear')
         assert b'No displays' in cli(env, 'stats').stdout
-        assert b'unmeasured' in subprocess.check_output([BIN, 'stats', '--periods'], env=env)
+        cleared = subprocess.check_output([BIN, 'stats', '--periods'], env=env).splitlines()
+        assert not [line for line in cleared if line[:1].isdigit()], cleared
         shell = Shell(env, root)
         try:
             # Keep output-derived candidates out of these project-history counts.
