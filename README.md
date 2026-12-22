@@ -247,6 +247,8 @@ Each Zsh filters complete suggestions against its own `HISTORY_IGNORE` and `LMSU
 
 Predictions run locally. By default, lmsuggest imports your Zsh history on the first connection. It saves command history and prediction statistics in `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. It doesn't persist raw terminal output or input you haven't executed.
 
+Import skips undecodable commands including their continuation lines. `lmsuggest doctor` distinguishes skipped lines from a read error that stopped the import, without showing history text. `clear` removes these warnings without retrying the import.
+
 **Run `lmsuggest-pause` before working with sensitive information.** Automatic filters can't catch every secret. Pausing lmsuggest doesn't stop Zsh from saving its own history.
 
 | Command | Action |

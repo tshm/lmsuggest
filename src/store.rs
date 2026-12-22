@@ -198,9 +198,14 @@ impl std::fmt::Display for Rank {
     }
 }
 
+pub(crate) enum HistoryLine {
+    Text(String),
+    Invalid { continued: bool },
+}
+
 // Zsh history can encode a byte as Meta followed by that byte XOR 32.
 // Prefer plain UTF-8 when reading exported history.
-pub(crate) fn history_lines(reader: impl BufRead) -> impl Iterator<Item = std::io::Result<String>> {
+pub(crate) fn history_lines(reader: impl BufRead) -> impl Iterator<Item = std::io::Result<HistoryLine>> {
     reader.split(b'\n').map(|row| {
         let mut bytes = row?;
         if bytes.last() == Some(&b'\r') { bytes.pop(); }
@@ -216,10 +221,13 @@ pub(crate) fn history_lines(reader: impl BufRead) -> impl Iterator<Item = std::i
                 meta = false;
                 kept += 1;
             }
-            if meta { return Err(std::io::ErrorKind::InvalidData.into()); }
+            if meta { return Ok(HistoryLine::Invalid { continued: false }); }
             bytes.truncate(kept);
         }
-        String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        Ok(match String::from_utf8(bytes) {
+            Ok(text) => HistoryLine::Text(text),
+            Err(e) => HistoryLine::Invalid { continued: e.as_bytes().ends_with(b"\\") },
+        })
     })
 }
 
@@ -315,23 +323,45 @@ impl Store {
     pub fn seed(&mut self, path: &str) -> Result<()> {
         let tx = self.0.transaction()?;
         if tx.execute("INSERT OR IGNORE INTO settings VALUES ('seeded')", [])? == 1 {
-            if let Ok(file) = std::fs::File::open(path) {
-                if file.metadata().is_ok_and(|m| m.is_file()) {
+            let mut invalid = false;
+            let mut failed = false;
+            match std::fs::File::open(path) {
+                Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => {
                     let mut insert = tx.prepare("INSERT INTO history(line,stamp) VALUES(?,?)")?;
                     let mut continued = false;
-                    for row in history_lines(BufReader::new(file)).map_while(std::result::Result::ok)
-                    {
-                        if let Some((stamp, line)) = history_entry(&row, &mut continued) {
-                            insert.execute(params![line, stamp])?;
+                    for row in history_lines(BufReader::new(file)) {
+                        match row {
+                            Ok(HistoryLine::Text(text)) => {
+                                if let Some((stamp, line)) = history_entry(&text, &mut continued) {
+                                    insert.execute(params![line, stamp])?;
+                                }
+                            }
+                            Ok(HistoryLine::Invalid { continued: next }) => {
+                                invalid = true;
+                                continued = next;
+                            }
+                            Err(_) => { failed = true; break; }
                         }
                     }
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => failed = true,
             }
+            if invalid { tx.execute("INSERT INTO settings VALUES ('import-invalid')", [])?; }
+            if failed { tx.execute("INSERT INTO settings VALUES ('import-failed')", [])?; }
         }
         tx.commit()?;
         // The one-time import marker is durable before we relax WAL sync for
         // noncritical ranking events. Avoid an fsync before every prediction.
         self.0.pragma_update(None, "synchronous", "NORMAL")
+    }
+
+    pub fn import_warnings(&self) -> Result<(bool, bool)> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE name='import-invalid'),
+                    EXISTS(SELECT 1 FROM settings WHERE name='import-failed')",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        )
     }
 
     pub fn record(
@@ -502,6 +532,7 @@ impl Store {
             DELETE FROM output_examples; DELETE FROM templates;
             DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters; DELETE FROM preference_history;
             UPDATE activation SET current=0,previous=0;
+            DELETE FROM settings WHERE name IN ('import-invalid','import-failed');
             INSERT OR IGNORE INTO settings VALUES ('seeded'); COMMIT;
             PRAGMA wal_checkpoint(TRUNCATE);
             PRAGMA synchronous=NORMAL;",

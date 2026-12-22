@@ -5,7 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 // A missing socket is normal. A live but incompatible daemon is not a stopped one.
-fn probe(sid: &str) -> io::Result<Option<(bool, bool, bool)>> {
+fn probe(sid: &str) -> io::Result<Option<(bool, bool, bool, (bool, bool))>> {
     let root = home();
     if !root.is_absolute() {
         return Err(io::Error::other("state path must be absolute"));
@@ -40,7 +40,11 @@ pub fn run() {
     let server = model::server_installed();
     let gguf = model::model_path().is_file();
     let (daemon, connected, llm, running) = match probe(&sid) {
-        Ok(Some((connected, enabled, running))) => ("yes", yes(connected), yes(enabled), yes(running)),
+        Ok(Some((connected, enabled, running, (invalid, failed)))) => {
+            if invalid { println!("History import: skipped undecodable lines and their continuations."); }
+            if failed { println!("History import: read error; import incomplete."); }
+            ("yes", yes(connected), yes(enabled), yes(running))
+        }
         Ok(None) => {
             eprintln!("Daemon does not support doctor. Run lmsuggest stop and open a new terminal.");
             ("yes", "unknown", "unknown", "unknown")

@@ -634,7 +634,9 @@ impl Replay {
         let mut rows = vec![];
         let mut continued = false;
         for row in crate::store::history_lines(reader) {
-            let mut row = row?;
+            let crate::store::HistoryLine::Text(mut row) = row? else {
+                return Err("undecodable history line".into());
+            };
             if let Some((stamp, command)) = crate::store::history_entry(&row, &mut continued) {
                 row.drain(..row.len() - command.len());
                 rows.push((stamp, row));

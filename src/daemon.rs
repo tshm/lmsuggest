@@ -387,7 +387,8 @@ impl State {
                 writeln!(&*conn, "ok")?;
             }
             ["doctor", sid] => {
-                let status = (self.sessions.contains_key(*sid), self.worker.is_some(), self.server.running()?);
+                let status = (self.sessions.contains_key(*sid), self.worker.is_some(), self.server.running()?,
+                              self.store.import_warnings()?);
                 writeln!(&*conn, "{}", serde_json::json!(status))?;
             }
             ["eval-info"] => {

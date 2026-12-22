@@ -1186,6 +1186,40 @@ def check_work(env, root):
         cli(env, 'stop')
 
 
+def check_import(env, root):
+    home = root/'import'
+    home.mkdir()
+    state = home/'state'
+    env = dict(env, HOME=str(home), ZDOTDIR=str(home), LMSUGGEST_HOME=str(state), LMSUGGEST_NO_PTY='1')
+    (home/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
+    (home/'.zshrc').write_text('eval "$(lmsuggest init zsh)"\nHISTFILE=$HOME/history\nPROMPT="AS> "\n')
+    history = home/'history'
+    history.write_bytes(b'echo before\necho bad\xff\necho after\necho multi\\\nbad\xff\\\n'
+                        b'echo omitted\necho \xe6\x83\xb7\xa5\xe6\x83\xbc\xac\necho dangling\x83\necho end\n')
+    try:
+        shell = Shell(env, home)
+        shell.close()
+        report = cli(env, 'doctor').stdout
+        assert b'undecodable' in report and b'echo' not in report and b'read error' not in report, report
+        with sqlite3.connect(state/'history.sqlite3') as db:
+            def imported():
+                return [r[0] for r in db.execute("select line from history where line like 'echo %' order by rowid")]
+            assert imported() == ['echo before', 'echo after', 'echo 日本', 'echo end'], imported()
+            cli(env, 'clear')
+            history.write_text('echo not-reimported\n')
+            Shell(env, home).close()
+            assert not imported() and b'undecodable' not in cli(env, 'doctor').stdout
+        cli(env, 'stop')
+        env['LMSUGGEST_HOME'] = str(home/'failed-state')
+        history.unlink()
+        history.mkdir()
+        Shell(env, home).close()
+        report = cli(env, 'doctor').stdout
+        assert b'read error' in report and b'undecodable' not in report, report
+    finally:
+        cli(env, 'stop')
+
+
 def check_doctor(env, root):
     state = root/'doctor-state'
     model = root/'local.gguf'
@@ -1937,7 +1971,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15', 'hello-v16'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))
@@ -2059,6 +2093,7 @@ zle -N zle-line-pre-redraw track_redraw
         assert (root/'initializations').read_text().count('init') == 5
         
         (root/'.zshrc').write_text(startup)
+        check_import(env, root)
         check_doctor(env, root)
         # Multiplexers derive automatic titles from the outer PTY's foreground job.
         for mux in ({'TMUX': '/tmp/tmux-test,1,0'}, {'HERDR_ENV': '1'},
