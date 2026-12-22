@@ -236,6 +236,7 @@ enum Trial {
 struct ReplayHistory {
     db: Store,
     transfers: predict::transfer::Transfers,
+    assisted: bool,
 }
 
 struct Replay {
@@ -268,7 +269,7 @@ impl ReplayHistory {
     fn predictor<'a>(&'a self, recent: &'a [Event], stamp: u64) -> Fast<'a> {
         Fast {
             db: &self.db, transfers: &self.transfers,
-            root: "", stamp, source: recent.first(), typed: true, gap: false,
+            root: "", stamp, source: recent.first(), typed: !self.assisted, gap: false,
         }
     }
 }
@@ -319,6 +320,7 @@ impl Replay {
             history: ReplayHistory {
                 db: Store::open(Path::new(":memory:"))?,
                 transfers: Default::default(),
+                assisted: false,
             },
             recent: Vec::new(),
             arguments: HashMap::new(),
@@ -353,6 +355,11 @@ impl Replay {
     }
 
     fn observe(&mut self, command: String, status: i32, output: &str) -> Result<()> {
+        self.observe_as(command, status, output, "typed")
+    }
+
+    fn observe_as(&mut self, command: String, status: i32, output: &str, origin: &str) -> Result<()> {
+        let typed = origin == "typed";
         let mut words = shlex::Shlex::new(&command);
         if let Some(cmd) = words.next() {
             self.arguments.entry(cmd).or_default().extend(words);
@@ -368,7 +375,7 @@ impl Replay {
             same_session: true,
             distance: 1,
         };
-        if status == 0 {
+        if typed && !self.history.assisted && status == 0 {
             let previous = self.recent.first().filter(|e| e.status == 0).map(|e| e.command.as_str());
             self.patterns.observe("", previous, None, &event.command, self.stamp, |patterns, input| {
                 let ctx = Context { input, cwd: None, recent: &self.recent, aliases: "", commands: "" };
@@ -376,7 +383,7 @@ impl Replay {
                 fast.improves(&ctx, patterns, &event.command)
             })?;
         }
-        if let Some(prev) = self.recent.first().filter(|_| status == 0) {
+        if let Some(prev) = self.recent.first().filter(|_| typed && !self.history.assisted && status == 0) {
             self.work.observe(&self.project, prev, &event.command);
             if self.work.mode == "rules" && prev.status == 0 {
                 let proposal = self.work.rules.observe(&self.history.db, &self.project, prev, &event.command, |input| {
@@ -391,12 +398,13 @@ impl Replay {
                 }
             }
         }
-        self.work.advance(&self.history.db, &self.project, &event, true, self.recent.iter())?;
-        self.history.db.record(&event, "", self.previous(), self.stamp, None, None)?;
-        if let Some(last) = self.recent.first().filter(|e| e.status == 0 && status == 0) {
+        self.work.advance(&self.history.db, &self.project, &event, typed, self.recent.iter())?;
+        self.history.db.record(&event, "", self.previous(), self.stamp, Some(origin), None)?;
+        if let Some(last) = self.recent.first().filter(|e| typed && !self.history.assisted && e.status == 0 && status == 0) {
             self.history.transfers.observe("", &last.command, &event.command);
             predict::columns::observe(&self.history.db, "", last, &event)?;
         }
+        self.history.assisted = !typed;
         self.recent.truncate(23);
         for e in &mut self.recent { e.distance += 1; }
         self.recent.insert(0, event);
@@ -735,6 +743,12 @@ impl Replay {
         ] {
             self.replay_case(Trial::Automatic, cmd, status, output, input, expected)?;
         }
+        for (i, (origin, status)) in [("typed", 0), ("accepted", 0), ("edited", 0), ("typed", 1)].into_iter().enumerate() {
+            self.observe(format!("vim 'case {i}'"), 0, "")?;
+            self.observe_as(format!("python 'case {i}'"), status, "", origin)?;
+        }
+        self.observe("vim 'fresh file'".into(), 0, "")?;
+        self.compare("python 'fresh ", "")?;
         if self.selection {
             for line in ["echo first", "echo first", "echo second"] {
                 self.observe(line.into(), 0, "")?;
@@ -973,11 +987,8 @@ fn query(conn: &mut BufReader<UnixStream>, prompt: String, input: &str) -> Resul
 
 pub(super) fn prefix(command: &str) -> &str {
     // Stop before the last shell word, including when it contains quoted spaces.
-    for (i, _) in command.trim_end().rmatch_indices(' ') {
-        let head = &command[..=i];
-        if shlex::split(head.trim_end()).is_some() {
-            return head;
-        }
+    if let Some((head, _)) = predict::argument_head(command.trim_end()) {
+        return &command[..=head.len()];
     }
     let first = command.chars().next().unwrap().len_utf8();
     if first == command.len() {
@@ -1328,6 +1339,16 @@ mod tests {
         assert_eq!((history.top3, previous.top3, context.top1), (0, 0, 1));
         assert_eq!(context.saved, 3);
         assert_eq!(replay.report.scores[1][2].top1, 1);
+    }
+
+    #[test]
+    fn replay_excludes_assisted_and_failed_transfer_pairs() {
+        let mut replay = Replay::new(false).unwrap();
+        replay.synthetic().unwrap();
+        let before = replay.report.scores[0][2].shown;
+        replay.observe("vim 'unseen file'".into(), 0, "").unwrap();
+        replay.compare("python 'unseen ", "python 'unseen file'").unwrap();
+        assert_eq!(replay.report.scores[0][2].shown, before);
     }
 
     #[test]

@@ -12,10 +12,10 @@ struct Pair {
 pub struct Transfers(VecDeque<Pair>);
 
 fn words(line: &str) -> Option<Vec<String>> {
-    if unsafe_path_operators(line) || line.contains(['*', '?', '[', '{', '}', '~', '=', '(', ')', '^', '#']) {
+    if unsafe_path_operators(line) || line.contains(['*', '?', '[', '{', '}', '~', '(', ')', '^']) {
         return None;
     }
-    shlex::split(line).filter(|words| words.len() >= 2)
+    shlex::split(line).filter(|words| words.len() >= 2 && !words.iter().any(|w| w.starts_with('=')))
 }
 
 impl Transfers {
@@ -29,11 +29,8 @@ impl Transfers {
 
     pub fn suggest(&self, project: &str, previous: &str, input: &str) -> Option<Candidate> {
         if self.0.is_empty() || unsafe_path_operators(input) { return None; }
-        let (prefix, target) = input.rmatch_indices(' ').find_map(|(i, _)| {
-            let head = &input[..i];
-            shlex::split(head).map(|words| (head, words))
-        })?;
-        if target.is_empty() { return None; }
+        let (prefix, target) = super::argument_head(input)?;
+        if target.is_empty() || super::columns::runs_code(&target) { return None; }
         let path = PathPrefix::parse(&input[prefix.len()+1..])?;
         let source = words(previous)?;
         let mut learned = None;
@@ -82,6 +79,10 @@ fn requires_consistent_distinct_examples_in_one_project() {
     assert_eq!(predict(&rules).unwrap().line, "run test 'new name'");
     assert!(rules.suggest("p", "edit --file new", "run test x").is_none());
     assert!(rules.suggest("p", "edit --file --force", "run test ").is_none());
-    rules.observe("p", "edit --file d", "run test unrelated");
+    assert_eq!(rules.suggest("p", "edit --file ' chapter #1.py'", "run test ' ").unwrap().line,
+        "run test ' chapter #1.py'");
+    assert_eq!(rules.suggest("p", "edit --file 'my\"file.py'", "run test \"my\\").unwrap().line,
+        "run test \"my\\\"file.py\"");
+    rules.observe("p", "edit --file d", "run test unrelated --mode=fast");
     assert!(predict(&rules).is_none());
 }

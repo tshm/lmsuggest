@@ -1843,11 +1843,11 @@ bindkey '^X^B' inspect_line
 function inspect_more { _as_more; inspect_line; }
 zle -N _as_more inspect_more
 # Observe a completed response without sleeping or pressing a key to reveal it.
-function inspect_docker {
+function inspect_output_choices {
   _as_read "$@"
   if [[ $BUFFER == (docker|fleet)' '* && $#_AS_LINES -gt 0 ]]; then inspect_line; fi
 }
-zle -N .lmsuggest-read inspect_docker
+zle -N .lmsuggest-read inspect_output_choices
 function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
 ''')
     dbfile = state/'history.sqlite3'

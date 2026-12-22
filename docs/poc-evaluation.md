@@ -114,7 +114,7 @@ For history only, `--holdout N` scores the last N eligible events after chronolo
 
 `lmsuggest eval <history-file>` uses an isolated in-memory history. Plain UTF-8 commands are replayed in file order. Extended Zsh records (`: timestamp:duration;command`) are sorted by timestamp, preserving file order on ties. Mixed files must have nondecreasing known times. The duration is not an exit code. Only the prefix is supplied to the predictor; the line is added to history **after** scoring. The prefix ends just before the final shell word, or after the first character for a single word (empty for a single character).
 
-Use a sanitized file. The usual sensitive-line and multiline import filters apply, but the file does not identify paused sessions or custom exclusions. Replay assumes one project and session, successful commands, and no changes in time between undated entries. It does not inspect the current filesystem, aliases or installed commands. `lmsuggest eval --synthetic` separately replays a fixed trace with exit codes, fresh identifiers, changing table columns, tied names and a suppression check. Neither mode executes history lines or prints them.
+Use a sanitized file. The usual sensitive-line and multiline import filters apply, but the file does not identify paused sessions or custom exclusions. Replay assumes one project and session, successful typed commands, and no changes in time between undated entries. It does not inspect the current filesystem, aliases or installed commands. `lmsuggest eval --synthetic` separately replays a fixed trace with exit codes, fresh identifiers, changing table columns, tied names and suppression checks, including accepted, edited and failed argument transfers. Neither mode executes history lines or prints them.
 
 The three baselines are prefix history (`history`), successful successors of the exact preceding successful command ranked by frequency (`previous`), and history with transition bonuses and recent context (`context`). Add `--llm` to compare the previous automatic policy (`context+llm`) and the default miss-only policy (`fallback`). History contains no manual requests or keystroke times. `--next-ms N` simulates the next edit (default 500 ms). Without a model, eligible calls are estimates only.
 
@@ -170,7 +170,7 @@ On the same release CPU, without a model, `eval --challenge dev` went from 0/3 t
 
 `cargo test --release --locked --bin lmsuggest structured_replay -- --nocapture` measures one fast ranking per isolated case. Cold JSON and label: 2/2 top three, zero wrong, 120 and 105 µs. After two successful distinct examples, JSON and reordered table: 2/2 top three, zero wrong, 83 and 77 µs. In challenge-v1 without a model, orbit and ticket became first hits: development 2/3 and test 5/9, zero wrong on both, 13 and 33 net keys. These small fixed samples do not measure adoption.
 
-Only flat JSON objects or single-record arrays with safe scalar identifiers are used. Multiple records, nested data and malformed JSON do not supply fields. A single field can suggest a value on a matching tool operation; multiple fields require a confirmed mapping. JSON field selectors are hashed separately from table headings.
+A single flat JSON record with one safe scalar field can suggest a value on a matching tool operation. Multiple fields or records require a confirmed key mapping. Arrays must have consistent keys; nested data and malformed JSON do not supply fields. JSON field selectors are hashed separately from table headings.
 
 ## Paired generation and selection
 

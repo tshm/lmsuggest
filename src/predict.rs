@@ -34,6 +34,13 @@ pub(crate) fn unsafe_path_operators(line: &str) -> bool {
     false
 }
 
+pub(crate) fn argument_head(input: &str) -> Option<(&str, Vec<String>)> {
+    input.rmatch_indices(' ').find_map(|(i, _)| {
+        let head = &input[..i];
+        shlex::split(head).map(|words| (head, words))
+    })
+}
+
 struct PathPrefix<'a> {
     raw: &'a str,
     value: String,
@@ -46,9 +53,12 @@ impl<'a> PathPrefix<'a> {
         if raw.contains(['{', '}', '*', '?', '[', '~', '=', '(', ')', '^']) { return None; }
         if let Some(before) = raw.strip_suffix('\\') {
             let mut prefix = Self::parse_plain(before)?;
-            if !prefix.close.is_empty() { return None; }
+            prefix.close = match prefix.close {
+                "" => "\\",
+                "\"" => "\\\"",
+                _ => return None,
+            };
             prefix.raw = raw;
-            prefix.close = "\\";
             return Some(prefix);
         }
         Self::parse_plain(raw)
@@ -66,8 +76,9 @@ impl<'a> PathPrefix<'a> {
 
     fn complete(&self, path: &str) -> Option<String> {
         let mut rest = path.strip_prefix(&self.value)?;
-        if crate::sensitive(path) { return None; }
-        let escaped = if self.close == "\\" {
+        if crate::sensitive(path.trim_start()) { return None; }
+        let escaped = if self.close.starts_with('\\') {
+            if self.close == "\\\"" && !rest.starts_with('"') { return None; }
             if !rest.starts_with([' ', '\'', '"']) { return None; }
             let (first, tail) = rest.split_at(1);
             rest = tail;
@@ -75,7 +86,7 @@ impl<'a> PathPrefix<'a> {
         } else { "" };
         let suffix = match self.close {
             "'" => format!("{}'", rest.replace('\'', "'\\''")),
-            "\"" => format!("{}\"", rest.replace('"', "\\\"")),
+            "\"" | "\\\"" => format!("{}\"", rest.replace('"', "\\\"")),
             _ => quote(rest),
         };
         let arg = format!("{}{escaped}{suffix}", self.raw);

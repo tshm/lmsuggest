@@ -229,7 +229,7 @@ impl<'a> Fields<'a> {
 }
 
 // Quoting protects the outer shell, not a second interpreter or command wrapper.
-fn runs_code(words: &[String]) -> bool {
+pub(super) fn runs_code(words: &[String]) -> bool {
     let Some(cmd) = words.first() else { return false };
     let name = cmd.rsplit('/').next().unwrap();
     match name {
@@ -312,10 +312,7 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
         return Ok(None);
     }
     // A space inside a quoted filename does not start another argument.
-    let Some((head, words)) = input.rmatch_indices(' ').find_map(|(i, _)| {
-        let head = &input[..i];
-        shlex::split(head).map(|words| (head, words))
-    }) else { return Ok(None) };
+    let Some((head, words)) = super::argument_head(input) else { return Ok(None) };
     if runs_code(&words) { return Ok(None); }
     let Ok(prefix) = shlex::try_join(words.iter().map(String::as_str)) else { return Ok(None) };
     let add = prefix == "git add";
