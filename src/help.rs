@@ -22,6 +22,7 @@ pub const EVAL: &str = "usage: lmsuggest eval HISTORY [--holdout N] [--edit-ms-f
        lmsuggest eval --challenge dev|test [--llm] [--next-ms N]
        lmsuggest eval --combined IDLE_MS LEAD_MS [--next-ms N]
        lmsuggest eval --lookahead-study IDLE_MS [--next-ms N]
+       lmsuggest eval --selection-study dev|test LEAD_MS
        lmsuggest eval --corpus [v2] [--llm] [--student FILE | --distill FILE [--licensed-teacher]]
        lmsuggest eval --lora [BASE_ID | --unseen]
        lmsuggest eval --preferences | --dpo
@@ -45,6 +46,8 @@ OPTIONS for HISTORY and --synthetic:
   terllm only generates.
   --lookahead-ms requires --llm or --select; with --select it simulates prefix lead.
 --challenge: separate dev/test workflows measuring conditional generation.
+--selection-study: compare fast and two selection prompts before a word boundary.
+  Requires a running ChatML model; generation-only terllm is unsupported.
 --lookahead-study: compare disabled, current and last-event generation on fixed
   workflows. Requires a running local model. Reports aggregate reuse outcomes.
 --combined: five policies on fixed workflows; requires a running ChatML daemon.

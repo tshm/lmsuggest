@@ -184,6 +184,7 @@ lmsuggest eval --corpus v2 --student workflow.json  # 固定した未見系列�
 lmsuggest eval --combined 800 750 --next-ms 500  # ChatML起動時。入力前・選択先行・次の編集までの仮定値（ms）で5方式を比較
 lmsuggest eval --lookahead-study 800 --next-ms 500 # ローカルモデルで先読みの不使用理由と期限内の効果を比較
 lmsuggest stats --lookahead                       # 統計と先読みを有効にした実行中のシェルのみ。保存なし
+lmsuggest eval --selection-study dev 750          # ChatMLの選択と棄権を比較。最終評価は test
 lmsuggest eval --corpus --student copy.json
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm

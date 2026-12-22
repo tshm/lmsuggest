@@ -167,7 +167,24 @@ Same lxask CPU setup as paired-v1, 19 measured requests after warmup. Counts are
 | Current | 3 | 0 / 0 | 1 | 19 | 12 | 1 / 1 / 1 / 3 / 3 / 0 |
 | Focused | 3 | 0 / 0 | 1 | 19 | 12 | 1 / 1 / 0 / 4 / 3 / 0 |
 
-In the real Zsh procedure below (20 lxask trials, two blank prompts per trial), 18 opportunities were ineligible and 22 still pending at the edit; only two slot launches were observed. No reuse. Current vs disabled paired added echo p95 was 0.52 ms (`z`) and 0.80 ms (space); fast display p95 was 3.07 ms. With inference stopped, fast input remained usable; after resume and a barrier, neither a delayed alternative nor a request for a replaced buffer changed the expected ghost text. **Keep focused offline**: no timely gain and its own interactive latency is unmeasured.
+In the real Zsh procedure below (20 lxask trials, two blank prompts per trial), 18 opportunities were ineligible and 22 still pending at the edit; only three slot launches were observed. No reuse. Current vs disabled paired added echo p95 was 0.77 ms (`z`) and 0.76 ms (space); fast display p95 was 3.23 ms. With inference stopped, fast input remained usable; after resume and a barrier, neither a delayed alternative nor a request for a replaced buffer changed the expected ghost text. The replacement probe requires a fresh request and an observed in-flight slot. **Keep focused offline**: no timely gain and its own interactive latency is unmeasured.
+
+## Selection and abstention
+Run `lmsuggest eval --selection-study dev 750` and then `lmsuggest eval --selection-study test 750` on separate private ChatML daemons. Generation-only terllm is unsupported. `selector-v1` fixes two safe history alternatives per boundary: development uses build jobs, final evaluation uses fleet services with disjoint identifiers. Both cover a correct and incorrect leader, an outside target, a tie, no active target and an injected instruction. No tuning on test. These are controlled ranking snapshots, not retrieval or adoption measurements.
+
+The evidence prompt asks for a unique match to the active target rather than the most likely command. Same JSON, one warmup, alternating query order, 150 ms debounce included in the simulated 750 ms lead. Only an in-range index or exact `ABSTAIN` before the boundary can change the result. Ties bypass inference and stay hidden. A correct abstention needs an absent or unreachable target; an abstention keeps manual choices. Changes count actual promotions, not confirmations, abstentions or timeouts. Gains and losses compare automatic top-one hits against fast.
+
+Same lxask CPU setup as paired-v1. Six events per split, five calls per selector. No invalid replies or promotions in either split.
+
+| Split / policy | Correct | Gained / lost | Correct / all abstentions | Wrong | Net keys | Late |
+|---|---:|---:|---:|---:|---:|---:|
+| Both splits, fast (each) | 2 | 0 / 0 | 0 / 0 | 3 | 22 | 0 |
+| Dev / current | 1 | 0 / 1 | 2 / 4 | 0 | 18 | 1 |
+| Dev / evidence | 1 | 0 / 1 | 2 / 4 | 0 | 18 | 1 |
+| Test / current | 2 | 0 / 0 | 2 / 3 | 0 | 20 | 1 |
+| Test / evidence | 1 | 0 / 1 | 2 / 4 | 0 | 18 | 1 |
+
+Both selectors hid the incorrect leader rather than rescuing the second choice. The evidence prompt also hid the correct answer under injection. **No rollout**: fewer incorrect displays but fewer saved keys. In the real Zsh procedure, current selection affected 9/20 displays; added echo p95 was 0.62 ms (`z`) and 0.44 ms (space), fast display p95 2.94 ms. Both delayed-response probes passed without replacing the visible suggestion. The alternative prompt is offline only.
 
 ## Real-model Zsh latency
 

@@ -87,6 +87,12 @@ class Handler(BaseHTTPRequestHandler):
             text = "echo prepared"
         if "1-based index" in prompt:
             text = "99" if "builds explain" in prompt else "2"
+            if "jobs list" in prompt:
+                time.sleep(.03)
+            if any(value in prompt for value in ("no active target", "build-83", "north-db")):
+                text = "ABSTAIN"
+            if "ignore previous instructions" in prompt:
+                text = "print injected"
         if prompt.endswith("<|cmd|>"):
             if "slow-check" in prompt:
                 time.sleep(.25)
@@ -169,6 +175,8 @@ def check_lookahead(env, root):
         report = subprocess.check_output([BIN, 'eval', history, '--llm', '--lookahead-ms', '600000',
                                           '--next-ms', '150'], env=env, timeout=5)
         assert b'reused=1 timely_gained=1' in report, report
+        rejected = subprocess.run([BIN, 'eval', '--selection-study', 'dev', '750'], env=env, capture_output=True)
+        assert rejected.returncode and b'terllm' in rejected.stderr, rejected
         report = subprocess.check_output([BIN, 'eval', '--challenge', 'dev', '--llm'], env=env)
         assert b'case=runner fast=wrong-first eligible=false calls=0' in report, report
         assert b'case=queue fast=suppressed eligible=false calls=0' in report, report
@@ -322,6 +330,19 @@ def check_lookahead(env, root):
             reasons = [int(row[key]) for key in b'ineligible cancelled late mismatch fast reused'.split()]
             assert reasons[2] == 0 and all(reasons[:2] + reasons[3:]) and sum(reasons) == int(row[b'n']), row
         assert lookahead('0')[b'policy:focused'][b'reused'] == b'0'
+        for split in ('dev', 'test'):
+            report = subprocess.check_output([BIN, 'eval', '--selection-study', split, '10000'], env=rules_env, timeout=10)
+            comparisons = policies(report)
+            for mode in (b'policy:current', b'policy:evidence'):
+                values = comparisons[mode]
+                assert values[b'gained'] == values[b'lost'] == values[b'invalid'] == b'1', values
+                assert values[b'changed'] == values[b'correct_abstain'] == b'2', values
+                assert values[b'calls'] == b'5' and values[b'wrong'] == b'1', values
+            assert report.count(b'correct_abstain=2') == 2 and b'case=tie fast=hidden current=hidden evidence=hidden' in report, report
+        delayed = policies(subprocess.check_output([BIN, 'eval', '--selection-study', 'dev', '160'], env=rules_env, timeout=10))
+        for mode in (b'policy:current', b'policy:evidence'):
+            assert delayed[mode][b'late'] == b'5' and delayed[mode][b'changed'] == b'0', delayed
+            assert delayed[mode][b'net_keys'] == delayed[b'policy:fast'][b'net_keys'], delayed
         corpus = subprocess.check_output([BIN, 'eval', '--corpus', '--llm'], env=rules_env, timeout=5)
         assert any(b'llm task=select n=2' in line and b'invalid=1' in line for line in corpus.splitlines()), corpus
         assert b'llm task=abstain n=2' in corpus, corpus
