@@ -1,5 +1,6 @@
 pub mod branches;
 pub mod columns;
+pub mod recovery;
 pub mod transfer;
 
 use crate::{Candidate, Context, Event};

@@ -113,6 +113,10 @@ Each example needs two successful, manually typed commands in succession in the 
 
 The last eight examples per project, source command and target prefix count. The history database stores fingerprints of output labels and examples, not raw output. Mappings survive shell and daemon restarts. Use `lmsuggest patterns` to inspect them, `lmsuggest forget-patterns` to reset this project's patterns, or `lmsuggest clear` to also delete history and statistics.
 
+### After a failed command
+
+In the same directory, a recent failure can complete a missing executable after `which ` or `command -v `, or a corrected Cargo subcommand from a matching diagnostic. For missing Python imports, only known distribution names are suggested after you type the full `python -m pip show ` or `python -m pip install ` operation. Diagnostics never supply a shell command to execute.
+
 ### Personal patterns
 
 After manually running `git switch feature/login` → `cargo test login` and repeating with `payment`, switching to `feature/search` can suggest `cargo test search`. The second distinct success must beat the previous predictor. A repeated correction to a fully accepted suggestion (adding a long flag such as `git log` → `git log --oneline`, or changing the tool with identical arguments) can also promote the corrected command. Merely displaying or accepting a personal suggestion never confirms a pattern.

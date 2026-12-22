@@ -295,7 +295,7 @@ def check_lookahead(env, root):
         assert b'case=runner fast=correct eligible=false calls=0' in report, report
         assert b'case=queue fast=suppressed eligible=false calls=0' in report, report
         current = next(row for row in report.splitlines() if row.startswith(b'all\tpersonal+llm\t'))
-        assert current.split(b'\t')[9] == b'1', report
+        assert current.split(b'\t')[9] == b'0', report
         if '--latency' in sys.argv:
             def key_latency(s):
                 s.run('\x15print slow-check')
@@ -1183,6 +1183,23 @@ def measure_suggestion(shell, repeat):
     assert p95 <= 30, f'ghost text p95 exceeded 30 ms: {p95:.2f} ms'
 
 
+def check_recovery(shell):
+    shell.run("function make { print -r -- 'make: rustfmt: No such file or directory'; return 2; }")
+    samples = []
+    for _ in range(20 if '--latency' in sys.argv else 1):
+        shell.run('make verify')
+        start = time.monotonic()
+        shell.type(b'command -v r')
+        shell.wait_for(b'ustfmt')
+        samples.append((time.monotonic() - start) * 1000)
+        inspect(shell, b'buffer=<command -v r> ghost=<ustfmt>')
+        shell.run('\x15')
+    shell.run('unfunction make')
+    if len(samples) == 20:
+        print(f'PTY recovery median={statistics.median(samples):.2f} ms p95={sorted(samples)[18]:.2f} ms')
+        assert sorted(samples)[18] <= 30
+
+
 def check_ties(shell):
     cycle = b'\x18\x0e'
     inspect = b'\x18\x02'
@@ -1883,6 +1900,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         shell.wait_for(b'AS> ')
         check_ties(shell)
         check_transfer(shell)
+        check_recovery(shell)
         shell.run('ssh user@staging')
         shell.type(b'ssh-copy-id ')
         screen = shell.wait_for(b'user@staging')

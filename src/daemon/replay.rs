@@ -1302,6 +1302,42 @@ mod tests {
     }
 
     #[test]
+    fn recovery_replay_uses_the_diagnostic_only_for_the_requested_operation() {
+        let mut baseline = Score::default();
+        let mut recovery = Score::default();
+        let missing = "ModuleNotFoundError: No module named 'pytest'";
+        for (cmd, output, input, expected) in [
+            ("make verify", "make: rustfmt: No such file or directory", "command -v r", "command -v rustfmt"),
+            ("builder", "zsh: command not found: builder", "which ", "which builder"),
+            ("python3 tool.py", missing, "python3 -m pip show ", "python3 -m pip show pytest"),
+            ("cargo chek", "error: no such command: `chek`\nhelp: a command with a similar name exists: `check`", "cargo ch", "cargo check"),
+            ("python tool.py", missing, "python -m pip ", ""),
+            ("python tool.py", "ModuleNotFoundError: No module named 'PIL'", "python -m pip install ", ""),
+            ("make verify", "make: sh;id: No such file or directory", "which ", ""),
+            ("make verify", "make: cc: No such file or directory\nmake: ld: No such file or directory", "which ", ""),
+            ("cargo clea", "error: no such command: `clea`\nhelp: a command with a similar name exists: `clean`", "cargo cl", ""),
+            ("cargo chek", "error: no such command: `other`\nhelp: a command with a similar name exists: `check`", "cargo ch", ""),
+            ("other", "zsh: command not found: builder", "which ", ""),
+        ] {
+            let mut replay = Replay::new(false).unwrap();
+            replay.observe(cmd.into(), 1, output).unwrap();
+            let ctx = Context { input, cwd: None, recent: &replay.recent, aliases: "", commands: "" };
+            let mut fast = replay.history.predictor(&replay.recent, 1);
+            let (items, ..) = fast.rank(&ctx, None).unwrap();
+            let after = Outcome::new(&items, expected);
+            fast.source = None;
+            let before = Outcome::new(&fast.rank(&ctx, None).unwrap().0, expected);
+            let left = expected.len().saturating_sub(input.len());
+            baseline.add(&before, left, false);
+            recovery.add(&after, left, before.correct());
+            if expected.is_empty() { assert!(items.is_empty(), "{items:?}"); }
+            else { assert!(after.correct(), "{cmd}: {items:?}"); }
+        }
+        println!("recovery n={} gained={} lost={} wrong={}→{} saved={}→{}", recovery.cases,
+            recovery.gained, recovery.lost, baseline.wrong, recovery.wrong, baseline.saved, recovery.saved);
+    }
+
+    #[test]
     fn structured_replay_distinguishes_cold_and_learned_fields() {
         for (phase, source, output, expected) in [
             ("cold-json", "orbit publish", r#"{"revision":"nebula-31"}"#, "orbit verify nebula-31"),

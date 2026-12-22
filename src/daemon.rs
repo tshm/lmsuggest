@@ -1125,7 +1125,13 @@ impl Fast<'_> {
             return Ok((branches, filtered, true));
         }
         let column = match self.source {
-            Some(e) => predict::columns::candidates(self.db, self.root, e, ctx.input, ctx.cwd)?,
+            Some(e) => {
+                let recovery = (e.status != 0 && !self.gap).then(|| predict::recovery::candidates(e, ctx)).flatten();
+                match recovery {
+                    Some(rows) => Some(rows),
+                    None => predict::columns::candidates(self.db, self.root, e, ctx.input, ctx.cwd)?,
+                }
+            }
             None => None,
         };
         let from_column = column.is_some();
