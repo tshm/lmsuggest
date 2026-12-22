@@ -229,6 +229,8 @@ Remove the setting to stop collecting display counts and latency in new shells. 
 
 ## Privacy and history
 
+Each Zsh filters complete suggestions against its own `HISTORY_IGNORE` and `LMSUGGEST_PRIVATE_COMMANDS` before display, cycling or acceptance. This does not erase existing history.
+
 Predictions run locally. By default, lmsuggest imports your Zsh history on the first connection. It saves command history and prediction statistics in `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest`. It doesn't persist raw terminal output or input you haven't executed.
 
 **Run `lmsuggest-pause` before working with sensitive information.** Automatic filters can't catch every secret. Pausing lmsuggest doesn't stop Zsh from saving its own history.

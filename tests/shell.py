@@ -1700,6 +1700,29 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert b'remote-only' not in screen
         shell.type(b'\x15\r')
         shell.wait_for(b'AS> ')
+        for value in ('visible', 'hidden', 'hidden'):
+            shell.run('echo scoped-' + value)
+        restricted = Shell(dict(env, HISTORY_IGNORE='echo scoped-hidden'), root)
+        try:
+            restricted.type(b'echo scoped-')
+            restricted.wait_for(b'visible')
+            restricted.type(b'\x18\x0e')
+            time.sleep(.05)
+            inspect(restricted, b'buffer=<echo scoped-> ghost=<visible>')
+            restricted.type(b'\x1b[C')
+            restricted.wait_for(b'visible')
+            inspect(restricted, b'buffer=<echo scoped-visible> ghost=<>')
+            restricted.run('\x15LMSUGGEST_PRIVATE_COMMANDS=echo')
+            restricted.type(b'ech')
+            restricted.wait_for(b'ech')
+            time.sleep(.05)
+            restricted.type(b'\x18\x0e\x1b[1;5C\x1b[C')
+            inspect(restricted, b'buffer=<ech> ghost=<>')
+            shell.type(b'echo scoped-')
+            shell.wait_for(b'hidden')
+            shell.run('\x15')
+        finally:
+            restricted.close()
         shell.run(' echo leading-space-data')
         shell.run('HISTORY_IGNORE=\"echo excluded*\"')
         shell.run('echo excluded-history-line')
@@ -1748,7 +1771,7 @@ zle -N zle-line-pre-redraw track_redraw
         captured = rows()
         assert ('echo after-restart', 0) in captured, captured
         assert all('paused-only' not in line and 'leading-space' not in line for line,_ in captured), captured
-        assert (root/'initializations').read_text().count('init') == 2
+        assert (root/'initializations').read_text().count('init') == 3
         cli(env, 'clear')
         cli(env, 'stop')
         with (root/'.zshrc').open('a') as rc:
@@ -1766,7 +1789,7 @@ zle -N zle-line-pre-redraw track_redraw
         shell = Shell(env,root)
         shell.run('true')
         shell.close()
-        assert (root/'initializations').read_text().count('init') == 4
+        assert (root/'initializations').read_text().count('init') == 5
         
         (root/'.zshrc').write_text(startup)
         check_doctor(env, root)

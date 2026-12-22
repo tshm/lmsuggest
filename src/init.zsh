@@ -76,7 +76,10 @@ _as_allowed() {
   local -a skip words
   skip=( ${(z)${LMSUGGEST_PRIVATE_COMMANDS-}} )
   words=( ${(z)1} )
-  (( ! ${#words} || ! ${skip[(Ie)$words[1]]} )) || return 1
+  if (( $#words && $#skip )); then
+    local cmd=${(Q)words[1]}
+    (( ! ${skip[(Ie)$cmd]} && ! ${skip[(Ie)${cmd:t}]} )) || return 1
+  fi
   case ${1:l} in
     lmsuggest-*|*password*|*passwd*|*secret*|*token*|*credential*|*passphrase*|*authorization*|*api_key*|*api-key*|*'bearer '*|*'private key'*|*'://'*':'*'@'*|export\ *) return 1;;
   esac
@@ -196,8 +199,14 @@ _as_reset_choices() {
   (( _AS_TRACK )) && _AS_VIEWS=()
   region_highlight=( ${region_highlight:#*memo=lmsuggest} )
 }
+_as_current_policy() {
+  [[ ${_AS_IGNORE-} == "${HISTORY_IGNORE-}" && ${_AS_PRIVATE-} == "${LMSUGGEST_PRIVATE_COMMANDS-}" ]] && return 0
+  _as_clear
+  _AS_DIRTY=1
+  return 1
+}
 _as_show() {
-  (( _AS_POS )) || return 0
+  (( _AS_POS )) && _as_current_policy || return 0
   region_highlight=( ${region_highlight:#*memo=lmsuggest} )
   POSTDISPLAY=${_AS_LINES[_AS_POS]#"$BUFFER"}
   region_highlight+=("P ${#BUFFER} $(( ${#BUFFER} + ${#POSTDISPLAY} )) fg=8 memo=lmsuggest")
@@ -227,6 +236,7 @@ _as_refresh() {
     _AS_DIRTY=0 _AS_PREFIX='' _AS_CURSOR=$CURSOR _AS_ABANDON=0
     if (( CURSOR == ${#BUFFER} )) && _as_allowed "$BUFFER"; then
       _AS_PREFIX=$BUFFER
+      _AS_IGNORE=${HISTORY_IGNORE-} _AS_PRIVATE=${LMSUGGEST_PRIVATE_COMMANDS-}
       (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME _AS_ABANDON=1
       if [[ ${LMSUGGEST_SELECT-0} == 1 ]]; then
         _as_send predict-select $_AS_SESSION $_AS_ID "$PWD" "$BUFFER"
@@ -294,6 +304,7 @@ _as_read() {
     for (( j=6; j+2 <= $#f && $#_AS_LINES < 3; j+=3 )); do
       value=$f[j]
       [[ $value == "$BUFFER"?* ]] || continue
+      _as_allowed "$value" || continue
       (( ${_AS_LINES[(Ie)$value]} )) && continue
       if (( ! $#_AS_LINES )) && [[ $f[1] != tie ]]; then
         _AS_POS=1 _AS_AUTO=$value
@@ -322,6 +333,7 @@ _as_read() {
 }
 _as_accept() {
   (( _AS_POS )) || { zle .forward-char; return; }
+  _as_current_policy || return 0
   if [[ $_AS_ORIGIN == typed ]] && (( $#_AS_LINES == 2 )) &&
       _as_allowed "$_AS_LINES[1]" && _as_allowed "$_AS_LINES[2]" &&
       _as_learning_allowed "$_AS_LINES[1]" && _as_learning_allowed "$_AS_LINES[2]"; then
@@ -337,6 +349,7 @@ _as_accept() {
 }
 _as_word() {
   (( _AS_POS )) || { zle .forward-word; return; }
+  _as_current_policy || return 0
   local word token line=$_AS_LINES[_AS_POS] rest=$_AS_LINES[_AS_POS]
   local -i end=0
   for token in ${(z)line}; do
@@ -354,6 +367,7 @@ _as_word() {
   CURSOR=${#BUFFER}
 }
 _as_reject() {
+  if (( _AS_POS )); then _as_current_policy || return 0; fi
   if (( _AS_POS && _AS_TRACK )) && [[ -n ${_AS_VIEWS[_AS_POS]-} ]]; then
     _as_send action $_AS_SESSION $_AS_VIEWS[_AS_POS] reject 0
   fi
@@ -370,6 +384,7 @@ _as_more() {
 }
 _as_cycle() {
   (( $#_AS_LINES )) || return 0
+  _as_current_policy || return 0
   _AS_POS=$(( _AS_POS % $#_AS_LINES + 1 ))
   (( ++_AS_MANUAL ))
   _as_send select $_AS_SESSION $_AS_ID $_AS_REVISION "$_AS_LINES[_AS_POS]"

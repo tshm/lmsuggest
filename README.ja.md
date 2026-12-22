@@ -233,6 +233,8 @@ lmsuggest eval --synthetic --select
 
 ## プライバシーと履歴
 
+各 Zsh は表示・巡回・採用の前に、完成候補をそのシェルの `HISTORY_IGNORE` と `LMSUGGEST_PRIVATE_COMMANDS` で絞り込みます。既存履歴は削除しません。
+
 予測処理は端末内で完結します。初回接続時には原則としてZshの履歴を取り込み、予測用のコマンド履歴と統計を `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest` に保存します。端末の生の出力や未実行の入力は永続化しません。
 
 **機密情報を扱う前に `lmsuggest-pause` を実行してください。** 自動除外だけですべての秘密を検出することはできません。一時停止してもZsh自身の履歴保存は続きます。
