@@ -155,6 +155,12 @@ cargo build --locked --release
 
 On the same release CPU, without a model, `eval --challenge dev` went from 0/3 to 1/3 first hits, one wrong to zero, and 1 to 5 net keys. `test` went from 2/9 to 4/9 (+2, −0), top-three misses from six to five, wrong displays from three to one and net keys from 16 to 25. The latest single `active:` or `target:` value resolved region and deploy; ticket remained outside. These known regression cases are not new independent validation. `rank_us` excludes shell display. In two isolated Zsh PTYs with the same frequent north history, 20 `region use ` edits each, median/p95 display was 1.07/2.10 ms without output and 1.17/1.31 ms with `active: south`. This compares available evidence, not binary speed.
 
+### Structured output
+
+`cargo test --release --locked --bin lmsuggest structured_replay -- --nocapture` measures one fast ranking per isolated case. Cold JSON and label: 2/2 top three, zero wrong, 120 and 105 µs. After two successful distinct examples, JSON and reordered table: 2/2 top three, zero wrong, 83 and 77 µs. In challenge-v1 without a model, orbit and ticket became first hits: development 2/3 and test 5/9, zero wrong on both, 13 and 33 net keys. These small fixed samples do not measure adoption.
+
+Only flat JSON objects or single-record arrays with safe scalar identifiers are used. Multiple records, nested data and malformed JSON do not supply fields. A single field can suggest a value on a matching tool operation; multiple fields require a confirmed mapping. JSON field selectors are hashed separately from table headings.
+
 ## Paired generation and selection
 
 With a fresh private daemon configured for ChatML, run `lmsuggest eval --combined 800 750 --next-ms 500`. Unlike `--select --lookahead-ms`, this includes generation lookahead. `paired-v1` uses six fixed, independent test sessions with earlier commands only, no fitting, no user history and no execution. Each has a frequent blank-line successor so ordinary ChatML blank generation does not already cover it. Three inputs arrive in one edit; three type `print` then a space with a reachable selector boundary. The space is the scored edit in those cases.

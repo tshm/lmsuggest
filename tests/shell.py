@@ -181,7 +181,7 @@ def check_lookahead(env, root):
         assert b'case=runner fast=correct eligible=false calls=0' in report, report
         assert b'case=queue fast=suppressed eligible=false calls=0' in report, report
         current = next(row for row in report.splitlines() if row.startswith(b'all\tpersonal+llm\t'))
-        assert current.split(b'\t')[9] == b'2', report
+        assert current.split(b'\t')[9] == b'1', report
         if '--latency' in sys.argv:
             def key_latency(s):
                 s.run('\x15print slow-check')

@@ -54,6 +54,46 @@ fn selector(table: bool, label: &str) -> [u8; 32] {
 
 const BULK: [u8; 32] = [0; 32];
 
+fn json_output(text: &str) -> bool {
+    text.trim_start().starts_with(['{', '['])
+}
+
+// Only a single record can establish the current target. A rejected JSON
+// document must never fall through to the whitespace or path parser.
+fn json_rows(text: &str) -> Option<Vec<(String, String)>> {
+    use serde_json::Value;
+    let mut record: Value = serde_json::from_str(text).ok()?;
+    if let Value::Array(rows) = &mut record {
+        if rows.len() != 1 { return None; }
+        record = rows.pop()?;
+    }
+    let Value::Object(fields) = record else { return None };
+    // Keys and values below exclude colons. Extra separators indicate
+    // duplicate keys (normally overwritten by serde_json) or nested fields.
+    if fields.len() != text.matches(':').count() { return None; }
+    fields.into_iter().map(|(key, value)| {
+        let value = match value {
+            Value::String(s) => s,
+            Value::Number(n) if n.is_u64() => n.to_string(),
+            _ => return None,
+        };
+        if !field_name(&key) || !field_value(&value) { return None; }
+        Some((format!("json:{key}"), value))
+    }).collect()
+}
+
+fn field_name(key: &str) -> bool {
+    key.starts_with(char::is_alphabetic) && key.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+fn field_value(value: &str) -> bool {
+    identifier(value) && safe_value(value) && !value.contains(':')
+}
+
+fn json_fields(rows: &[(String, String)]) -> Fields<'_> {
+    Fields { rows: rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(), table: true, paths: false }
+}
+
 fn git_status(command: &str) -> bool {
     let mut words = command.split_whitespace();
     words.next() == Some("git") && matches!(words.next(), Some("st" | "status"))
@@ -166,7 +206,13 @@ pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> R
     let Some(words) = shlex::split(&consumer.command) else { return Ok(()) };
     let add = matches!(words.as_slice(), [tool, verb, _] if tool == "git" && verb == "add");
     if words.len() < 2 || runs_code(&words) { return Ok(()); }
-    let fields = Fields::parse(source, add, (!source.cwd.is_empty()).then_some(&source.cwd));
+    let json;
+    let fields = if json_output(&source.output) {
+        if add { return Ok(()); }
+        let Some(rows) = json_rows(&source.output) else { return Ok(()) };
+        json = rows;
+        json_fields(&json)
+    } else { Fields::parse(source, add, (!source.cwd.is_empty()).then_some(&source.cwd)) };
     if add && words[2] == "." && fields.width() > 0 {
         return db.record_output(project, &source.command, "git add", &BULK, &source.output, fields.width());
     }
@@ -203,17 +249,50 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
     let Ok(prefix) = shlex::try_join(words.iter().map(String::as_str)) else { return Ok(None) };
     let add = prefix == "git add";
     let eligible = source.status == 0 && !source.incomplete && !source.output.is_empty();
-    let paths = (add && eligible).then(|| Fields::parse(source, true, cwd));
+    let structured = json_output(&source.output);
+    let paths = (add && eligible && !structured).then(|| Fields::parse(source, true, cwd));
     let width = paths.as_ref().map_or(0, Fields::width);
     let votes = db.output_votes(project, &source.command, &prefix, width)?;
     let learned = votes.first().is_some_and(|v| v.1 >= 2);
-    if !learned && width == 0 && !(add && git_status(&source.command)) { return Ok(None); }
+    let json = (structured && eligible && !add).then(|| json_rows(&source.output)).flatten();
+    if !learned && width == 0 && !(add && git_status(&source.command)) {
+        let mut producer = source.command.split_whitespace();
+        if eligible && !add && source.same_session && source.age < 300 && words.len() == 2
+            && producer.next() == Some(words[0].as_str())
+            && matches!(producer.next(), Some("publish" | "pending" | "list" | "show" | "create" | "build" | "get")) {
+            let single = if structured {
+                json.as_deref().and_then(|rows| match rows {
+                    [(key, value)] => Some((&key[5..], value.as_str())),
+                    _ => None,
+                })
+            } else {
+                let text = source.output.trim();
+                text.split_once(':').or_else(|| text.split_once('=')).map(|(k, v)| (k.trim(), v.trim()))
+            };
+            if let Some((key, value)) = single.filter(|(k, v)| field_name(k) && field_value(v)) {
+                if !matches!(key, "active" | "current" | "target" | "command" | "instruction" | "message" | "error") {
+                    let line = format!("{head} {}", quote(value));
+                    if line.len() > input.len() && line.starts_with(input) {
+                        return Ok(Some(vec![Candidate::new(line, "unique output field · this session".into(), 125.)]));
+                    }
+                }
+            }
+        }
+        return Ok(None);
+    }
     let mut out = Vec::new();
     if !eligible { return Ok(Some(out)); }
-    let fields = paths.unwrap_or_else(|| Fields::parse(source, false, cwd));
+    let fields = if structured {
+        let Some(rows) = &json else { return Ok(Some(out)) };
+        json_fields(rows)
+    } else { paths.unwrap_or_else(|| Fields::parse(source, false, cwd)) };
     // In a table, conflicting columns change the meaning of the argument.
     // In a listing, different labels can be competing valid choices.
     if fields.table && votes.len() > 1 { return Ok(Some(out)); }
+    if !add && !fields.table && fields.rows.iter().enumerate().any(|(i, (key, _))|
+        fields.rows[..i].iter().any(|(prior, _)| prior == key)) {
+        return Ok(Some(out));
+    }
     let total: usize = votes.iter().map(|v| v.1).sum();
     let mut push = |value: &str, key: [u8; 32], base: f64| {
         let count = votes.iter().find(|v| v.0 == key).map_or(0, |v| v.1);
@@ -255,6 +334,26 @@ mod tests {
             same_session: true,
             incomplete: false,
         }
+    }
+
+    #[test]
+    fn structured_values_require_unique_current_evidence() {
+        let db = Store::open(Path::new(":memory:")).unwrap();
+        let predict = |text| candidates(&db, "p", &event("fleet list", text), "fleet logs ", None).unwrap().unwrap_or_default();
+        assert_eq!(predict(r#"[{"node":"api-7"}]"#)[0].line, "fleet logs api-7");
+        assert_eq!(predict("node=api-8")[0].line, "fleet logs api-8");
+        for text in [r#"{"x":"a","x":"b"}"#, r#"{"x":"a""#, r#"[{"x":"a"},{"x":"b"}]"#,
+                     r#"{"x":"--force"}"#, r#"{"x":"run echo hi"}"#, "node: a\nnode: b"] {
+            assert!(predict(text).is_empty(), "{text}");
+        }
+        for id in ["41", "42"] {
+            let source = event("fleet list", &format!(r#"{{"id":{id},"name":"api"}}"#));
+            observe(&db, "p", &source, &event(&format!("fleet logs {id}"), "")).unwrap();
+        }
+        assert_eq!(predict(r#"[{"name":"worker","id":43}]"#)[0].line, "fleet logs 43");
+        assert!(predict(r#"{"name":"worker"}"#).is_empty());
+        let truncated = Event { incomplete: true, ..event("fleet list", r#"{"id":44}"#) };
+        assert!(candidates(&db, "p", &truncated, "fleet logs ", None).unwrap().unwrap().is_empty());
     }
 
     #[test]

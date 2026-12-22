@@ -58,6 +58,7 @@ fn entities<'a>(e: &'a Event, words: &[&str], current_target_eligible: bool) -> 
     if e.status != 0 || words.len() < 2 || e.command.split_whitespace().next() != Some(words[0]) {
         return result;
     }
+    if e.output.trim_start().starts_with(['{', '[']) { return result; }
     let mut names = 0;
     for line in e.output.lines().take(64) {
         if let Some((key, value)) = line.split_once(':').filter(|(key, _)| matches!(key.trim(), "active" | "current" | "target")) {
@@ -70,6 +71,8 @@ fn entities<'a>(e: &'a Event, words: &[&str], current_target_eligible: bool) -> 
             }
             continue;
         }
+        if line.split_once(':').is_some_and(|(key, _)| !matches!(key, "id" | "name" | "identifier" | "host" | "pid"))
+            || line.contains('=') { continue; }
         let fields: Vec<_> = line.split_whitespace().collect();
         if fields.is_empty() {
             continue;

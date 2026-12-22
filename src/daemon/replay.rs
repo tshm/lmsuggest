@@ -1278,6 +1278,36 @@ mod tests {
     }
 
     #[test]
+    fn structured_replay_distinguishes_cold_and_learned_fields() {
+        for (phase, source, output, expected) in [
+            ("cold-json", "orbit publish", r#"{"revision":"nebula-31"}"#, "orbit verify nebula-31"),
+            ("cold-label", "atlas pending", "ticket: flare-912", "atlas inspect flare-912"),
+            ("learned-json", "fleet list", r#"[{"id":43,"name":"web"}]"#, "fleet logs 43"),
+            ("learned-table", "fleet list", "NAME ID\nweb 43", "fleet logs 43"),
+        ] {
+            let mut replay = Replay::new(false).unwrap();
+            if phase.starts_with("learned") {
+                for id in [41, 42] {
+                    let row = if phase == "learned-json" { format!(r#"{{"id":{id},"name":"api"}}"#) }
+                        else { format!("ID NAME\n{id} api") };
+                    replay.observe(source.into(), 0, &row).unwrap();
+                    replay.observe(format!("fleet logs {id}"), 0, "").unwrap();
+                }
+            }
+            replay.observe(source.into(), 0, output).unwrap();
+            let input = prefix(expected);
+            let ctx = Context { input, cwd: None, recent: &replay.recent, aliases: "", commands: "" };
+            let predictor = replay.history.predictor(&replay.recent, replay.stamp);
+            let start = Instant::now();
+            let (items, ..) = predictor.rank(&ctx, Some(&replay.patterns)).unwrap();
+            let elapsed = start.elapsed().as_micros();
+            let hit = Outcome::new(&items, expected);
+            println!("{phase} top3={} wrong={} rank_us={elapsed}", hit.rank.is_some(), hit.shown && !hit.correct());
+            assert!(hit.correct(), "{phase}: {items:?}");
+        }
+    }
+
+    #[test]
     fn transfer_beats_history_only_after_two_successful_pairs() {
         let mut replay = Replay::new(false).unwrap();
         replay.history(&b"vim a.py\npython a.py\nvim b.py\npython b.py\nvim c.py\npython c.py\n"[..]).unwrap();
