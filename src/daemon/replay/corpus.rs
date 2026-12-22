@@ -74,7 +74,7 @@ impl Example {
             let reply = llm(generate(conn, &self.context(), &[])?);
             return Ok(model_allowed(self.prefix, &reply).then_some(reply.line));
         }
-        match choose(conn, &self.context(), &self.choices) {
+        match choose(conn, &self.context(), &self.choices)? {
             Decision::Pick(i) => Ok(Some(self.choices[i].line.clone())),
             Decision::Abstain => Ok(Some(String::new())),
             Decision::Invalid => Ok(None),

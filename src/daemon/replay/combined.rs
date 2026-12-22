@@ -75,10 +75,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             let (prior, removed, col) = predictor.rank(&prefix, Some(&session.patterns))?;
             if !model_allowed_in_context(&prefix, tied(&prior), removed, col)
                 || !prior.first().is_some_and(|c| c.line.starts_with(input)) { return Err("unreachable selector boundary".into()); }
-            Some(measure(&mut times, || match choose(conn, &ctx, &choices) {
-                Decision::Failed => Err("selection transport failed".into()),
-                answer => Ok(answer),
-            })?)
+            Some(measure(&mut times, || choose(conn, &ctx, &choices))?)
         } else { None };
         let fallback = if eligible && choices.is_empty() && rank_us + delay < deadline {
             Some(measure(&mut times, || generate(conn, &ctx, &[]))?)

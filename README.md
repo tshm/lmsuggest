@@ -193,6 +193,8 @@ lmsuggest eval --synthetic --select
 
 [challenge-v1 results and reproduction](docs/poc-evaluation.md#conditional-generation-challenge-v1): on 11 fixed probes with a simulated 500 ms deadline, terllm v5 saved three extra estimated keys. It did not correct any of the three wrong displays: generation runs only on misses.
 
+Explicit requests and recent typing take priority on the shared model. They can interrupt rule discovery or an ongoing evaluation. Rerun interrupted evaluations when the shells are idle.
+
 `--select --lookahead-ms 500` simulates a 500 ms head start assuming the predicted word boundary matches. With a validated ChatML model, opt in using `export LMSUGGEST_SELECT=1`. The selector sees the order after any active personal ranking. Its decision takes precedence only if the input, context and ordered candidates still match at first display; stats attribute promoted suggestions to `selected`.
 
 Opt in per shell with `export LMSUGGEST_LOOKAHEAD=1`. Idle inference after a command can supply a matching continuation on a fast miss without expanding blank-line display. This may increase power use. Opt-in stats attribute reused suggestions to `lookahead`. Compare with normal conditional inference using `lmsuggest eval --synthetic --llm --lookahead-ms 800`: assume 800 ms before typing, count unfinished predictions (`not_ready`) and additional top-one hits before the next edit (`timely_gained`).

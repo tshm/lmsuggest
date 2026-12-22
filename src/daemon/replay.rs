@@ -496,15 +496,18 @@ impl Replay {
         let decision = if self.selection && self.selection_supported && eligible && ready.shown
             && self.lookahead_ms.map_or(policy_ms + u128::from(delay) < u128::from(self.budget),
                 |_| input.ends_with(' ') && !self.recent.first().is_some_and(|e| is_ssh(&e.command))) {
-            self.model.as_mut().map(|conn| {
+            self.model.as_mut().map(|conn| -> Result<_> {
                 let start = Instant::now();
-                let answer = choose(conn, &ctx, choices);
+                let answer = match choose(conn, &ctx, choices) {
+                    Err(e) if e.to_string() == INTERRUPTED => return Err(e),
+                    other => other.unwrap_or(Decision::Failed),
+                };
                 let elapsed = start.elapsed().as_millis();
                 self.report.record_latency(elapsed);
                 let time = self.lookahead_ms.map_or(policy_ms + u128::from(delay) + elapsed,
                     |idle| if elapsed + u128::from(delay) < u128::from(idle) { policy_ms } else { self.budget.into() });
-                (answer, time)
-            })
+                Ok((answer, time))
+            }).transpose()?
         } else { None };
         if matches!(decision, Some((Decision::Failed, _))) { self.model = None; }
         let explicit = matches!(trial, Trial::Explicit) && allowed && !fast.is_empty() && self.budget > 0;
@@ -941,8 +944,8 @@ pub(super) fn decision(id: &str, count: usize) -> Decision {
         .map_or(Decision::Invalid, Decision::Pick)
 }
 
-fn choose(conn: &mut BufReader<UnixStream>, ctx: &Context<'_>, choices: &[Candidate]) -> Decision {
-    query(conn, selection_prompt(ctx, choices), "").map_or(Decision::Failed, |s| decision(&s, choices.len()))
+fn choose(conn: &mut BufReader<UnixStream>, ctx: &Context<'_>, choices: &[Candidate]) -> Result<Decision> {
+    query(conn, selection_prompt(ctx, choices), "").map(|s| decision(&s, choices.len()))
 }
 
 fn generate(conn: &mut BufReader<UnixStream>, ctx: &Context<'_>, hints: &[Candidate]) -> Result<String> {

@@ -69,7 +69,7 @@ def inspect(s, expected):
 def selection_server(root):
     server = root/'idle-server'
     server.write_text(f'#!{sys.executable}\n' + '''
-import json, socketserver, sys, time
+import json, os, select, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler
 class Handler(BaseHTTPRequestHandler):
     def address_string(self):
@@ -77,6 +77,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["prompt"]
         text = "git status" if prompt.endswith("git sta") else "unused"
+        if prompt == "slow evaluation" or prompt.endswith("urgent-"):
+            with open(os.path.join(os.environ["HOME"], "calls"), "a") as log:
+                print("eval" if prompt == "slow evaluation" else "interactive", file=log)
+            if prompt == "slow evaluation" and select.select([self.connection], [], [], .8)[0]:
+                return
+            text = "answer"
         if "EXT old new" in prompt:
             text = "EXT c o"
             if "slow.c" in prompt:
@@ -120,7 +126,30 @@ def check_lookahead(env, root):
     shell = Shell(env, root)
     other = Shell(dict(env, LMSUGGEST_LOOKAHEAD='0'), root)
     try:
-        shell.run('true')
+        cli(env, 'check-llm')
+        with socket.socket(socket.AF_UNIX) as evaluation:
+            evaluation.settimeout(2)
+            evaluation.connect(str(root/'idle-state/daemon.sock'))
+            evaluation.sendall(b'eval-model\t["slow evaluation",""]\n')
+            limit = time.monotonic() + 2
+            while not (root/'calls').exists():
+                assert time.monotonic() < limit
+                time.sleep(.002)
+            other.type(b'pending-miss')
+            other.wait_for(b'pending-miss')
+            shell.type(b'urgent-')
+            shell.wait_for(b'urgent-')
+            started = time.monotonic()
+            shell.type(b'\x18\x0c')
+            shell.wait_for(b'answer')
+            elapsed = (time.monotonic() - started) * 1000
+            reply = evaluation.makefile('rb').readline()
+            assert b'false' in reply and b'interrupted' in reply, reply
+            assert (root/'calls').read_text().splitlines() == ['eval', 'interactive']
+            assert elapsed < 140, elapsed
+            print(f'PTY priority: explicit wait {elapsed:.2f} ms, calls=2 cancelled=1')
+            other.type(b'\x15')
+        shell.run('\x15true')
         inspect(shell, b'buffer=<> ghost=<>')
         cli(env, 'check-llm')
         other.type(b'echo prep')

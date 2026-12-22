@@ -117,11 +117,15 @@ struct Observed {
     typed: bool,
     transfer_only: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Priority { Idle, Typed, Explicit }
+
 struct Job {
     sid: String,
     input: String,
     prompt: String,
     ready: Instant,
+    priority: Priority,
     cancel: Arc<AtomicBool>,
 }
 const CHOICE_LIMIT: usize = 3;
@@ -341,6 +345,7 @@ struct State {
     patterns: Patterns,
     store: Store,
     worker: Option<mpsc::Sender<Work>>,
+    background: Option<Arc<AtomicBool>>,
     server: model::Server,
     listener: UnixListener,
 }
@@ -831,7 +836,7 @@ impl State {
 
     fn predict(&mut self, sid: &str, explicit: bool) -> Result<()> {
         let session = self.sessions.get_mut(sid).unwrap();
-        if explicit && session.speculative {
+        if explicit && !session.request.as_ref().is_some_and(|r| r.more_pending) {
             session.invalidate_prediction();
         }
         let r = session.request.as_mut().unwrap();
@@ -917,6 +922,7 @@ impl State {
                         prompt(&Context { recent: &events[..count], ..ctx }, &[])
                     } else { prompt(&ctx, &[]) },
                     ready: Instant::now() + Duration::from_millis(delay),
+                    priority: if more { Priority::Explicit } else if interactive { Priority::Typed } else { Priority::Idle },
                     cancel: cancel.clone(),
                 }))?;
                 session.running = Some(cancel);
@@ -950,6 +956,9 @@ impl State {
             session.append_model(session.lookahead.as_ref().unwrap().0.clone())?;
         }
         if interactive {
+            if let Some(token) = self.background.take() {
+                token.store(true, Ordering::Release);
+            }
             for other in self.sessions.values_mut().filter(|s| s.speculative) {
                 other.invalidate_prediction();
             }
@@ -982,7 +991,7 @@ impl State {
         let key = replay::selection_prompt(&ctx, &items);
         let cancel = Arc::new(AtomicBool::new(false));
         worker.send(Work::Predict(Job { sid: sid.into(), prompt: key.clone(), input: String::new(),
-            ready: Instant::now() + Duration::from_millis(debounce(input)), cancel: cancel.clone() }))?;
+            ready: Instant::now() + Duration::from_millis(debounce(input)), priority: Priority::Idle, cancel: cancel.clone() }))?;
         s.selecting = Some(key);
         s.speculative = true;
         s.running = Some(cancel);
@@ -1202,12 +1211,49 @@ fn model_allowed(input: &str, c: &Candidate) -> bool {
     c.line != "NONE" && !c.line.starts_with("cd ") && permitted(input, c)
 }
 
+const INTERRUPTED: &str = "evaluation interrupted by interactive input";
+
 fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
     let mut model = model::Model::new(state.lock().unwrap().server.clone());
+    let mut queue = VecDeque::new();
     loop {
-        let job = match rx.recv_timeout(Duration::from_secs(1800)) {
-            Ok(Work::Predict(j)) => j,
-            Ok(Work::Discover(sid, rule, token)) => {
+        // Producers hold this same lock: no request can slip between choosing
+        // a background job and publishing its cancellation token.
+        let mut guard = state.lock().unwrap();
+        guard.background = None;
+        queue.extend(rx.try_iter());
+        queue.retain(|w| !matches!(w, Work::Predict(j) if j.cancel.load(Ordering::Acquire)));
+        let index = queue.iter().enumerate().filter_map(|(i, work)| match work {
+            Work::Predict(j) if j.priority != Priority::Idle => Some((j.priority, i)),
+            _ => None,
+        }).max().map_or(0, |(_, i)| i);
+        let wait = match queue.get(index) {
+            Some(Work::Predict(j)) => j.ready.saturating_duration_since(Instant::now()),
+            Some(_) => Duration::ZERO,
+            None => Duration::from_secs(1800),
+        };
+        if !wait.is_zero() {
+            drop(guard);
+            match rx.recv_timeout(wait) {
+                Ok(work) => queue.push_back(work),
+                Err(mpsc::RecvTimeoutError::Timeout) if queue.is_empty() => model.unload(),
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(_) => return,
+            }
+            continue;
+        }
+        let work = queue.remove(index).unwrap();
+        guard.background = match &work {
+            Work::Discover(_, _, token) => Some(token.clone()),
+            Work::Evaluate(..) => Some(Arc::new(AtomicBool::new(false))),
+            Work::Predict(j) if j.priority == Priority::Idle => Some(j.cancel.clone()),
+            _ => None,
+        };
+        let background = guard.background.clone();
+        drop(guard);
+        let job = match work {
+            Work::Predict(j) => j,
+            Work::Discover(sid, rule, token) => {
                 if !token.load(Ordering::Acquire) {
                     if let Ok(answer) = model.generate(rule.prompt(), "", &token) {
                         let mut guard = state.lock().unwrap();
@@ -1218,15 +1264,17 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
                 }
                 continue;
             }
-            Ok(Work::Evaluate(mut conn, prompt, input)) => {
-                let reply = match model.generate(prompt, &input, &AtomicBool::new(false)) {
+            Work::Evaluate(mut conn, prompt, input) => {
+                let token = background.unwrap();
+                let reply = match model.generate(prompt, &input, &token) {
+                    _ if token.load(Ordering::Acquire) => (false, INTERRUPTED.to_owned()),
                     Ok(line) => (true, line),
                     Err(err) => (false, err.to_string()),
                 };
                 let _ = writeln!(conn, "{}", serde_json::json!(reply));
                 continue;
             }
-            Ok(Work::Check(mut conn)) => {
+            Work::Check(mut conn) => {
                 let start = Instant::now();
                 let (probe, input) = if model::terllm() {
                     ("<|cwd|>~/work/demo<|ls|><|git|><|env|>\n<|hist|>$ git diff<|out|>diff --git a/main.rs b/main.rs<|cmd|>", "git sta")
@@ -1242,16 +1290,7 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
                 };
                 continue;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                model.unload();
-                continue;
-            }
-            Err(_) => return,
         };
-        if job.cancel.load(Ordering::Acquire) {
-            continue;
-        }
-        thread::sleep(job.ready.saturating_duration_since(Instant::now()));
         if job.cancel.load(Ordering::Acquire) {
             continue;
         }
@@ -1346,6 +1385,7 @@ pub fn serve(probing: bool) -> Result<()> {
         patterns: Patterns::default(),
         store,
         worker: enabled.then_some(tx),
+        background: None,
         server: Default::default(),
         listener: listener.try_clone()?,
     }));

@@ -200,6 +200,7 @@ pub(super) fn test_state(name: &str) -> State {
         patterns: Patterns::default(),
         store: Store::open(Path::new(":memory:")).unwrap(),
         worker: None,
+        background: None,
         server: Default::default(),
         listener,
     }
