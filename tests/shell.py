@@ -1669,6 +1669,10 @@ def check_command_names(env, root):
         shell.run('unalias zzdynamictool')
         absent(shell)
         install()
+        # A malformed neighbour must not disconnect this shell. The remaining
+        # executable names span more than one daemon frame.
+        for name in [os.fsdecode(b'bad-\xff')] + [f'zzbulk{i:04}-' + 'x'*180 for i in range(720)]:
+            (tools/name).hardlink_to(tool)
         shell.run('export PATH="$PWD/local-tools:$PATH"')
         available()
         shell.run('alias zzdynamictool="echo shadow"')

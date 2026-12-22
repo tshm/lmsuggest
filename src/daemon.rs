@@ -504,12 +504,6 @@ impl State {
                 }
                 writeln!(&*conn, "ok")?;
             }
-            ["names", sid, aliases, commands] => {
-                if let Some(s) = self.sessions.get_mut(*sid) {
-                    (*aliases).clone_into(&mut s.aliases);
-                    (*commands).clone_into(&mut s.commands);
-                }
-            }
             ["line-init", sid] => {
                 if let Some(s) = self.sessions.get_mut(*sid) { s.choice = None; }
             }
@@ -1553,6 +1547,7 @@ fn client(conn: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
     conn.set_write_timeout(Some(Duration::from_millis(30)))?;
     let mut reader = BufReader::new(&conn);
     let mut session = None;
+    let (mut aliases, mut commands) = (String::new(), String::new());
     loop {
         let mut line = String::new();
         if reader.by_ref().take(131072).read_line(&mut line).is_err() || !line.ends_with('\n') {
@@ -1564,6 +1559,18 @@ fn client(conn: UnixStream, state: Arc<Mutex<State>>) -> Result<()> {
         match fields.as_slice() {
             [crate::PROTOCOL, sid, _, _, _] => session = Some(sid.to_string()),
             [op, ..] if op.starts_with("hello") => break,
+            [kind @ ("names-part" | "names"), a, c] => {
+                let Some(sid) = &session else { break };
+                aliases.push_str(a);
+                commands.push_str(c);
+                if *kind == "names" {
+                    if let Some(s) = state.lock().unwrap().sessions.get_mut(sid) {
+                        s.aliases = std::mem::take(&mut aliases);
+                        s.commands = std::mem::take(&mut commands);
+                    }
+                }
+                continue;
+            }
             _ => (),
         }
         if let ["adapter", action] = fields.as_slice() {

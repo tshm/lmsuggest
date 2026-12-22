@@ -62,7 +62,7 @@ _as_connect() {
   _AS_FD=$REPLY
   # Never import a history file whose exclusion rules cannot be replayed.
   [[ -z ${HISTORY_IGNORE-}${LMSUGGEST_PRIVATE_COMMANDS-} && $h != *[[:cntrl:]]* ]] || h=''
-  _as_send @PROTOCOL@ $_AS_SESSION "$h" "$_AS_ALIASES" "$_AS_COMMANDS"
+  _as_send @PROTOCOL@ $_AS_SESSION "$h" "$1" "$2"
   [[ -z ${LMSUGGEST_WORK-} ]] || _as_send work $_AS_SESSION "$LMSUGGEST_WORK"
   zle -Fw $_AS_FD .lmsuggest-read
 }
@@ -324,19 +324,25 @@ _as_sync_names() {
   # names, once per prompt, and never split a name at the IPC size limit.
   local a='' c=''
   if (( !_AS_PAUSED )); then
-    a=${(j: :)${(k)aliases:#*[[:space:][:cntrl:]]*}}
-    c=${(j: :)${(k)commands:#*[[:space:][:cntrl:]]*}}
-    local LC_ALL=C
-    (( ${#a} <= 16384 )) || a=''
-    (( ${#c} <= 98304 )) || c=''
+    a=${(j: :)${(k)aliases:#*[^[:graph:]]*}}
+    c=${(j: :)${(k)commands:#*[^[:graph:]]*}}
   fi
+  [[ -n $_AS_FD && $a == "$_AS_ALIASES" && $c == "$_AS_COMMANDS" ]] && return 0
+  _AS_ALIASES=$a _AS_COMMANDS=$c
+  # Leave room for the greeting and history path even with four-byte UTF-8.
+  local -i size=$(( ${#a} + ${#c} )) start=1
   if [[ -z $_AS_FD ]]; then
-    _AS_ALIASES=$a _AS_COMMANDS=$c
-    _as_connect || return 1
-  elif [[ $a != "$_AS_ALIASES" || $c != "$_AS_COMMANDS" ]]; then
-    _AS_ALIASES=$a _AS_COMMANDS=$c
-    _as_send names $_AS_SESSION "$a" "$c"
+    if (( size <= 30000 )); then
+      _as_connect "$a" "$c"
+      return
+    fi
+    _as_connect '' '' || return 1
   fi
+  while (( ${#a} >= start+15000 || ${#c} >= start+15000 )); do
+    _as_send names-part "${a[start,start+14999]}" "${c[start,start+14999]}"
+    (( start += 15000 ))
+  done
+  _as_send names "${a[start,-1]}" "${c[start,-1]}"
 }
 _as_init() {
   _AS_PWD=$PWD _AS_CWD=${PWD:P}
