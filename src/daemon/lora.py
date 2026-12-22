@@ -1,4 +1,5 @@
 """Offline only. Fit on authorized training events; emit no text examples."""
+from collections import Counter
 import hashlib
 import json
 import math
@@ -40,11 +41,14 @@ def example(prefix, suffix):
 
 
 rows, trials = json.load(sys.stdin)
-for _ in range(3):
+frequency = Counter()
+for epoch in range(3):
     for row in rows:
         sample = example(*row)
         if sample is None:
             continue
+        if trials is not None and epoch == 0:
+            frequency[row[1]] += 1
         h, base_logits, target = sample
         loss = torch.nn.functional.cross_entropy(base_logits + (h @ a.T) @ b.T, target)
         optimizer.zero_grad()
@@ -82,22 +86,31 @@ if trials is None:
 
 @torch.no_grad()
 def rank(prefix, suffixes):
-    # Charge the same tokenizer and frozen forward pass to both policies.
-    times = [0, 0]
-    best = [float('-inf')] * 2
-    picks = [0, 0]
+    # Charge each policy for its own path, including shared forward passes.
+    times = [0, 0, 0]
+    best = [float('-inf')] * 3
+    picks = [0, 0, 0]
     for i, suffix in enumerate(suffixes):
         start = perf_counter_ns()
         sample = example(prefix, suffix)
         if sample is None:
             return None
         shared = perf_counter_ns() - start
-        for k in range(2):
+        start = perf_counter_ns()
+        base_score = score(*sample, adapted=False)
+        base_ns = perf_counter_ns() - start
+        start = perf_counter_ns()
+        adapted = score(*sample, adapted=True)
+        adapted_ns = perf_counter_ns() - start
+        # Divide sequence likelihood by the add-one suffix frequency before
+        # length normalization. Never update counts on replay.
+        adjusted = adapted - math.log1p(frequency[suffix]) / sample[2].numel()
+        adjusted_ns = perf_counter_ns() - start
+        for k, (value, ns) in enumerate(((base_score, base_ns), (adapted, adapted_ns), (adjusted, adjusted_ns))):
             start = perf_counter_ns()
-            value = score(*sample, adapted=bool(k))
             if value > best[k]:
                 best[k], picks[k] = value, i
-            times[k] += shared + perf_counter_ns() - start
+            times[k] += shared + ns + perf_counter_ns() - start
     return picks, times
 
 

@@ -54,8 +54,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert b'insufficient typed successes' in unseen().stdout
         train = ['print legacy'] * 6 + ['print recent'] * 2 + ['true legacy'] * 5 + ['true older'] + ['pwd'] * 4
         shell.type(b'\x15')
-        held = ['print newest', 'true recent', 'print legacy', 'true older', 'pwd', 'pwd']
-        for cmd in train + held + held:
+        validation = ['print newest', 'true recent', 'print legacy', 'true older', 'pwd', 'pwd']
+        test = ['true legacy', 'print newest', 'true recent', 'print recent', 'pwd', 'pwd']
+        for cmd in train + validation + test:
             shell.run(cmd)
         shell.type(b'print new')
         shell.wait_for(b'est')
@@ -66,15 +67,33 @@ with tempfile.TemporaryDirectory() as directory:
         assert 'events=30 train=18' in text and 'print newest' not in text
         for group in ('known', 'unseen-value', 'unseen-combination'):
             rows = [r for r in text.splitlines() if r.startswith('test '+group+' ')]
-            assert len(rows) == 4 and {r.split()[2] for r in rows} == {'fast', 'known-only', 'base', 'lora'}, rows
+            assert {r.split()[2] for r in rows} == {'fast', 'known-only', 'base', 'lora', 'frequency-adjusted'}, rows
+            assert len({tuple(r.split()[3:6]) for r in rows}) == 1, rows
             if group != 'known':
                 assert all('n=1 ' in row and 'unreachable=0' in row for row in rows), rows
                 assert 'fallback=1' in next(r for r in rows if 'known-only' in r)
                 assert 'gained=0 lost=0' in next(r for r in rows if ' base ' in r)
         assert 'validation unseen-value fast n=1 unreachable=1' in text
+        assert 'validation unseen-value frequency-adjusted n=1 unreachable=1' in text
         assert b' lora base=' not in subprocess.check_output([BIN, 'adapter', 'list'], env=env)
         subprocess.run([BIN, 'learn', 'lora', 'off'], env=env, check=True)
         assert b'no consent' in unseen().stderr
+
+        # Both suffixes tokenize to <unk>: identical model scores. Only the
+        # training frequencies can favor the less frequent continuation.
+        cli(env, 'clear')
+        subprocess.run([BIN, 'learn', 'lora', 'on'], env=env, check=True)
+        shell.type(b'\x15')
+        for cmd in ['print common'] * 5 + ['print rare', 'pwd', 'pwd', 'print rare', 'pwd']:
+            shell.run(cmd)
+        shell.type(b'print ra')
+        shell.wait_for(b're')
+        tied = unseen()
+        assert tied.returncode == 0, tied
+        rows = {r.split()[2]: r for r in tied.stdout.splitlines() if r.startswith(b'test known ')}
+        assert b'top1=0' in rows[b'lora'] and b'gained=1' in rows[b'frequency-adjusted'], rows
+        cli(env, 'clear')
+        assert b'no consent' in unseen().stderr and (base/'model.safetensors').is_file()
     finally:
         shell.close()
         cli(env, 'stop')

@@ -7,7 +7,7 @@ const NEW_VALUE: usize = 1;
 const NEW_COMBINATION: usize = 2;
 const GROUPS: [&str; 3] = ["known", "unseen-value", "unseen-combination"];
 const KNOWN_ONLY: usize = 1;
-const POLICIES: [&str; 4] = ["fast", "known-only", "base", "lora"];
+const POLICIES: [&str; 5] = ["fast", "known-only", "base", "lora", "frequency-adjusted"];
 
 struct Case<'a> {
     prefix: &'a str,
@@ -21,14 +21,14 @@ struct Case<'a> {
 
 #[derive(Default)]
 struct Group {
-    scores: [Comparison; 4],
-    elapsed: [u128; 4],
+    scores: [Comparison; POLICIES.len()],
+    elapsed: [u128; POLICIES.len()],
     excluded: usize,
     unreachable: usize,
     fallback: usize,
 }
 
-type Ranking = Option<([usize; 2], [u128; 2])>;
+type Ranking = Option<([usize; 3], [u128; 3])>;
 
 pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: usize) -> Result<String> {
     let mut groups: [[Group; 3]; 2] = Default::default();
@@ -64,7 +64,7 @@ pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: u
     if results.len() != cases.len() { return Err("incomplete offline evaluation".into()); }
     for (case, result) in cases.iter().zip(results) {
         let group = &mut groups[case.part][case.group];
-        let Some(([base, adapted], [base_ns, adapted_ns])) = result else {
+        let Some((picks, times)) = result else {
             group.excluded += 1;
             continue;
         };
@@ -74,7 +74,8 @@ pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: u
         group.fallback += usize::from(lookup.is_none());
         let lookup = lookup.unwrap_or_default()[1];
         group.unreachable += usize::from(case.original.rank.is_none());
-        for (i, (pick, ns)) in [(0, 0), (lookup, lookup_ns), (base, base_ns), (adapted, adapted_ns)].into_iter().enumerate() {
+        let direct = picks.into_iter().zip(times);
+        for (i, (pick, ns)) in [(0, 0), (lookup, lookup_ns)].into_iter().chain(direct).enumerate() {
             if pick >= case.items.len() { return Err("invalid offline ranking".into()); }
             group.scores[i].count([case.original, case.original.promote(pick)], case.remaining);
             group.elapsed[i] += case.replay_ns + ns;
@@ -86,8 +87,12 @@ pub(super) fn evaluate(path: &Path, rows: &[Lesson], train: usize, validation: u
             for (i, policy) in POLICIES.iter().enumerate() {
                 let score = &group.scores[i];
                 let fallback = if i == KNOWN_ONLY { group.fallback } else { 0 };
-                let insufficient = if score.n == group.unreachable { " insufficient reachable examples" } else { "" };
-                writeln!(report, "{split} {name} {policy} n={} unreachable={} excluded={} fallback={fallback} top1={} gained={} lost={} wrong={} net_keys={} total_ns={}{insufficient}",
+                let result = if score.n == group.unreachable { "insufficient reachable examples" }
+                    else if i == 0 { "reference" }
+                    else if score.keys[1] < score.keys[0] || score.lost > score.gained { "regressed" }
+                    else if score.keys[1] > score.keys[0] { "improved" }
+                    else { "no-improvement" };
+                writeln!(report, "{split} {name} {policy} n={} unreachable={} excluded={} fallback={fallback} top1={} gained={} lost={} wrong={} net_keys={} total_ns={} result={result}",
                     score.n, group.unreachable, group.excluded, score.hits[1], score.gained, score.lost,
                     score.n - score.hits[1], score.keys[1], group.elapsed[i])?;
             }

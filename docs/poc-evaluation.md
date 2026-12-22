@@ -58,7 +58,22 @@ Activation also requires improvement against the unmodified fast policy, not jus
 
 `lmsuggest eval --lora --unseen` requires `LMSUGGEST_BASE` and the same prospective consent. It fits only on the first 60% of successful typed events. Within each holdout, `known` means a training command, `unseen-value` a new final continuation, and `unseen-combination` a previously seen continuation under a new command prefix. Alternatives resolve only from earlier authorized executions. New values must first appear in history to become reachable; the evaluator never inserts the answer.
 
-All four policies see the same safe ranking: `fast` replays its original order, `known-only` uses the compiled LoRA lookup (falling back to fast if any alternative is unknown), and `base` and `lora` score every candidate directly. Gains and losses are relative to fast. `unreachable` counts absent targets as misses; `excluded` covers missing or unsafe comparisons and unscorable inputs. `total_ns` sums candidate reconstruction and scoring time, charging both direct policies for the shared frozen forward pass. It excludes startup, training and IPC; it is not interactive latency. No version or held-out score table is saved, and revocation or clear invalidates the pending report.
+All five policies see the same safe ranking: `fast` replays its original order, `known-only` uses the compiled LoRA lookup (falling back to fast if any alternative is unknown), and `base` and `lora` score every candidate directly. `frequency-adjusted` subtracts `ln(1 + count) / suffix_tokens` from LoRA's mean suffix log probability to counter frequent continuations. Count exact suffixes across prefixes once per trainable training event, never on holdout. No fitting or threshold selection on validation or test.
+
+Gains and losses are relative to fast. `unreachable` counts absent targets as misses; `excluded` covers missing or unsafe comparisons and unscorable inputs. `total_ns` sums candidate reconstruction and scoring time, charging each direct policy for the shared frozen forward pass and both adapted policies for the LoRA pass. It excludes startup, training and IPC; it is not interactive latency. No version or held-out score table is saved, and revocation or clear invalidates the pending report.
+
+The isolated CPU check below used an untrained GPT-2 (one layer/head, width 8, zero output projection, eight-token vocabulary; `causal-v2:af311a51ceed94b14474116bdd759f43fe42f24eb1f06b84f1d4cdcda935c078`), float32, one thread, seed 0, rank 2, AdamW at 0.025, three chronological passes. Split 30 typed successes into 18 training, six validation and six test events. The new value and new combination were each unreachable on first appearance in validation; subsequent execution history made them reachable in test, without updating either model.
+
+All five policies had the same final outcomes. `known-only` fell back on all four comparisons. CPU totals in microseconds, ordered fast / known-only / base / LoRA / frequency-adjusted:
+
+| Test group | Scored / unreachable / excluded | Correct | Gained / lost | Wrong | Net keys | Total µs by policy |
+|---|---:|---:|---:|---:|---:|---|
+| Known | 2 / 0 / 2 | 1 | 0 / 0 | 1 | 6 | 1.6 / 2.9 / 12037.7 / 12047.3 / 12057.7 |
+| Unseen value | 1 / 0 / 0 | 0 | 0 / 0 | 1 | 1 | 1.4 / 2.1 / 6420.7 / 6419.6 / 6426.2 |
+| Unseen combination | 1 / 0 / 0 | 0 | 0 / 0 | 1 | 1 | 0.9 / 1.7 / 6261.6 / 6265.1 / 6272.0 |
+
+**No improvement or observed known-line regression.** One reachable example per unseen group is insufficient to infer generalization. The separate equal-token test checks the correction mechanism only. No interactive adoption.
+
 Reproduce the x86-64 CPU CI check on Linux with Zsh, Rust and Python 3.12. The test creates a tiny random Transformer and tokenizer locally. No pretrained weights, user history or GPU are needed. These Python packages are not required by the distributed binary for ordinary completion.
 
 ```sh
