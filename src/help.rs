@@ -19,7 +19,7 @@ const COMMANDS: &[(&str, &str)] = &[
 pub const EVAL: &str = "usage: lmsuggest eval HISTORY [--holdout N] [--edit-ms-file FILE | --next-ms N] [OPTIONS]
        lmsuggest eval --synthetic [--work MODE] [--next-ms N] [OPTIONS]
        lmsuggest eval --synthetic --work compare
-       lmsuggest eval --challenge dev|test [--llm] [--next-ms N]
+       lmsuggest eval --challenge dev|test|v2-dev|v2-test [--llm] [--next-ms N]
        lmsuggest eval --combined IDLE_MS LEAD_MS [--next-ms N]
        lmsuggest eval --lookahead-study IDLE_MS [--next-ms N]
        lmsuggest eval --selection-study dev|test LEAD_MS
@@ -45,7 +45,8 @@ OPTIONS for HISTORY and --synthetic:
   Standalone selection falls back to fast predictions if unavailable;
   terllm only generates.
   --lookahead-ms requires --llm or --select; with --select it simulates prefix lead.
---challenge: separate dev/test workflows measuring conditional generation.
+--challenge: dev/test replay challenge-v1; v2-dev/v2-test replay independent
+  development/final workflows. Synthetic output only; commands are not run.
 --selection-study: compare fast and two selection prompts before a word boundary.
   Requires a running ChatML model; generation-only terllm is unsupported.
 --lookahead-study: compare disabled, current and last-event generation on fixed

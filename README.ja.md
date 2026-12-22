@@ -222,6 +222,8 @@ lmsuggest eval --synthetic --select
 
 [challenge-v1 の結果と再現手順](docs/poc-evaluation.md#conditional-generation-challenge-v1)：次の入力まで500msと仮定した固定11例で、terllm v5 による推定削減打鍵は高速予測のみより3打鍵増えました。候補があると生成しないため、誤表示3件は残りました。
 
+[独立評価 challenge-v2](docs/poc-evaluation.md#independent-workflows-challenge-v2)：`eval --challenge v2-dev` と `v2-test` は、開発用と最終評価用に分けた合成操作をコマンドの実行なしで再生します。モデルなしの初回最終評価では8件中1件が先頭正解で、曖昧な2件はどちらも非表示でした。
+
 `--llm` は起動済みの互換デーモンにのみ接続します。停止中なら評価前に `lmsuggest start` を実行してください。評価自体はデーモンの起動・更新を行いません。
 
 `--select` 単独では生成せず、ChatMLモデルによる候補選択を比較します。`ABSTAIN` は自動表示のみ抑制します。生成専用の terllm、停止中、無効な回答、期限切れでは元の順位を維持します。`--llm` を併用すると、安全な候補がない場合に生成を試みます。`eval --synthetic --work structure --select --llm` では作業検索後の候補から選択し、同じ時系列で併用効果を比較します。実際のシェル表示には反映しません。

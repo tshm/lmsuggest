@@ -186,6 +186,26 @@ With no model and a 500 ms simulated deadline, `eval --challenge dev` improved f
 
 A single flat JSON record with one safe scalar field can suggest a value on a matching tool operation. Learning requires flat records with consistent keys. Once confirmed, the mapped key must appear exactly once per record, but unrelated fields may vary or contain nested data. Malformed JSON supplies no fields. JSON field selectors are hashed separately from table headings.
 
+## Independent workflows: challenge-v2
+
+The first pass used the unchanged predictor at `ddf47c79c0`, Linux x86-64, release, no LLM, simulated next edit at 500 ms. Before measuring, we fixed each preceding command, exit status, synthetic output, prefix and exact target (empty for required silence) in `Replay::challenge`. We split whole workflows, not prefixes. Development covers lease renewal, a Git tag, a port conflict and two mirrors. Final cases cover nested job receipts, volume IDs, Git stashes and merge conflicts, wheels, container images, permissions and npm lock failures. Two equally plausible snapshots or archives require silence.
+
+```sh
+cargo build --release --locked
+for split in v2-dev v2-test; do
+  LMSUGGEST_HOME=/dev/null/state target/release/lmsuggest eval --challenge "$split" --next-ms 500
+done
+```
+
+Each process starts with empty in-memory history, never executes the examples and observes successful targets only after scoring. The `personal` row names the ranking policy, not a user's data. Top-one and top-three exclude silence probes; display rate includes them. Net keys deduct acceptance and cycling costs from remaining typing as in chronological replay.
+
+| Split | First | Top three | Wrong displays | Shown | Net keys / remaining |
+|---|---:|---:|---:|---:|---:|
+| Development | 1/3 | 1/3 | 1 | 2/4 | 4/15 |
+| Final | 1/8 | 1/8 | 1 | 2/10 | 2/90 |
+
+Only the volume ID was correct on the final split. The container image drew a wrong suggestion, six targets had no candidate, and both ambiguous inputs stayed silent. This small synthetic sample is separate from challenge-v1 and live adoption statistics. After tuning against these published cases, treat them as regressions, not fresh evidence of generalization.
+
 ## Paired generation and selection
 
 With a fresh private daemon configured for ChatML, run `lmsuggest eval --combined 800 750 --next-ms 500`. Unlike `--select --lookahead-ms`, this includes generation lookahead. `paired-v1` uses six fixed, independent test sessions with earlier commands only, no fitting, no user history and no execution. Each has a frequent blank-line successor so ordinary ChatML blank generation does not already cover it. Three inputs arrive in one edit; three type `print` then a space with a reachable selector boundary. The space is the scored edit in those cases.
