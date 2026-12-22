@@ -15,6 +15,51 @@ fn quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
+// Only permit literal space/quote escapes in path arguments. Keep the
+// general shell-operator policy for every other command and escape.
+pub fn unsafe_operators(line: &str) -> bool {
+    if !line.contains('\\') || !(line.starts_with("cd ") || line.starts_with("git add ")) {
+        return line.contains(crate::SHELL_OPERATORS);
+    }
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if !matches!(chars.next(), Some(' ' | '\'' | '"') | None) { return true; }
+        } else if crate::SHELL_OPERATORS.contains(&c) { return true; }
+    }
+    false
+}
+
+struct PathPrefix<'a> {
+    raw: &'a str,
+    value: String,
+    close: &'static str,
+}
+
+impl<'a> PathPrefix<'a> {
+    fn parse(raw: &'a str) -> Option<Self> {
+        if raw.is_empty() { return Some(Self { raw, value: String::new(), close: "" }); }
+        let endings: &[&str] = if raw.ends_with('\\') { &[" "] } else { &["", "'", "\""] };
+        for &close in endings {
+            let Some(mut words) = shlex::split(&format!("{raw}{close}")) else { continue };
+            if words.len() != 1 { return None; }
+            return Some(Self { raw, value: words.pop()?, close });
+        }
+        None
+    }
+
+    fn complete(&self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix(&self.value)?;
+        let suffix = match self.close {
+            "'" => format!("{}'", rest.replace('\'', "'\\''")),
+            "\"" => format!("{}\"", rest.replace('"', "\\\"")),
+            _ => quote(rest),
+        };
+        let arg = format!("{}{}{suffix}", self.raw, if self.close == " " { " " } else { "" });
+        (shlex::split(&arg)?.as_slice() == [path]).then_some(arg)
+    }
+}
+
 fn destination(s: &str) -> Option<String> {
     let mut words = shlex::split(s)?.into_iter();
     if !matches!(words.next()?.as_str(), "ssh" | "ssh-copy-id") {
@@ -201,7 +246,8 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
     }
     if cmd == "cd" && input.starts_with("cd ") {
         let Some(cwd) = cwd else { return out };
-        let prefix = &input[3..];
+        let Some(arg) = PathPrefix::parse(&input[3..]) else { return out };
+        let prefix = arg.value.as_str();
         let base = prefix
             .rsplit_once('/')
             .map_or("", |(p, _)| &prefix[..p.len() + 1]);
@@ -243,18 +289,15 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
                 }
             }
         }
-        if shown.len() == 1 {
-            add(
-                format!("cd {}", quote(&shown[0])),
-                "directory from ls · this session".into(),
-                115.,
-            );
+        let selected = if shown.len() == 1 {
+            Some((&shown[0], "directory from ls · this session", 115.))
         } else if dirs.len() == 1 {
-            add(
-                format!("cd {}", quote(&dirs[0])),
-                "unique directory".into(),
-                90.,
-            );
+            Some((&dirs[0], "unique directory", 90.))
+        } else { None };
+        if let Some((path, reason, score)) = selected {
+            if let Some(value) = arg.complete(path) {
+                add(format!("cd {value}"), reason.into(), score);
+            }
         }
         return out;
     }

@@ -337,11 +337,17 @@ _as_accept() {
 }
 _as_word() {
   (( _AS_POS )) || { zle .forward-word; return; }
-  local word rest=$POSTDISPLAY
-  rest=${rest#"${rest%%[![:space:]]*}"}
-  word=${rest%%[[:space:]]*}
-  [[ $rest != "$word" ]] || { _as_accept; return; }
-  word=${POSTDISPLAY%"$rest"}$word
+  local word token line=$_AS_LINES[_AS_POS] rest=$_AS_LINES[_AS_POS]
+  local -i end=0
+  for token in ${(z)line}; do
+    rest=${rest#"${rest%%[![:space:]]*}"}
+    [[ $rest == "$token"* ]] || return 1
+    rest=${rest#"$token"}
+    end=$(( $#line - $#rest ))
+    (( end > $#BUFFER )) && break
+  done
+  [[ -n $rest ]] || { _as_accept; return; }
+  word=$line[$(( $#BUFFER + 1 )),$end]
   _AS_ORIGINAL=''
   _as_taken "$BUFFER$word" partial
   BUFFER+=$word

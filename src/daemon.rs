@@ -41,7 +41,7 @@ fn permitted(input: &str, c: &Candidate) -> bool {
     if !line.starts_with(input)
         || line.len() <= input.len()
         || sensitive(line)
-        || line.contains(crate::SHELL_OPERATORS)
+        || predict::unsafe_operators(line)
     {
         return false;
     }

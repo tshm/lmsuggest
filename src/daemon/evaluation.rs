@@ -275,6 +275,9 @@ fn git_add_uses_unstaged_status_paths() {
         ["git add 'new file'", "git add ."]);
     assert_eq!(predict("6", "git status", "Untracked files:\n\tM notes", "git add "),
         ["git add 'M notes'", "git add ."]);
+    assert_eq!(predict("7", "git status", r#"?? "my \346\226\207\".txt""#, "git add my\\ "),
+        ["git add my\\ '文\".txt'"]);
+    assert!(predict("8", "git status", r#"?? "my \044bad""#, "git add my\\ ").is_empty());
 }
 
 #[test]

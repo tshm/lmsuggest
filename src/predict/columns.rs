@@ -40,10 +40,32 @@ struct Fields<'a> {
     paths: bool,
 }
 
+// Git quotes non-ASCII bytes as octal and double quotes as \".
+fn git_path(value: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if !value.contains('\\') { return Some(value.into()); }
+    let mut bytes = value.bytes();
+    let mut out = Vec::with_capacity(value.len());
+    while let Some(b) = bytes.next() {
+        out.push(if b != b'\\' { b } else {
+            match bytes.next()? {
+                b'"' => b'"',
+                a @ b'0'..=b'3' => {
+                    let b @ b'0'..=b'7' = bytes.next()? else { return None };
+                    let c @ b'0'..=b'7' = bytes.next()? else { return None };
+                    (a - b'0') * 64 + (b - b'0') * 8 + (c - b'0')
+                }
+                _ => return None,
+            }
+        });
+    }
+    Some(String::from_utf8(out).ok()?.into())
+}
+
 fn safe_value(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512
         && !s.starts_with(['-', ':', '/'])
-        && !s.contains(['*', '?', '[', '\'', '"'])
+        && !s.contains(['*', '?', '['])
+        && !s.chars().any(char::is_control)
         && !s.contains(crate::SHELL_OPERATORS)
         && !s.split('/').any(|part| matches!(part, "." | ".."))
 }
@@ -155,7 +177,9 @@ impl<'a> Fields<'a> {
                 continue;
             };
             let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
-            if !safe_value(value) {
+            if add && status {
+                if !git_path(value).is_some_and(|path| safe_value(&path)) { continue; }
+            } else if !safe_value(value) || value.contains(['\'', '"']) {
                 continue;
             }
             // For an unknown listing, only offer existing relative paths on cold start.
@@ -234,7 +258,8 @@ pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> R
     for (slot, arg) in words.iter().enumerate().skip(1) {
         if fields.table && !identifier(arg) { continue; }
         for &(label, value) in &fields.rows {
-            if arg == value && matched.replace((slot, label)).is_some() {
+            let same = if add { git_path(value).is_some_and(|path| path == *arg) } else { arg == value };
+            if same && matched.replace((slot, label)).is_some() {
                 return Ok(()); // Ambiguous row, column or argument position.
             }
         }
@@ -251,7 +276,7 @@ pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> R
 pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: Option<&str>)
     -> Result<Option<Vec<Candidate>>>
 {
-    if cwd.is_some_and(|dir| dir != source.cwd) || input.contains(crate::SHELL_OPERATORS) {
+    if cwd.is_some_and(|dir| dir != source.cwd) || super::unsafe_operators(input) {
         return Ok(None);
     }
     // A space inside a quoted filename does not start another argument.
@@ -262,6 +287,7 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
     if runs_code(&words) { return Ok(None); }
     let Ok(prefix) = shlex::try_join(words.iter().map(String::as_str)) else { return Ok(None) };
     let add = prefix == "git add";
+    let path = add.then(|| super::PathPrefix::parse(&input[head.len()+1..])).flatten();
     let eligible = source.status == 0 && !source.incomplete && !source.output.is_empty();
     let structured = json_output(&source.output);
     let paths = (add && eligible && !structured).then(|| Fields::parse(source, true, cwd));
@@ -310,7 +336,11 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
     let mut push = |value: &str, key: [u8; 32], base: f64| {
         let count = votes.iter().find(|v| v.0 == key).map_or(0, |v| v.1);
         if count < 2 && !add { return; }
-        let line = format!("{head} {}", quote(value));
+        let arg = if add {
+            let Some(arg) = path.as_ref().and_then(|p| p.complete(value)) else { return };
+            arg
+        } else { quote(value) };
+        let line = format!("{head} {arg}");
         if line.len() <= input.len() || !line.starts_with(input) { return; }
         let candidate = if count >= 2 {
             let kind = if fields.table { "column" } else { "output preference" };
@@ -326,7 +356,11 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
     };
     for (i, &(label, value)) in fields.rows.iter().enumerate() {
         if !fields.table || identifier(value) {
-            push(value, field_selector(structured, fields.table, label), 125. - i as f64);
+            let value = if add {
+                let Some(path) = git_path(value) else { continue };
+                path
+            } else { value.into() };
+            push(&value, field_selector(structured, fields.table, label), 125. - i as f64);
         }
     }
     if width > 0 { push(".", BULK, 124.5); }

@@ -89,6 +89,8 @@ When the top suggestions tie, nothing appears automatically. Type more to narrow
 
 `git switch ` and `git checkout ` complete local branches, including packed and nested names, from subdirectories and linked worktrees. Narrow ambiguous names by typing a prefix.
 
+`cd` and `git add` preserve typed quotes and escaped spaces. `Ctrl+→` accepts one shell argument, including spaces inside it, without executing the command.
+
 After `git status` or `git st`, type `git add ` in the same directory. With captured status output, lmsuggest offers the first modified or untracked path. Cycle to `git add .` or another path with `Ctrl+X` then `Ctrl+N`.
 
 ### Reuse an argument from the previous command

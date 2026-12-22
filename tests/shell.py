@@ -1117,6 +1117,43 @@ def check_branches(env, root):
         cli(env, 'stop')
 
 
+def check_paths(env, root):
+    env = dict(env, LMSUGGEST_HOME=str(root/'path-state'), GIT_PAGER='cat')
+    repo = root/'paths'
+    repo.mkdir()
+    subprocess.run(['git', 'init', '-q'], cwd=repo, env=env, check=True)
+    (repo/'my 日本').mkdir()
+    (repo/"it's here").mkdir()
+    (repo/'my 文".txt').touch()
+    shell = Shell(env, repo)
+    try:
+        for prefix, suffix in [('cd my', "' 日本/'"), ("cd 'my ", "日本/'"),
+                               ('cd "my ', '日本/"'), ('cd my\\', ' 日本/'),
+                               ('cd my\\ ', '日本/'), ("cd 'it", "'\\''s here/'")]:
+            shell.type(prefix.encode())
+            shell.wait_for(suffix.encode())
+            shell.type(b'\x1b[C')
+            shell.wait_for(suffix.encode())
+            inspect(shell, f'buffer=<{prefix}{suffix}> ghost=<>'.encode())
+            shell.type(b'\x15')
+        shell.run('git status --short')
+        shell.type(b'git add my\\ ')
+        shell.wait_for("'文\".txt'".encode())
+        inspect(shell, "buffer=<git add my\\ > ghost=<'文\".txt'>".encode())
+        (repo/'two words').touch()
+        (repo/'after').touch()
+        for word in ("'two words'", 'two\\ words'):
+            shell.run('\x15git add ' + word + ' after')
+            shell.type(('git add ' + word[:3]).encode())
+            shell.wait_for(b'after')
+            shell.type(b'\x1b[1;5C')
+            shell.wait_for(b'after')
+            inspect(shell, f'buffer=<git add {word}> ghost=< after>'.encode())
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_transfer(shell):
     shell.run('function vim { print editor-screen; [[ $1 != failed.py ]]; }')
     shell.run('function python { return 0; }')
@@ -1668,6 +1705,7 @@ zle -N zle-line-pre-redraw track_redraw
         check_work(env, root)
         check_clear_during_execution(env, root)
         check_branches(env, root)
+        check_paths(env, root)
         check_adapter(env, root)
         check_preferences(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
