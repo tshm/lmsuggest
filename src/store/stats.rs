@@ -4,6 +4,9 @@ use std::fmt::Write;
 // One entry per displayed candidate, kept only until the line is finished.
 pub struct View {
     pub policy: &'static str,
+    pub model: String,
+    pub adapter: String,
+    pub work: String,
     day: u64,
     source: &'static str,
     micros: i64,
@@ -18,6 +21,9 @@ impl View {
     pub fn new(source: Source, micros: i64) -> Self {
         Self {
             policy: "control",
+            model: "unknown".into(),
+            adapter: "unknown".into(),
+            work: "unknown".into(),
             day: crate::now() / 86400,
             source: source.id(),
             micros: micros.max(0),
@@ -71,15 +77,46 @@ impl Store {
                  full=full+excluded.full, partial=partial+excluded.partial,
                  rejected=rejected+excluded.rejected, edited=edited+excluded.edited,
                  correction=correction+excluded.correction, net_saved=net_saved+excluded.net_saved")?;
+            let mut config = tx.prepare_cached(
+                "INSERT INTO usage_config VALUES(?1,?2,?3,?4,?5,1,?6 IN ('full','partial'),?7,?8)
+                 ON CONFLICT(model,adapter,work,policy,micros) DO UPDATE SET shown=shown+1,
+                 accepted=accepted+excluded.accepted, correction=correction+excluded.correction,
+                 net_saved=net_saved+excluded.net_saved")?;
             for v in views {
                 insert.execute(params![v.source, v.micros, v.action, v.edited, v.saved])?;
                 let discarded = if abandoned { v.inserted } else { 0 };
                 let net = v.saved - discarded - v.correction;
                 cost.execute(params![v.source, v.correction, net])?;
                 daily.execute(params![v.day, v.policy, v.micros, v.action, v.edited, v.correction, net])?;
+                config.execute(params![v.model, v.adapter, v.work, v.policy, v.micros, v.action, v.correction, net])?;
             }
         }
         tx.commit()
+    }
+
+    pub fn configs(&self) -> Result<String> {
+        let mut query = self.0.prepare(
+            "WITH ranked AS (
+               SELECT *,sum(shown) OVER (PARTITION BY model,adapter,work,policy ORDER BY micros) AS pos,
+                        sum(shown) OVER (PARTITION BY model,adapter,work,policy) AS n FROM usage_config
+             ) SELECT model,adapter,work,policy,n,100.0*sum(accepted)/n,sum(correction),sum(net_saved),
+                      min(micros) FILTER (WHERE pos >= (95*n+99)/100) / 1000.0
+               FROM ranked GROUP BY model,adapter,work,policy ORDER BY model,adapter,work,policy")?;
+        let mut rows = query.query([])?;
+        let mut out = String::from("model\tadapter\twork\tpolicy\tshown\tacceptance\tcorrection\tnet_saved\tp95_ms\tsample\n");
+        while let Some(r) = rows.next()? {
+            let n: i64 = r.get(4)?;
+            let sample = if n < 20 { "insufficient (<20)" } else { "descriptive" };
+            writeln!(out, "{}\t{}\t{}\t{}\t{n}\t{:.1}%\t{}\t{}\t{:.3}\t{sample}",
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?, r.get::<_, f64>(5)?, r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?, r.get::<_, f64>(8)?).unwrap();
+        }
+        let legacy: i64 = self.0.query_row(
+            "SELECT (SELECT coalesce(sum(shown),0) FROM usage) -
+                    (SELECT coalesce(sum(shown),0) FROM usage_config)", [], |r| r.get(0))?;
+        writeln!(out, "# legacy displays without configuration: {legacy}. Missing groups are unmeasured, not zero.").unwrap();
+        Ok(out)
     }
 
     pub fn periods(&self) -> Result<String> {
@@ -155,7 +192,7 @@ fn weighted_latency_and_net_keys() {
     views[0].update("edited", 0);
     views[1].update("partial", 4);
     views[2].update("reject", 0);
-    for v in &mut views { v.day = 1; }
+    for v in &mut views { v.day = 1; v.model = "disabled".into(); }
     db.record_views(&views, false).unwrap();
     db.record_views(&[View::new(Source::Model, 300), View::new(Source::Model, 300)], false).unwrap();
     let mut v = View::new(Source::Context, 300);
@@ -164,6 +201,10 @@ fn weighted_latency_and_net_keys() {
     v.update("full", 8);
     v.update("edited", 2);
     db.record_views(&[v], true).unwrap();
+    let configs = db.configs().unwrap();
+    assert!(configs.contains("disabled\tunknown\tunknown\tcontrol\t20\t10.0%\t0\t7\t19.000\tdescriptive"), "{configs}");
+    assert!(configs.contains("unknown\tunknown\tunknown\tboth\t1\t100.0%\t2\t-3\t0.300\tinsufficient"));
+    assert!(configs.contains("legacy displays without configuration: 1"));
     let periods = db.periods().unwrap();
     assert!(periods.contains("1970-01-02\tcontrol\t20\t1\t1\t1\t1\t0\t7\t10.500\t19.000"));
     assert!(periods.contains("1970-01-02\tboth\t1\t1\t0\t0\t1\t2\t-3\t0.300\t0.300"));

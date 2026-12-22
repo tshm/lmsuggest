@@ -213,6 +213,8 @@ Replay scores each command before learning it. It never executes commands or upd
 
 ## Usage statistics (opt-in)
 
+`lmsuggest stats --config` groups displays by contributing model, applied adapter version, shell work mode and policy. Model IDs use the model family and a local file metadata fingerprint, not paths or contents. Replacing or copying a file can change its ID. `disabled` means off, `unused` means enabled but not involved in that display, and `unknown` means missing attribution. Legacy displays are counted separately. Compare acceptance, correction cost, net keys and p95; groups below 20 displays are flagged. Different workloads can skew comparisons.
+
 Set `export LMSUGGEST_STATS=1` before `lmsuggest init zsh` in `.zshrc`, open a new shell, then run `lmsuggest stats`. Each source has its own row. Acceptance is full plus partial accepts divided by actual displays. Redraws and revisiting the same choice don't count again. Only Esc counts as rejection.
 
 Use `lmsuggest stats --periods` for local UTC-day totals by configured options, not attribution. Start with `unset LMSUGGEST_LOOKAHEAD LMSUGGEST_SELECT` (control), then open a shell with either or both set to `1` before initialization. Keep model, adapter, work mode and workload comparable. Include fallback displays. Compare net keys per display and correction counts, not raw totals alone. Below 20 displays the p95 sample is flagged as insufficient; larger samples still have workload bias. Missing days, pre-upgrade data and periods without consent are unmeasured. These are not synthetic `eval` scores.

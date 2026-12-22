@@ -52,15 +52,28 @@ impl Server {
 
 pub struct Model {
     server: Server,
+    loaded: Option<fs::Metadata>,
     socket: PathBuf,
 }
 impl Model {
     pub fn new(server: Server) -> Self {
         Self {
             server,
+            loaded: None,
             socket: crate::home().join(format!("model-{}.sock", std::process::id())),
         }
     }
+    // Identify the file loaded by this server, not a later replacement at
+    // the same path. No filename, model contents or path enter the database.
+    pub fn stats_id(&self) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        let m = self.loaded.as_ref()?;
+        let digest = Sha256::new().chain_update(m.dev().to_le_bytes())
+            .chain_update(m.ino().to_le_bytes()).chain_update(m.len().to_le_bytes())
+            .chain_update(m.mtime().to_le_bytes()).chain_update(m.mtime_nsec().to_le_bytes()).finalize();
+        Some(u64::from_le_bytes(digest[..8].try_into().unwrap()))
+    }
+
     fn start(&mut self) -> io::Result<()> {
         if self.server.running()? {
             return Ok(());
@@ -85,6 +98,7 @@ impl Model {
                 Ok(())
             });
         }
+        self.loaded = model_path().metadata().ok();
         *self.server.child.lock().unwrap() = Some(cmd.spawn()?);
         Ok(())
     }

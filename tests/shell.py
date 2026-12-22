@@ -225,6 +225,9 @@ def check_lookahead(env, root):
         reasons = subprocess.check_output([BIN, 'stats', '--lookahead'], env=env)
         assert b'echo' not in reasons and int(dict(field.split(b'=') for field in reasons.split())[b'reused']) >= 1, reasons
         assert b'\tlookahead\t' in subprocess.check_output([BIN, 'stats', '--periods'], env=env)
+        configs = subprocess.check_output([BIN, 'stats', '--config'], env=env)
+        assert re.search(rb'terllm-[0-9a-f]{16}\tdisabled\tdisabled\tlookahead\t', configs), configs
+        assert str(model).encode() not in configs and b'prepared' not in configs
         history = root/'idle-history'
         history.write_text('true\necho prepared\n')
         report = subprocess.check_output([BIN, 'eval', history, '--llm', '--lookahead-ms', '600000',
@@ -696,8 +699,10 @@ def check_adapter(env, root):
         assert b'active=1' in run('adapter', 'list')
         assert b'pty_n=10' in run('adapter', 'list')
         shell.close()
+        assert b'legacy displays without configuration: 0' in run('stats', '--config')
+        assert len(run('stats', '--config').splitlines()) == 2
         cli(env, 'stop')
-        shell = Shell(env, root)
+        shell = Shell(dict(env, LMSUGGEST_STATS='1', LMSUGGEST_WORK='structure'), root)
         shell.type(b'print ')
         shell.wait_for(b'recent')
         shell.type(b'\x18\x05')
@@ -712,6 +717,10 @@ def check_adapter(env, root):
         shell.type(b'\x15print ')
         shell.wait_for(b'recent')
         run('adapter', 'disable')
+        shell.run('\x15true')
+        configs = run('stats', '--config')
+        assert b'disabled\tlora-v1\tstructure\tcontrol\t' in configs, configs
+        assert b'disabled\tdisabled\tstructure\tcontrol\t' in configs, configs
         run('clear')
         shell.close()
         cli(env, 'stop')
@@ -1436,6 +1445,15 @@ def check_stats(env, root):
     root.mkdir()
     state = root/'state'
     env = dict(env, HOME=str(root), LMSUGGEST_HOME=str(state), LMSUGGEST_STATS='1')
+    state.mkdir(mode=0o700)
+    with sqlite3.connect(state/'history.sqlite3') as db:
+        db.executescript('''
+            CREATE TABLE usage(source TEXT, micros INTEGER, shown INTEGER, full INTEGER, partial INTEGER,
+                rejected INTEGER, edited INTEGER, saved INTEGER, PRIMARY KEY(source,micros)) WITHOUT ROWID;
+            INSERT INTO usage VALUES('model',2000,3,1,0,0,0,2);
+            CREATE TABLE feedback(key BLOB PRIMARY KEY, weight INTEGER);
+            INSERT INTO feedback VALUES(zeroblob(32),5);
+        ''')
     (root/'history').write_text('echo alpha\necho bravo\necho charlie more\necho delta\n'
                                 'echo foxtrot\necho golf\necho hidden\n')
     try:
@@ -1490,6 +1508,10 @@ def check_stats(env, root):
         assert rows['history'][-3:] == ['6', '1', '8'], report
         periods = subprocess.check_output([BIN, 'stats', '--periods'], env=env).decode()
         assert '\tcontrol\t' in periods and 'insufficient' in periods, periods
+        configs = subprocess.check_output([BIN, 'stats', '--config'], env=env).decode()
+        assert 'disabled\tdisabled\tdisabled\tcontrol\t12\t33.3%' in configs, configs
+        assert 'insufficient' in configs and str(root) not in configs and 'alpha' not in configs
+        assert 'legacy displays without configuration: 3' in configs, configs
         # The cycled "api-1" was accepted but its five characters were discarded.
         assert rows['context'][-2:] == ['0', '-12'], report
         assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report
@@ -1507,6 +1529,7 @@ def check_stats(env, root):
         assert b'No displays' in cli(env, 'stats').stdout
         cleared = subprocess.check_output([BIN, 'stats', '--periods'], env=env).splitlines()
         assert not [line for line in cleared if line[:1].isdigit()], cleared
+        assert len(subprocess.check_output([BIN, 'stats', '--config'], env=env).splitlines()) == 2
         shell = Shell(env, root)
         try:
             # Keep output-derived candidates out of these project-history counts.

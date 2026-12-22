@@ -46,6 +46,7 @@ impl Active {
         let n = choices.len().min(CHOICE_LIMIT);
         let items = &mut choices[..n];
         if !comparable(input, items) { return; }
+        for item in items.iter_mut() { item.rank.adapter = Some(self.version); }
         let i = match &self.policy {
             Policy::Rank(adapter) => adapter.pick(input, items),
             Policy::Causal(scores) => causal_pick(scores, input, items).unwrap_or_default()[1],

@@ -232,7 +232,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             && !matches!(&args[1..], [_, action] if action == "begin")
             && !matches!(&args[1..], [_, action, _, _, _] if action == "end") =>
             return Err("usage: lmsuggest pane BACKEND [begin | end MARK SESSION SEQ]".into()),
-        "stats" if args[1..] == ["--periods"] => {}
+        "stats" if args[1..] == ["--periods"] || args[1..] == ["--config"] => {}
         "stats" if args[1..] == ["--lookahead"] => {
             let mut conn = UnixStream::connect(socket())?;
             conn.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -306,7 +306,11 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
         "stats" => {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
-            print!("{}", if args.len() == 2 { db.periods()? } else { db.stats()? });
+            print!("{}", match args.get(1).map(String::as_str) {
+                Some("--periods") => db.periods()?,
+                Some("--config") => db.configs()?,
+                _ => db.stats()?,
+            });
         }
         "check-llm" => {
             start()?;

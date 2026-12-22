@@ -262,6 +262,8 @@ struct Session {
     prepared: Option<(String, String)>,
     capture: Option<(String, (String, bool))>,
     views: Option<Vec<stats::View>>,
+    model_id: Option<u64>,
+    ranked_adapter: Option<String>,
     explanation: Option<Explanation>,
     before_l: Option<Option<Explanation>>,
     gap: bool,
@@ -304,6 +306,8 @@ impl Session {
         self.idle = LookaheadStats::default();
         self.capture = None;
         self.views = None;
+        self.model_id = None;
+        self.ranked_adapter = None;
         self.explanation = None;
         self.before_l = None;
         self.gap = false;
@@ -537,8 +541,29 @@ impl State {
                 }
             }
             ["shown", sid, source, micros, policy] => {
-                if let Some(views) = self.sessions.get_mut(*sid).and_then(|s| s.views.as_mut()) {
-                    let mut view = stats::View::new(Source::parse(source).ok_or("unknown source")?, micros.parse()?);
+                if let Some(s) = self.sessions.get_mut(*sid) {
+                    let Some(views) = s.views.as_mut() else { return Ok(()) };
+                    let source = Source::parse(source).ok_or("unknown source")?;
+                    let mut view = stats::View::new(source, micros.parse()?);
+                    let generated = matches!(source, Source::Model | Source::Lookahead);
+                    if self.worker.is_none() {
+                        view.model = "disabled".into();
+                    } else if generated || source == Source::Selected {
+                        if let Some(id) = s.model_id {
+                            let family = if model::terllm() { "terllm" } else { "chatml" };
+                            view.model = format!("{family}-{id:016x}");
+                        }
+                    } else {
+                        view.model = "unused".into();
+                    }
+                    if let Some(adapter) = &s.ranked_adapter {
+                        view.adapter = if generated && adapter != "disabled" { "unused".into() } else { adapter.clone() };
+                    }
+                    if s.work.mode.is_empty() {
+                        view.work = "disabled".into();
+                    } else if Workflows::supported(&s.work.mode) {
+                        view.work.clone_from(&s.work.mode);
+                    }
                     view.policy = match *policy {
                         "control" => "control", "lookahead" => "lookahead",
                         "selection" => "selection", "both" => "both",
@@ -862,6 +887,13 @@ impl State {
         let (mut choices, filtered, from_column) = fast.live_ranking(
             &ctx, &self.patterns, &session.work, self.active.as_ref().filter(|_| !explicit), self.trial.as_ref(),
         )?;
+        if !explicit && session.views.is_some() {
+            session.ranked_adapter = Some(match (&self.active, choices.first().and_then(|c| c.rank.adapter)) {
+                (None, _) => "disabled".into(),
+                (Some(_), None) => "unused".into(),
+                (Some(active), Some(version)) => format!("{}-v{version}", active.kind),
+            });
+        }
         let mut manual = tied(&choices);
         let eligible = model_allowed_in_context(&ctx, manual, filtered, from_column);
         let initial = r.revision == 0 && !explicit && session.select_next && eligible && !session.gap
@@ -1307,6 +1339,7 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
             continue;
         };
         s.running = None;
+        if s.views.is_some() { s.model_id = model.stats_id(); }
         if let Some(request) = &mut s.request {
             request.more_pending = false;
         }
