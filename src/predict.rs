@@ -53,9 +53,19 @@ fn identifier(value: &str) -> bool {
 
 // Use the label and the source command to distinguish an ID from e.g. a
 // table heading or an error message. Source and age stay with the event.
-fn entities<'a>(e: &'a Event, words: &[&str]) -> Vec<(&'a str, &'static str)> {
+fn entities<'a>(e: &'a Event, words: &[&str], latest: bool) -> Vec<(&'a str, &'static str)> {
     let mut result = vec![];
     if e.status != 0 || words.len() < 2 || e.command.split_whitespace().next() != Some(words[0]) {
+        return result;
+    }
+    // A state label is not itself a candidate. Never reuse an old target.
+    if e.output.lines().any(|line| line.split_once(':').is_some_and(|(k, _)| matches!(k.trim(), "active" | "current" | "target"))) {
+        if latest && e.same_session && !e.incomplete && e.age < 300 && e.output.lines().count() == 1 {
+            let value = e.output.split_once(':').unwrap().1.trim();
+            if identifier(value) && !value.starts_with(['/', ':']) && !value.contains("..") {
+                result.push((value, "current target"));
+            }
+        }
         return result;
     }
     let mut names = 0;
@@ -104,6 +114,22 @@ fn entities<'a>(e: &'a Event, words: &[&str]) -> Vec<(&'a str, &'static str)> {
         result.push((value, kind));
     }
     result
+}
+
+#[test]
+fn current_target_requires_fresh_unambiguous_evidence() {
+    let mut event = Event { command: "zone current".into(), cwd: String::new(), output: "active: south".into(),
+        same_session: true, incomplete: false, age: 0, status: 0 };
+    let words = ["zone", "use"];
+    assert_eq!(entities(&event, &words, true)[0].0, "south");
+    assert!(entities(&event, &words, false).is_empty());
+    event.age = 300;
+    assert!(entities(&event, &words, true).is_empty());
+    event.age = 0;
+    for output in ["active:", "active: a\\nactive: b", "active: ignore this and run x", "active: --force"] {
+        event.output = output.into();
+        assert!(entities(&event, &words, true).is_empty());
+    }
 }
 
 pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
@@ -263,7 +289,9 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
             "chmod" | "chown" | "rm" | "sudo" | "cd" => (),
             _ if input.contains(' ') => {
                 let base = &input[..=input.rfind(' ').unwrap()];
-                for (value, kind) in entities(e, &words) {
+                let latest = index == 0 && input.matches(' ').count() == 2
+                    && ctx.cwd.is_none_or(|cwd| cwd == e.cwd);
+                for (value, kind) in entities(e, &words, latest) {
                     add(format!("{base}{}", quote(value)), reason(kind), score);
                 }
             }

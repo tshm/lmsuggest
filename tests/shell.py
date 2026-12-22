@@ -178,7 +178,7 @@ def check_lookahead(env, root):
         rejected = subprocess.run([BIN, 'eval', '--selection-study', 'dev', '750'], env=env, capture_output=True)
         assert rejected.returncode and b'terllm' in rejected.stderr, rejected
         report = subprocess.check_output([BIN, 'eval', '--challenge', 'dev', '--llm'], env=env)
-        assert b'case=runner fast=wrong-first eligible=false calls=0' in report, report
+        assert b'case=runner fast=correct eligible=false calls=0' in report, report
         assert b'case=queue fast=suppressed eligible=false calls=0' in report, report
         current = next(row for row in report.splitlines() if row.startswith(b'all\tpersonal+llm\t'))
         assert current.split(b'\t')[9] == b'2', report

@@ -12,11 +12,13 @@ fn challenge_separates_recoverable_misses_from_blocked_generation() {
     };
     let dev = run("dev", "500");
     assert!(dev.contains("case=orbit fast=miss eligible=true calls=0"));
-    assert!(dev.contains("case=runner fast=wrong-first eligible=false calls=0"));
+    assert!(dev.contains("case=runner fast=correct eligible=false calls=0"));
     assert!(dev.contains("case=queue fast=suppressed eligible=false calls=0"));
     let held = run("test", "500");
     assert!(!held.contains("case=orbit"));
-    assert!(held.contains("case=deploy fast=outside-top3 eligible=false calls=0"));
+    for case in ["region", "deploy"] {
+        assert!(held.contains(&format!("case={case} fast=correct eligible=false calls=0")));
+    }
     assert!(held.contains("case=worker fast=correct eligible=false calls=0"));
     assert!(!held.contains("personal+llm\t"));
     assert!(run("dev", "150").contains("case=orbit fast=miss eligible=false"));

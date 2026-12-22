@@ -449,7 +449,8 @@ impl Replay {
         let fallback = legacy && fast.is_empty() && allowed;
         let start = Instant::now();
         let (personal, removed, _) = predictor.rank(&ctx, Some(&self.patterns))?;
-        let personal_ms = start.elapsed().as_millis();
+        let personal_time = start.elapsed();
+        let personal_ms = personal_time.as_millis();
         // Personal rules can add candidates but never remove a safe fast candidate.
         let current_call = fallback && personal.is_empty() && removed == 0;
         let groups = [true, unseen, failed, ambiguous];
@@ -525,7 +526,7 @@ impl Replay {
                 "outside-top3"
             };
             let eligible = current_call && personal_ms + u128::from(delay) < u128::from(self.budget);
-            println!("case={name} fast={class} eligible={eligible} calls={}", usize::from(eligible && self.generation));
+            println!("case={name} fast={class} eligible={eligible} calls={} rank_us={}", usize::from(eligible && self.generation), personal_time.as_micros());
             eligible
         } else { legacy };
         self.report.legacy_calls += usize::from(generate_now);
