@@ -1688,6 +1688,22 @@ def check_stats(env, root):
         assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report
         assert rows['column'][:4] == ['1', '0', '0', '0'], report
         assert 0 < float(rows['history'][7]) <= float(rows['history'][8]), report
+        shell = Shell(env, root)
+        try:
+            for selected in ('east', 'west'):
+                shell.run('fleet list')
+                shell.run('fleet logs ' + selected)
+            shell.run('fleet list')
+            shell.type(b'fleet logs ')
+            shell.wait_for(b'buffer=<fleet logs > ghost=<>')
+            shell.type(b'\x18\x0e')
+            shell.wait_for(b'blue-91')
+            shell.type(b'\x18\x0e')
+            shell.wait_for(b'green-84')
+            shell.type(b'b')
+            shell.wait_for(b'buffer=<fleet logs b> ghost=<lue-91>')
+        finally:
+            shell.close()
         with sqlite3.connect(state/'history.sqlite3') as db:
             origins = dict(db.execute('select line,origin from history where status is not null'))
             assert origins['echo alpha'] == origins['echo charlie'] == 'accepted', origins
@@ -1696,6 +1712,7 @@ def check_stats(env, root):
             dump = '\n'.join(db.iterdump())
             assert 'worker-2' not in dump and 'only-in-output' not in dump
             assert 'mycli logs 927' not in dump
+            assert 'blue-91' not in dump and 'green-84' not in dump
         cli(env, 'clear')
         assert b'No displays' in cli(env, 'stats').stdout
         cleared = subprocess.check_output([BIN, 'stats', '--periods'], env=env).splitlines()
@@ -1810,6 +1827,15 @@ function mycli {
     3) print -l 'ID NAME' '927 only-in-output' ;;
   esac
 }
+typeset -gi fleet_count=0
+function fleet {
+  [[ $1 == list ]] || return 0
+  case $(( ++fleet_count )) in
+    1) print -r -- '[{"id":1,"node":"east"},{"id":2,"node":"other"}]' ;;
+    2) print -r -- '[{"node":"other","id":3},{"node":"west","id":4}]' ;;
+    3) print -r -- '[{"node":"blue-91"},{"node":"blue-91"},{"node":"green-84"}]' ;;
+  esac
+}
 function docker { [[ $1 == ps ]] && print -l NAMES delete api-1 api-1 worker-2; }
 function inspect_line { zle -M "buffer=<$BUFFER> ghost=<$POSTDISPLAY>"; }
 zle -N inspect_line
@@ -1819,7 +1845,7 @@ zle -N _as_more inspect_more
 # Observe a completed response without sleeping or pressing a key to reveal it.
 function inspect_docker {
   _as_read "$@"
-  if [[ $BUFFER == 'docker '* && $#_AS_LINES -gt 0 ]]; then inspect_line; fi
+  if [[ $BUFFER == (docker|fleet)' '* && $#_AS_LINES -gt 0 ]]; then inspect_line; fi
 }
 zle -N .lmsuggest-read inspect_docker
 function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }

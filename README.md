@@ -105,6 +105,8 @@ The daemon keeps the last 256 eligible pairs in memory. `lmsuggest clear` or sto
 
 ### Learn arguments from command output
 
+For JSON arrays of flat records with the same keys, a learned field supplies distinct values regardless of row or key order. Type a prefix to narrow the choices or use `Ctrl+X` then `Ctrl+N` to reveal ties. Missing fields or incomplete output suppress the mapping.
+
 If `mycli list` prints `ID NAME` and `841 api`, then you run `mycli logs 841`, repeat this successfully with a different ID. For a new row `927 worker`, typing `mycli logs ` can now suggest `927`. Columns are matched by name even if reordered. Labeled lines such as `job: 841` and `job=841` work too. The producer is never rerun.
 
 Each example needs two successful, manually typed commands in succession in the same shell and directory. Ambiguous matches, incomplete captures and suggestion-assisted commands don't teach a mapping. After two distinct examples, matching values in the latest output take priority. For instance, choosing `??` paths after `git st` can put untracked files first. Choosing `git add .` on different multi-path listings can make `.` the first choice for multiple paths without doing so for a single path.

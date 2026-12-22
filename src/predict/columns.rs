@@ -91,28 +91,36 @@ pub(super) fn json_output(text: &str) -> bool {
     text.trim_start().starts_with(['{', '['])
 }
 
-// Only a single record can establish the current target. A rejected JSON
-// document must never fall through to the whitespace or path parser.
+// Validate the entire capture before exposing any cell. Retain duplicates
+// during learning: a repeated argument cannot identify a unique cell.
 fn json_rows(text: &str) -> Option<Vec<(String, String)>> {
     use serde_json::Value;
-    let mut record: Value = serde_json::from_str(text).ok()?;
-    if let Value::Array(rows) = &mut record {
-        if rows.len() != 1 { return None; }
-        record = rows.pop()?;
+    if text.len() > 8192 { return None; }
+    let records = match serde_json::from_str(text).ok()? {
+        Value::Array(rows) => rows,
+        row => vec![row],
+    };
+    let first = records.first()?.as_object()?;
+    let width = first.len();
+    if width == 0 || records.iter().skip(1).any(|row| {
+        !row.as_object().is_some_and(|map| map.keys().eq(first.keys()))
+    }) { return None; }
+    // Extra colons indicate duplicate keys (overwritten by serde_json) or nesting.
+    if width * records.len() != text.matches(':').count() { return None; }
+    let mut cells = Vec::with_capacity(width * records.len());
+    for record in records {
+        let Value::Object(fields) = record else { return None };
+        for (key, value) in fields {
+            let value = match value {
+                Value::String(s) => s,
+                Value::Number(n) if n.is_u64() => n.to_string(),
+                _ => return None,
+            };
+            if !field_name(&key) || !field_value(&value) { return None; }
+            cells.push((key, value));
+        }
     }
-    let Value::Object(fields) = record else { return None };
-    // Keys and values below exclude colons. Extra separators indicate
-    // duplicate keys (normally overwritten by serde_json) or nested fields.
-    if fields.len() != text.matches(':').count() { return None; }
-    fields.into_iter().map(|(key, value)| {
-        let value = match value {
-            Value::String(s) => s,
-            Value::Number(n) if n.is_u64() => n.to_string(),
-            _ => return None,
-        };
-        if !field_name(&key) || !field_value(&value) { return None; }
-        Some((key, value))
-    }).collect()
+    Some(cells)
 }
 
 fn field_name(key: &str) -> bool {
@@ -378,7 +386,9 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
         };
         out.push(candidate);
     };
+    let mut seen = std::collections::HashSet::new();
     for (i, &(label, value)) in fields.rows.iter().enumerate() {
+        if structured && !seen.insert((label, value)) { continue; }
         if !fields.table || identifier(value) {
             let value = if add {
                 let Some(path) = git_path(value) else { continue };
@@ -433,6 +443,31 @@ mod tests {
         assert_eq!(candidates(&db, "p", &source, "open ", None).unwrap().unwrap()[0].line, "open 53");
         let truncated = Event { incomplete: true, ..event("fleet list", r#"{"id":44}"#) };
         assert!(candidates(&db, "p", &truncated, "fleet logs ", None).unwrap().unwrap().is_empty());
+    }
+
+    #[test]
+    fn learned_json_arrays_use_keys_not_positions_or_frequency() {
+        let db = Store::open(Path::new(":memory:")).unwrap();
+        for (text, selected) in [
+            (r#"[{"id":1,"name":"east"},{"id":2,"name":"west"}]"#, "west"),
+            (r#"[{"name":"north","id":3},{"id":4,"name":"south"}]"#, "north"),
+        ] {
+            observe(&db, "p", &event("fleet list", text), &event(&format!("fleet logs {selected}"), "")).unwrap();
+        }
+        let predict = |text, input| candidates(&db, "p", &event("fleet list", text), input, None).unwrap().unwrap();
+        let data = r#"[{"name":"api","id":9},{"id":7,"name":"web"},{"id":8,"name":"api"}]"#;
+        let choices = predict(data, "fleet logs ");
+        assert_eq!(choices.iter().map(|c| c.line.as_str()).collect::<Vec<_>>(), ["fleet logs api", "fleet logs web"]);
+        assert_eq!(choices[0].rank.score, choices[1].rank.score);
+        let narrowed = predict(data, "fleet logs w");
+        assert_eq!(narrowed.len(), 1);
+        assert_eq!(narrowed[0].line, "fleet logs web");
+        for text in [r#"[{"name":"abc"},{"id":4}]"#, r#"[{"name":"abc"},{"name":"--force"}]"#,
+            r#"[{"name":"abc"},{"name":"$(id)"}]"#, r#"[{"name":"abc"},null]"#,
+            r#"[{"name":"abc"},{"name":"a","name":"b"}]"#, r#"[{"name":"abc"},"#,
+            &format!("[{}{{\"name\":\"end\"}}]", "{\"name\":\"abc\"},".repeat(600))] {
+            assert!(predict(text, "fleet logs ").is_empty(), "{text}");
+        }
     }
 
     #[test]
