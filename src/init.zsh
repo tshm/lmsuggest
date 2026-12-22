@@ -242,7 +242,8 @@ _as_reset_choices() {
   region_highlight=( ${region_highlight:#*memo=lmsuggest} )
 }
 _as_current_policy() {
-  [[ ${_AS_IGNORE-} == "${HISTORY_IGNORE-}" && ${_AS_PRIVATE-} == "${LMSUGGEST_PRIVATE_COMMANDS-}" ]] && return 0
+  [[ $PWD == "$_AS_PWD" && ${_AS_IGNORE-} == "${HISTORY_IGNORE-}" &&
+     ${_AS_PRIVATE-} == "${LMSUGGEST_PRIVATE_COMMANDS-}" ]] && return 0
   _as_clear
   _AS_DIRTY=1
   return 1
@@ -267,6 +268,12 @@ _as_show() {
   fi
 }
 _as_refresh() {
+  # A widget can change directory without accepting or editing the line.
+  if [[ $PWD != "$_AS_PWD" ]]; then
+    _AS_PWD=$PWD _AS_CWD=${PWD:P}
+    _AS_DIRTY=1
+    _as_clear
+  fi
   # Coalesce a paste or queued burst. Never display a stale suffix mid-edit.
   if (( PENDING || KEYS_QUEUED_COUNT )); then
     (( _AS_DIRTY )) || _as_clear
@@ -292,7 +299,7 @@ _as_refresh() {
   _as_show
 }
 _as_init() {
-  _AS_CWD=${PWD:P}
+  _AS_PWD=$PWD _AS_CWD=${PWD:P}
   _AS_ORIGIN=typed _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX='' _AS_ACCEPT_ID='' _AS_ACCEPTED=''
   [[ -n $_AS_FD ]] || _as_connect || return 0
   _as_send line-init $_AS_SESSION
@@ -328,7 +335,7 @@ _as_read() {
       _AS_ACCEPT_ID='' _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX=''
       continue
     fi
-    [[ $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
+    [[ $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX && $PWD == "$_AS_PWD" ]] || continue
     # A batch sent before our latest cycle is superseded by the reconciled list.
     [[ $f[4] == $_AS_MANUAL ]] || continue
     _AS_REVISION=$f[5]
@@ -424,7 +431,7 @@ _as_reject() {
 }
 _as_more() {
   (( ! _AS_PAUSED && CURSOR == ${#BUFFER} && $#_AS_LINES < 3 )) &&
-    [[ $BUFFER == $_AS_PREFIX ]] && _as_allowed "$BUFFER" &&
+    [[ $BUFFER == $_AS_PREFIX && $PWD == "$_AS_PWD" ]] && _as_allowed "$BUFFER" &&
     _as_send more $_AS_SESSION $_AS_ID
   return 0
 }

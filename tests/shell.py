@@ -1354,6 +1354,9 @@ def check_branches(env, root):
             s.type(b'scope logs job-')
             s.wait_for(b'local')
             inspect(s, b'buffer=<scope logs job-> ghost=<local>')
+        # Queue an old-directory reply and try accepting before the next redraw.
+        shell.run('function jump { _as_send predict $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"; '
+                  'builtin cd away && _as_accept; }; zle -N jump; bindkey "^Xj" jump')
         shell.run("function scope { print -l ID job-$2; }")
         shell.run('scope list local')
         shell.run('cd ..')
@@ -1374,6 +1377,11 @@ def check_branches(env, root):
             assert b'#2 ' not in shell.run('\x15lmsuggest why')
             shell.run('cd ' + str(sub))
             local_job(shell)
+        shell.type(b'\x18j')
+        shell.wait_for(b'foreign')
+        inspect(shell, b'buffer=<scope logs job-> ghost=<foreign>')
+        shell.run('\x15cd ' + str(sub))
+        local_job(shell)
         shell.run('\x15')
         for command, tail in [(b'git switch feature/logi', b'n'), (b'git checkout feature/logo', b'ut')]:
             shell.type(command)
