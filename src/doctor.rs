@@ -62,7 +62,7 @@ pub fn run() {
     row("lmsuggest", "yes", "yes", "-");
     row("daemon", "yes", daemon, yes(!sid.is_empty()));
     let zsh = yes(is_executable("zsh"));
-    if let &[paused, track, backend, active] = fields.as_slice() {
+    if let &[paused, track, backend, active, ref extra @ ..] = fields.as_slice() {
         let enabled = paused == "0";
         let live = |on| if enabled && on { connected } else { "no" };
         row("zsh integration", zsh, connected, yes(enabled));
@@ -75,7 +75,15 @@ pub fn run() {
             _ => ("capture", None),
         };
         let installed = cli.is_none_or(|cli| is_executable("timeout") && is_executable(cli));
-        row(capture, yes(installed), live(active == "1"), yes(backend != "off"));
+        let last = match extra {
+            [state @ ("ok" | "failed" | "no-output-or-boundary")] => *state,
+            _ => "unmeasured",
+        };
+        row(capture, yes(installed), live(active == "1" && last != "failed"), yes(backend != "off"));
+        if cli.is_some() {
+            let startup = if active == "1" { "ok" } else { "failed" };
+            println!("Native pane: startup={startup} last_read={last}");
+        }
         row("stats", "yes", live(track == "1"), yes(track == "1"));
     } else {
         row("zsh integration", zsh, "no", "no");

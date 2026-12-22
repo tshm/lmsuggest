@@ -2242,6 +2242,30 @@ zle -N .lmsuggest-read observe
     try:
         tmux('wait-for', 'ready')
         tmux('pipe-pane', 'cat >/dev/null')
+        title = tmux('display-message', '-p', '#{pane_title}')
+
+        def submit(line):
+            tmux('send-keys', line, 'Enter')
+            tmux('wait-for', 'ready')
+
+        def doctor(expected):
+            submit('lmsuggest doctor')
+            report = tmux('capture-pane', '-pJ', '-S', '-100').rsplit('AS> lmsuggest doctor', 1)[-1]
+            assert f'Native pane: startup=ok last_read={expected}' in report, report
+            assert 'worker-8fb9' not in report and 'inventory list' not in report
+
+        doctor('unmeasured')
+        submit('inventory list')
+        doctor('ok')
+        submit('export saved=$TMUX_PANE; export TMUX_PANE=%999999')
+        submit('inventory list')
+        doctor('failed')
+        submit('export TMUX_PANE=$saved')
+        submit('inventory list')
+        doctor('ok')
+        submit('true')
+        doctor('no-output-or-boundary')
+        assert tmux('display-message', '-p', '#{pane_title}') == title
         tmux('send-keys', 'cd ..', 'Enter')
         tmux('wait-for', 'ready')
         tmux('send-keys', 'inventory list', 'Enter')

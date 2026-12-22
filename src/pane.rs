@@ -102,7 +102,7 @@ fn output<'a>(screen: &'a str, boundary: &str) -> Option<&'a str> {
     }
     found?
         .strip_prefix('\n')
-        .filter(|s| !s.is_empty() && s.len() <= 8192)
+        .filter(|s| s.len() <= 8192 && !s.trim().is_empty())
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
@@ -123,6 +123,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         [action, mark, sid, seq] if action == "end" => {
             if let Some(text) = output(&screen, mark) {
                 crate::capture(sid, seq, text);
+                print!("ok");
             }
         }
         _ => {}
@@ -145,6 +146,7 @@ mod tests {
         );
         assert_eq!(output(&format!("{rows}? report \n"), &mark), Some("? report "));
         assert_eq!(output(before, &mark), None);
+        assert_eq!(output(&format!("{rows}    \n"), &mark), None);
         assert_eq!(output("other pane\n$ inventory list\nold data", &mark), None);
         assert_eq!(output(&format!("{rows}old\n{rows}new"), &mark), None);
         assert_eq!(boundary(&format!("{rows}old\n{rows}"), "inventory list"), None);

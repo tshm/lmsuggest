@@ -5,7 +5,7 @@ unset LMSUGGEST_PTY
 zmodload zsh/net/socket && zmodload zsh/system && zmodload zsh/parameter || return 0
 autoload -Uz add-zle-hook-widget
 # Never hide a native pane's foreground job behind a second PTY on probe failure.
-typeset -g _AS_PANE='' _AS_BOUNDARY=''
+typeset -g _AS_PANE='' _AS_BOUNDARY='' _AS_PANE_READ=unmeasured
 if [[ -z $_AS_TOKEN && -t 0 && -t 1 && -z ${ZSH_EXECUTION_STRING-} && ${LMSUGGEST_NO_PTY-} != 1 ]]; then
   if [[ ${LMSUGGEST_NO_PTY-} == 0 ]]; then
     _AS_PANE=wrap
@@ -199,7 +199,7 @@ _as_before() {
     if [[ $3 == 'lmsuggest doctor' ]]; then
       local active=0
       [[ -n $_AS_TOKEN || -n $_AS_PANE ]] && active=1
-      export LMSUGGEST_DOCTOR="$_AS_PAUSED:$_AS_TRACK:$_AS_CAPTURE:$active"
+      export LMSUGGEST_DOCTOR="$_AS_PAUSED:$_AS_TRACK:$_AS_CAPTURE:$active:$_AS_PANE_READ"
     fi
     return 0
   fi
@@ -232,7 +232,11 @@ _as_before() {
   [[ ${LMSUGGEST_LOOKAHEAD-0} != 1 ]] || _AS_PREPARE=1
   [[ -n $_AS_TOKEN || -n $_AS_PANE ]] || return 0
   if [[ -n $_AS_PANE ]]; then
-    _AS_BOUNDARY=$(_as_snapshot begin <<< "$_AS_CMD")
+    if ! _AS_BOUNDARY=$(_as_snapshot begin <<< "$_AS_CMD"); then
+      _AS_BOUNDARY='' _AS_PANE_READ=failed
+    elif [[ -z $_AS_BOUNDARY ]]; then
+      _AS_PANE_READ=no-output-or-boundary
+    fi
   else
     _as_marker start && _AS_WINDOW=1
   fi
@@ -244,7 +248,14 @@ _as_after() {
   if (( _AS_WINDOW )); then _as_marker end; _AS_WINDOW=0; fi
   if [[ -n $_AS_CMD ]] && (( !_AS_PAUSED )); then
     if [[ -n $_AS_BOUNDARY ]]; then
-      _as_snapshot end "$_AS_BOUNDARY" "$_AS_SESSION" "$_AS_SEQ"
+      local result
+      if ! result=$(_as_snapshot end "$_AS_BOUNDARY" "$_AS_SESSION" "$_AS_SEQ"); then
+        _AS_PANE_READ=failed
+      elif [[ $result == ok ]]; then
+        _AS_PANE_READ=ok
+      else
+        _AS_PANE_READ=no-output-or-boundary
+      fi
     fi
     _as_send finish $_AS_SESSION $_AS_SEQ "$_AS_CWD" "$rc" "$_AS_CMD" $_AS_ORIGIN "$_AS_ORIGINAL" "$_AS_BASELINE" "$_AS_EDIT_PREFIX" "$_AS_PREPARE"
   fi
