@@ -154,6 +154,21 @@ Linux x86-64, i5-12600H, CPU only, four threads, release, b12977, lxask round4 Q
 
 Both launched six idle generations and three selections. No generation was reused; two selections abstained and one was late. **Do not enable by default**: fewer estimated savings despite fewer wrong displays. These timings are not measured user edit intervals or evidence of adoption.
 
+## Why generation lookahead misses
+With `LMSUGGEST_STATS=1` and `LMSUGGEST_LOOKAHEAD=1`, `lmsuggest stats --lookahead` sums counters across active shells. No lines, outputs or counters are written to disk for this diagnostic. Pause, clear or disconnect discards that shell's counts. Count eligible execution boundaries with a blank prediction, including ordinary ChatML blank generation. `ineligible` means no allowed job or worker, `cancelled` invalidation before the first edit, `late` queued or running at the edit (not necessarily started), `fast` a nonempty fast ranking, `mismatch` no usable reply for the prefix, safety policy or context, and `reused` a cache hit, not an acceptance. Outstanding work is not a completed outcome.
+
+Run `lmsuggest eval --lookahead-study 800 --next-ms 500` on a private daemon. `idle-v1` seeds repeated successors and probes unfamiliar tasks, repeated history, a changed directory, pre-launch interruption and an SSH exclusion. No ordinary blank misses. Compare the current four-event window with only the latest event (`focused`), alternating query order after warmup. A single measured typed fallback is shared across policies, charging the slot until measured completion as above. Deadlines and preemption are simulated. The disabled control still permits normal typed generation. Gains/losses are against that control.
+
+Same lxask CPU setup as paired-v1, 19 measured requests after warmup. Counts are per nine first edits.
+
+| Policy | Timely correct | Gained / lost | Wrong | Net keys | Calls | Ineligible / cancelled / late / mismatch / fast / reused |
+|---|---:|---:|---:|---:|---:|---|
+| Disabled | 3 | 0 / 0 | 1 | 19 | 5 | 9 / 0 / 0 / 0 / 0 / 0 |
+| Current | 3 | 0 / 0 | 1 | 19 | 12 | 1 / 1 / 1 / 3 / 3 / 0 |
+| Focused | 3 | 0 / 0 | 1 | 19 | 12 | 1 / 1 / 0 / 4 / 3 / 0 |
+
+In the real Zsh procedure below (20 lxask trials, two blank prompts per trial), 18 opportunities were ineligible and 22 still pending at the edit; only two slot launches were observed. No reuse. Current vs disabled paired added echo p95 was 0.52 ms (`z`) and 0.80 ms (space); fast display p95 was 3.07 ms. With inference stopped, fast input remained usable; after resume and a barrier, neither a delayed alternative nor a request for a replaced buffer changed the expected ghost text. **Keep focused offline**: no timely gain and its own interactive latency is unmeasured.
+
 ## Real-model Zsh latency
 
 Run this opt-in benchmark separately from ordinary shell tests. Supply the actual files (no model download); set `LMSUGGEST_LLAMA_SERVER` to the absolute executable if not on `PATH`. It needs Git, Zsh, Python 3 and the b12977 slot log format. It starts a private daemon and a fresh interactive shell per condition. Only synthetic input and history are used. No model answer is accepted or executed.

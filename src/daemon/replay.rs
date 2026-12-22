@@ -1,6 +1,7 @@
 use super::*;
 mod corpus;
 mod combined;
+mod lookahead;
 use std::collections::HashSet;
 
 const GROUPS: [&str; 4] = ["all", "unseen-arg", "after-failure", "ambiguous"];
@@ -997,6 +998,9 @@ pub fn run(args: &[String]) -> Result<()> {
     if args == ["--synthetic", "--work", "compare"] { return compare_retrieval(); }
     if args == ["--preferences"] || args == ["--dpo"] { return adapt::preference::evaluate(args[0] == "--dpo"); }
     let usage = crate::help::EVAL;
+    if args.first().is_some_and(|s| s == "--lookahead-study") {
+        return lookahead::run(&args[1..]);
+    }
     if args.first().is_some_and(|s| s == "--combined") {
         return combined::run(&args[1..]);
     }

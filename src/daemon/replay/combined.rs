@@ -12,7 +12,7 @@ struct Policy {
 
 // Measure each distinct request once. All counterfactual policies see the same
 // reply and service time, not successively warmer versions of the same prompt.
-fn measure<T>(times: &mut Vec<u128>, request: impl FnOnce() -> Result<T>) -> Result<(T, u128)> {
+pub(super) fn measure<T>(times: &mut Vec<u128>, request: impl FnOnce() -> Result<T>) -> Result<(T, u128)> {
     let start = Instant::now();
     let response = request()?;
     let us = start.elapsed().as_micros();

@@ -215,6 +215,17 @@ struct Execution {
 }
 
 #[derive(Default)]
+struct LookaheadStats {
+    pending: bool,
+    ineligible: usize,
+    cancelled: usize,
+    late: usize,
+    mismatch: usize,
+    fast: usize,
+    reused: usize,
+}
+
+#[derive(Default)]
 struct Session {
     execution: Option<Execution>,
     last_started: u64,
@@ -225,6 +236,7 @@ struct Session {
     request: Option<Request>,
     running: Option<Arc<AtomicBool>>,
     lookahead: Option<(String, Source)>,
+    idle: LookaheadStats,
     prepare: bool,
     speculative: bool,
     select_next: bool,
@@ -271,6 +283,7 @@ impl Session {
         self.execution = None;
         self.choice = None;
         self.cancel();
+        self.idle = LookaheadStats::default();
         self.capture = None;
         self.views = None;
         self.explanation = None;
@@ -279,6 +292,7 @@ impl Session {
     }
 
     fn invalidate_prediction(&mut self) {
+        if std::mem::take(&mut self.idle.pending) { self.idle.cancelled += 1; }
         self.lookahead = None;
         self.speculative = false;
         self.selecting = None;
@@ -470,6 +484,19 @@ impl State {
                 Some(explanation) => explanation.write(conn)?,
                 None => (&*conn).write_all(b"No recent prediction in this shell.\n")?,
             },
+            ["lookahead-stats"] => {
+                let mut total = LookaheadStats::default();
+                for s in self.sessions.values() {
+                    total.ineligible += s.idle.ineligible;
+                    total.cancelled += s.idle.cancelled;
+                    total.late += s.idle.late;
+                    total.mismatch += s.idle.mismatch;
+                    total.fast += s.idle.fast;
+                    total.reused += s.idle.reused;
+                }
+                writeln!(&*conn, "ineligible={} cancelled={} late={} mismatch={} fast={} reused={}",
+                    total.ineligible, total.cancelled, total.late, total.mismatch, total.fast, total.reused)?;
+            }
             ["track", sid] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
                     s.views = Some(Vec::new());
@@ -732,7 +759,14 @@ impl State {
                 let prepared = s.prepared.take().filter(|_| select_next && s.request.as_ref()
                     .is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input)));
                 let prepare = s.prepare && s.request.is_none() && input.is_empty();
+                // Resolve each tracked blank exactly once, at the first typed edit.
+                let mut pending = !input.is_empty() && std::mem::take(&mut s.idle.pending);
+                if pending && s.running.is_some() {
+                    s.idle.late += 1;
+                    pending = false;
+                }
                 s.cancel();
+                s.idle.pending = pending;
                 s.prepare = prepare;
                 s.select_next = select_next;
                 s.prepared = prepared;
@@ -821,6 +855,17 @@ impl State {
             .is_some_and(|(line, _)| model_allowed(&r.input, &llm(line.clone())));
         let speculative = !allowed && !more && session.prepare && last.is_some_and(|e| e.event.cwd == r.cwd)
             && prepare_on_blank(&ctx, &choices, filtered, from_column);
+        if r.input.is_empty() && session.prepare && session.views.is_some() && !explicit {
+            if (allowed || speculative) && self.worker.is_some() {
+                session.idle.pending = true;
+            } else {
+                session.idle.ineligible += 1;
+            }
+        } else if !r.input.is_empty() && std::mem::take(&mut session.idle.pending) {
+            if reuse { session.idle.reused += 1; }
+            else if !choices.is_empty() { session.idle.fast += 1; }
+            else { session.idle.mismatch += 1; }
+        }
         let mut interactive = false;
         r.more_pending = allowed && more && self.worker.is_some();
         if let Some(worker) = &self.worker {

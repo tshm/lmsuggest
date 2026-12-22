@@ -21,6 +21,7 @@ pub const EVAL: &str = "usage: lmsuggest eval HISTORY [--holdout N] [--edit-ms-f
        lmsuggest eval --synthetic --work compare
        lmsuggest eval --challenge dev|test [--llm] [--next-ms N]
        lmsuggest eval --combined IDLE_MS LEAD_MS [--next-ms N]
+       lmsuggest eval --lookahead-study IDLE_MS [--next-ms N]
        lmsuggest eval --corpus [v2] [--llm] [--student FILE | --distill FILE [--licensed-teacher]]
        lmsuggest eval --lora [BASE_ID | --unseen]
        lmsuggest eval --preferences | --dpo
@@ -44,6 +45,8 @@ OPTIONS for HISTORY and --synthetic:
   terllm only generates.
   --lookahead-ms requires --llm or --select; with --select it simulates prefix lead.
 --challenge: separate dev/test workflows measuring conditional generation.
+--lookahead-study: compare disabled, current and last-event generation on fixed
+  workflows. Requires a running local model. Reports aggregate reuse outcomes.
 --combined: five policies on fixed workflows; requires a running ChatML daemon.
   IDLE_MS is time before typing, LEAD_MS from selector preparation to space.
   Unlike --select --lookahead-ms this also evaluates generation lookahead.
@@ -75,7 +78,7 @@ pub fn usage_error(cmd: &str) -> String {
 
 pub fn detail(cmd: &str) -> Result<(), &'static str> {
     match cmd {
-        "stats" => println!("usage: lmsuggest stats [--periods]\nBy source, or by UTC day and configured lookahead/selection. Requires LMSUGGEST_STATS=1 before Zsh initialization for collection."),
+        "stats" => println!("usage: lmsuggest stats [--periods | --lookahead]\nBy source, by UTC day and policy, or lookahead outcomes in active shells only.\nRequires LMSUGGEST_STATS=1 before Zsh initialization for collection."),
         "eval" => println!("{EVAL}\n\n{REPLAY}"),
         "learn" => println!("{LEARN}\n\nConsent is prospective and separate for typed successes (lora), explicit\ncomparisons (preferences) and saved project templates (patterns). Turning a\npurpose off deletes its learning data and derived versions.\n\nExamples:\n  lmsuggest learn lora on\n  lmsuggest learn preferences off\n  lmsuggest learn patterns on"),
         "adapter" => println!("{ADAPTER}\n\nList compatibility and evaluation results. Use a positive, eligible VERSION\nwith matching consent and base. Disable selects the base; rollback swaps\nthe current and previous selections.\n\nExamples:\n  lmsuggest adapter list\n  lmsuggest adapter use 2\n  lmsuggest adapter rollback"),

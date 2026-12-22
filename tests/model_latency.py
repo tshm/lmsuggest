@@ -114,6 +114,8 @@ bindkey '^X^B' inspect_line
               f'calls={calls} in_flight_at_edit={overdue} lookahead_shown={shown.get("lookahead", 0)}/{trials} '
               f'selected_shown={shown.get("selected", 0)}/{trials}', flush=True)
 
+        if ahead:
+            print(subprocess.check_output([BIN, 'stats', '--lookahead'], env=env).decode().strip(), flush=True)
         # Force a delayed alternative even in the control, where a fast hit alone
         # never requests inference. The separate check-llm request drains the worker.
         def drain():
@@ -139,7 +141,19 @@ bindkey '^X^B' inspect_line
             if trace.count(b'processing task,') != 2 or trace.count(b'total time =') != 2:
                 raise RuntimeError('missing completed alternative or barrier; stability unmeasured')
         inspect(shell, b'buffer=<print > ghost=<cobalt-item>')
-        print('stopped input and delayed alternative: PASS', flush=True)
+        # A second delayed request must not repopulate a replaced buffer.
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            shell.type(b'\x18\x0c')
+            time.sleep(.1)
+            shell.type(b'\x15print a')
+            shell.wait_for(b'mber-item')
+            inspect(shell, b'buffer=<print a> ghost=<mber-item>')
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        drain()
+        inspect(shell, b'buffer=<print a> ghost=<mber-item>')
+        print('stopped input, delayed alternative and stale edit: PASS', flush=True)
         return echoes, spaces
     finally:
         if shell:

@@ -233,6 +233,16 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             && !matches!(&args[1..], [_, action, _, _, _] if action == "end") =>
             return Err("usage: lmsuggest pane BACKEND [begin | end MARK SESSION SEQ]".into()),
         "stats" if args[1..] == ["--periods"] => {}
+        "stats" if args[1..] == ["--lookahead"] => {
+            let mut conn = UnixStream::connect(socket())?;
+            conn.set_read_timeout(Some(Duration::from_secs(3)))?;
+            writeln!(conn, "lookahead-stats")?;
+            conn.shutdown(std::net::Shutdown::Write)?;
+            if io::copy(&mut conn, &mut io::stdout())? == 0 {
+                return Err("lookahead stats unavailable; restart the daemon".into());
+            }
+            return Ok(0);
+        }
         "init" | "pane" | "eval" | "adapter" | "learn" => {}
         _ if args.len() != 1 => return Err(help::usage_error(cmd).into()),
         _ => {}

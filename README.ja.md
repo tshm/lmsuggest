@@ -182,6 +182,8 @@ lmsuggest eval --corpus --distill copy.json   # 合成例の蒸留実験。新�
 lmsuggest eval --corpus v2 --distill workflow.json  # 操作とIDを学習し、int8変換後に再読込
 lmsuggest eval --corpus v2 --student workflow.json  # 固定した未見系列で再評価。自動適用なし
 lmsuggest eval --combined 800 750 --next-ms 500  # ChatML起動時。入力前・選択先行・次の編集までの仮定値（ms）で5方式を比較
+lmsuggest eval --lookahead-study 800 --next-ms 500 # ローカルモデルで先読みの不使用理由と期限内の効果を比較
+lmsuggest stats --lookahead                       # 統計と先読みを有効にした実行中のシェルのみ。保存なし
 lmsuggest eval --corpus --student copy.json
 lmsuggest eval --synthetic
 lmsuggest eval --synthetic --llm

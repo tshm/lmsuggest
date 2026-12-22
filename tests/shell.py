@@ -161,6 +161,8 @@ def check_lookahead(env, root):
         shell.wait_for(b'ared')
         shell.run('\x1b[C')
         assert b'lookahead' in cli(env, 'stats').stdout
+        reasons = subprocess.check_output([BIN, 'stats', '--lookahead'], env=env)
+        assert b'echo' not in reasons and int(dict(field.split(b'=') for field in reasons.split())[b'reused']) >= 1, reasons
         assert b'\tlookahead\t' in subprocess.check_output([BIN, 'stats', '--periods'], env=env)
         history = root/'idle-history'
         history.write_text('true\necho prepared\n')
@@ -304,6 +306,19 @@ def check_lookahead(env, root):
         assert late[b'cancelled'] == late[b'idle_calls'] and late[b'select_calls'] == b'0', late
         for mode in paired('10000', '10000', '0').values():
             assert mode[b'shown'] == mode[b'top1'] == mode[b'net_keys'] == b'0', mode
+        def lookahead(idle):
+            report = subprocess.check_output([BIN, 'eval', '--lookahead-study', idle, '--next-ms', '150'],
+                                             env=rules_env, timeout=10)
+            assert b'paired-alpha' not in report and b'echo prepared' not in report, report
+            return {line.split()[0]: dict(item.split(b'=') for item in line.split()[1:])
+                    for line in report.splitlines() if line.startswith(b'policy:')}
+        study = lookahead('10000')
+        for mode in (b'policy:current', b'policy:focused'):
+            row = study[mode]
+            assert int(row[b'timely_gained']) == int(row[b'reused']) == 1, row
+            reasons = [int(row[key]) for key in b'ineligible cancelled late mismatch fast reused'.split()]
+            assert reasons[2] == 0 and all(reasons[:2] + reasons[3:]) and sum(reasons) == int(row[b'n']), row
+        assert lookahead('0')[b'policy:focused'][b'reused'] == b'0'
         corpus = subprocess.check_output([BIN, 'eval', '--corpus', '--llm'], env=rules_env, timeout=5)
         assert any(b'llm task=select n=2' in line and b'invalid=1' in line for line in corpus.splitlines()), corpus
         assert b'llm task=abstain n=2' in corpus, corpus
