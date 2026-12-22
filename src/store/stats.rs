@@ -6,7 +6,7 @@ pub struct View {
     pub policy: &'static str,
     pub model: String,
     pub adapter: String,
-    pub work: &'static str,
+    pub work: String,
     day: u64,
     source: &'static str,
     micros: i64,
@@ -23,7 +23,7 @@ impl View {
             policy: "control",
             model: "unknown".into(),
             adapter: "unknown".into(),
-            work: "unknown",
+            work: "unknown".into(),
             day: crate::now() / 86400,
             source: source.id(),
             micros: micros.max(0),
@@ -78,8 +78,8 @@ impl Store {
                  rejected=rejected+excluded.rejected, edited=edited+excluded.edited,
                  correction=correction+excluded.correction, net_saved=net_saved+excluded.net_saved")?;
             let mut config = tx.prepare_cached(
-                "INSERT INTO usage_config VALUES(?1,?2,?3,?4,?5,1,?6 IN ('full','partial'),?7,?8)
-                 ON CONFLICT(model,adapter,work,policy,micros) DO UPDATE SET shown=shown+1,
+                "INSERT INTO usage_config_day VALUES(date(?9*86400,'unixepoch'),?1,?2,?3,?4,?5,1,?6 IN ('full','partial'),?7,?8)
+                 ON CONFLICT(day,model,adapter,work,policy,micros) DO UPDATE SET shown=shown+1,
                  accepted=accepted+excluded.accepted, correction=correction+excluded.correction,
                  net_saved=net_saved+excluded.net_saved")?;
             for v in views {
@@ -88,34 +88,46 @@ impl Store {
                 let net = v.saved - discarded - v.correction;
                 cost.execute(params![v.source, v.correction, net])?;
                 daily.execute(params![v.day, v.policy, v.micros, v.action, v.edited, v.correction, net])?;
-                config.execute(params![v.model, v.adapter, v.work, v.policy, v.micros, v.action, v.correction, net])?;
+                config.execute(params![v.model, v.adapter, v.work, v.policy, v.micros, v.action, v.correction, net, v.day])?;
             }
         }
         tx.commit()
     }
 
-    pub fn configs(&self) -> Result<String> {
-        let mut query = self.0.prepare(
-            "WITH ranked AS (
-               SELECT *,sum(shown) OVER (PARTITION BY model,adapter,work,policy ORDER BY micros) AS pos,
-                        sum(shown) OVER (PARTITION BY model,adapter,work,policy) AS n FROM usage_config
+    pub fn configs(&self, daily: bool) -> Result<String> {
+        // Pre-upgrade histograms have no day. Include them only in all-time
+        // totals; matching on latency cannot reconstruct the original dates.
+        let snapshot = self.0.unchecked_transaction()?;
+        let mut query = snapshot.prepare(
+            "WITH samples AS (
+               SELECT CASE WHEN ?1 THEN day ELSE '' END AS bucket,model,adapter,work,policy,micros,
+                      shown,accepted,correction,net_saved FROM usage_config_day
+               UNION ALL SELECT '',* FROM usage_config WHERE NOT ?1
+             ), ranked AS (
+               SELECT *,sum(shown) OVER (groupset ORDER BY micros) AS pos,
+                        sum(shown) OVER groupset AS n FROM samples
+               WINDOW groupset AS (PARTITION BY bucket,model,adapter,work,policy)
              ) SELECT model,adapter,work,policy,n,100.0*sum(accepted)/n,sum(correction),sum(net_saved),
-                      min(micros) FILTER (WHERE pos >= (95*n+99)/100) / 1000.0
-               FROM ranked GROUP BY model,adapter,work,policy ORDER BY model,adapter,work,policy")?;
-        let mut rows = query.query([])?;
-        let mut out = String::from("model\tadapter\twork\tpolicy\tshown\tacceptance\tcorrection\tnet_saved\tp95_ms\tsample\n");
+                      min(micros) FILTER (WHERE pos >= (95*n+99)/100) / 1000.0,bucket
+               FROM ranked GROUP BY bucket,model,adapter,work,policy ORDER BY bucket,model,adapter,work,policy")?;
+        let mut rows = query.query([daily])?;
+        let mut out = String::new();
+        if daily { out.push_str("utc_day\t"); }
+        out.push_str("model\tadapter\twork\tpolicy\tshown\tacceptance\tcorrection\tnet_saved\tp95_ms\tsample\n");
+        let mut measured = 0;
         while let Some(r) = rows.next()? {
             let n: i64 = r.get(4)?;
+            measured += n;
+            if daily { write!(out, "{}\t", r.get::<_, String>(9)?).unwrap(); }
             let sample = if n < 20 { "insufficient (<20)" } else { "descriptive" };
             writeln!(out, "{}\t{}\t{}\t{}\t{n}\t{:.1}%\t{}\t{}\t{:.3}\t{sample}",
                 r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?, r.get::<_, f64>(5)?, r.get::<_, i64>(6)?,
                 r.get::<_, i64>(7)?, r.get::<_, f64>(8)?).unwrap();
         }
-        let legacy: i64 = self.0.query_row(
-            "SELECT (SELECT coalesce(sum(shown),0) FROM usage) -
-                    (SELECT coalesce(sum(shown),0) FROM usage_config)", [], |r| r.get(0))?;
-        writeln!(out, "# legacy displays without configuration: {legacy}. Missing groups are unmeasured, not zero.").unwrap();
+        let total: i64 = snapshot.query_row("SELECT coalesce(sum(shown),0) FROM usage", [], |r| r.get(0))?;
+        let kind = if daily { "dated configuration" } else { "configuration" };
+        writeln!(out, "# legacy displays without {kind}: {}. Missing groups are unmeasured, not zero.", total - measured).unwrap();
         Ok(out)
     }
 
@@ -201,7 +213,7 @@ fn weighted_latency_and_net_keys() {
     v.update("full", 8);
     v.update("edited", 2);
     db.record_views(&[v], true).unwrap();
-    let configs = db.configs().unwrap();
+    let configs = db.configs(false).unwrap();
     assert!(configs.contains("disabled\tunknown\tunknown\tcontrol\t20\t10.0%\t0\t7\t19.000\tdescriptive"), "{configs}");
     assert!(configs.contains("unknown\tunknown\tunknown\tboth\t1\t100.0%\t2\t-3\t0.300\tinsufficient"));
     assert!(configs.contains("legacy displays without configuration: 1"));
@@ -211,4 +223,14 @@ fn weighted_latency_and_net_keys() {
     let report = db.stats().unwrap();
     assert!(report.contains("history\t20\t1\t1\t1\t1\t10.0%\t7\t10.500\t19.000"), "{report}");
     assert!(report.contains("model\t2\t0\t0\t0\t0\t0.0%\t0\t0.300\t0.300"));
+    db.0.execute("INSERT INTO usage_config VALUES('disabled','unknown','unknown','control',9000,1,1,0,5)", []).unwrap();
+    let mut changed = View::new(Source::History, 2000);
+    changed.model = "disabled".into();
+    changed.day = 2;
+    db.record_views(&[changed], false).unwrap();
+    let daily = db.configs(true).unwrap();
+    assert!(daily.contains("1970-01-02\tdisabled\tunknown\tunknown\tcontrol\t20\t10.0%\t0\t7\t19.000\tdescriptive"), "{daily}");
+    assert!(daily.contains("1970-01-03\tdisabled\tunknown\tunknown\tcontrol\t1\t0.0%\t0\t0\t2.000\tinsufficient"), "{daily}");
+    assert!(daily.contains("without dated configuration: 1"));
+    assert!(db.configs(false).unwrap().contains("disabled\tunknown\tunknown\tcontrol\t22\t13.6%"));
 }

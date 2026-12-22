@@ -348,7 +348,7 @@ _as_accept() {
   _as_taken "$_AS_LINES[_AS_POS]" full
   BUFFER=$_AS_LINES[_AS_POS] CURSOR=${#BUFFER}
   _AS_ORIGINAL=''
-  if [[ ${_AS_SOURCE[_AS_POS]##*:} != personal ]] && _as_allowed "$BUFFER"; then
+  if [[ ${_AS_SOURCE[_AS_POS]##*[:/]} != personal ]] && _as_allowed "$BUFFER"; then
     _AS_ORIGINAL=$BUFFER _AS_BASELINE=$_AS_AUTO _AS_EDIT_PREFIX=$_AS_PREFIX
   fi
   _as_clear

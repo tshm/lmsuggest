@@ -212,7 +212,7 @@ impl Sequences {
                 // stale history, other shells' output and the model.
                 items.clear();
                 for value in predict::columns::sequence_values(source, head, &field) {
-                    Self::offer(items, input, format!("{head} {value}"), width, task, saved, "output column");
+                    Self::offer(items, input, format!("{head} {value}"), width, task, saved, "output column", "structure");
                 }
                 return Ok(true);
             }
@@ -220,12 +220,15 @@ impl Sequences {
         if items.iter().any(|c| !c.rank.reason.contains(" · same project · ")) { return Ok(false); }
         for (key, value, distance, embedding) in bindings(&events, mode) {
             if let Some((template, saved)) = self.find(db, &key)? {
-                Self::offer(items, input, template.replace("{}", value), distance, task, saved, "sequence · structure");
+                let method = if matches!(mode, "sequence" | "both") && embedding.is_none() {
+                    "fallback"
+                } else { "structure" };
+                Self::offer(items, input, template.replace("{}", value), distance, task, saved, "sequence · structure", method);
                 break;
             }
             if let Some(query) = embedding {
                 if let Some(template) = self.semantic(db, &query)? {
-                    Self::offer(items, input, template.replace("{}", value), distance, task, self.persist, "sequence embedding");
+                    Self::offer(items, input, template.replace("{}", value), distance, task, self.persist, "sequence embedding", "embedding");
                     break;
                 }
             }
@@ -233,11 +236,14 @@ impl Sequences {
         Ok(false)
     }
 
-    fn offer(items: &mut Vec<Candidate>, input: &str, line: String, distance: usize, task: bool, saved: bool, kind: &str) {
+    fn offer(items: &mut Vec<Candidate>, input: &str, line: String, distance: usize, task: bool, saved: bool,
+             kind: &str, retrieval: &'static str) {
         if !line.starts_with(input) || line.len() <= input.len() { return; }
         let method = if task { "task · learned resumption" } else { "similar work" };
         let stored = if saved { "saved " } else { "" };
         let reason = format!("{method} · {stored}{kind} · this session · {distance} commands ago");
-        items.push(Candidate::new(line, reason, 100.).sourced(Source::Personal));
+        let mut candidate = Candidate::new(line, reason, 100.).sourced(Source::Personal);
+        candidate.rank.retrieval = retrieval;
+        items.push(candidate);
     }
 }

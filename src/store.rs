@@ -58,6 +58,7 @@ pub struct Rank {
     pub source: Source,
     pub selection: Option<Selection>,
     pub adapter: Option<i64>,
+    pub retrieval: &'static str,
     pub reason: String,
     pub score: f64,
     history: Option<History>,
@@ -114,6 +115,7 @@ impl Rank {
             source: Source::Context,
             selection: None,
             adapter: None,
+            retrieval: "unused",
             reason,
             score,
             history: None,
@@ -139,6 +141,7 @@ impl Rank {
             score,
             selection: None,
             adapter: None,
+            retrieval: "unused",
             history: Some(history),
             feedback: Feedback::default(),
         }
@@ -247,6 +250,11 @@ impl Store {
                  model TEXT, adapter TEXT, work TEXT, policy TEXT, micros INTEGER,
                  shown INTEGER, accepted INTEGER, correction INTEGER, net_saved INTEGER,
                  PRIMARY KEY(model,adapter,work,policy,micros)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS usage_config_day(
+                 day TEXT, model TEXT, adapter TEXT, work TEXT, policy TEXT, micros INTEGER,
+                 shown INTEGER, accepted INTEGER, correction INTEGER, net_saved INTEGER,
+                 PRIMARY KEY(day,model,adapter,work,policy,micros)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS usage_cost(
                  source TEXT PRIMARY KEY, measured INTEGER, correction INTEGER, net_saved INTEGER
@@ -470,7 +478,7 @@ impl Store {
         self.0.execute_batch(
             "PRAGMA synchronous=FULL;
             BEGIN; DELETE FROM history; DELETE FROM feedback; DELETE FROM usage; DELETE FROM usage_cost;
-            DELETE FROM usage_day; DELETE FROM usage_config;
+            DELETE FROM usage_day; DELETE FROM usage_config; DELETE FROM usage_config_day;
             DELETE FROM output_examples; DELETE FROM templates;
             DELETE FROM consent; DELETE FROM lessons; DELETE FROM adapters; DELETE FROM preference_history;
             UPDATE activation SET current=0,previous=0;

@@ -178,7 +178,8 @@ impl Request {
             let source = if c.rank.selection == Some(Selection::Picked) {
                 format!("selected:{}", c.rank.source.id())
             } else { c.rank.source.id().into() };
-            result.push_str(&format!("\t{}\t{}{}\t{}", c.line, c.rank.reason, c.rank.selection_label(), source));
+            result.push_str(&format!("\t{}\t{}{}\t{}/{}", c.line, c.rank.reason, c.rank.selection_label(),
+                                     c.rank.retrieval, source));
         }
         result.push('\n');
         (&self.stream).write_all(result.as_bytes())
@@ -278,7 +279,6 @@ struct Session {
     views: Option<Vec<stats::View>>,
     model_id: Option<u64>,
     ranked_adapter: AdapterUse,
-    ranked_work: Option<&'static str>,
     explanation: Option<Explanation>,
     before_l: Option<Option<Explanation>>,
     gap: bool,
@@ -323,7 +323,6 @@ impl Session {
         self.views = None;
         self.model_id = None;
         self.ranked_adapter = AdapterUse::Unknown;
-        self.ranked_work = None;
         self.explanation = None;
         self.before_l = None;
         self.gap = false;
@@ -562,6 +561,7 @@ impl State {
             ["shown", sid, source, micros, policy] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
                     let Some(views) = s.views.as_mut() else { return Ok(()) };
+                    let (method, source) = source.split_once('/').unwrap_or(("unused", source));
                     let source = Source::parse(source).ok_or("unknown source")?;
                     let mut view = stats::View::new(source, micros.parse()?);
                     let generated = matches!(source, Source::Model | Source::Lookahead);
@@ -581,7 +581,7 @@ impl State {
                         AdapterUse::Applied(kind, version) if !generated => format!("{kind}-v{version}"),
                         _ => "unused".into(),
                     };
-                    view.work = s.ranked_work.unwrap_or("unknown");
+                    view.work = s.work.stats_mode(method);
                     view.policy = match *policy {
                         "control" => "control", "lookahead" => "lookahead",
                         "selection" => "selection", "both" => "both",
@@ -921,7 +921,6 @@ impl State {
             &ctx, &self.patterns, &session.work, self.active.as_ref().filter(|_| !explicit), self.trial.as_ref(),
         )?;
         if !explicit && session.views.is_some() {
-            session.ranked_work = Some(session.work.stats_mode(&choices));
             session.ranked_adapter = match (&self.active, choices.first().and_then(|c| c.rank.adapter)) {
                 (None, _) => AdapterUse::Disabled,
                 (Some(_), None) => AdapterUse::Unused,

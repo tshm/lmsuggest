@@ -152,7 +152,7 @@ fn capture(sid: &str, seq: &str, text: &str) {
     }
 }
 
-const PROTOCOL: &str = "hello-v15";
+const PROTOCOL: &str = "hello-v16";
 const SSH_TOOLS: &[&str] = &["ssh", "ssh-copy-id", "mosh", "scp", "sftp"];
 
 fn lock_until_ready(file: &File) -> io::Result<()> {
@@ -233,7 +233,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             && !matches!(&args[1..], [_, action] if action == "begin")
             && !matches!(&args[1..], [_, action, _, _, _] if action == "end") =>
             return Err("usage: lmsuggest pane BACKEND [begin | end MARK SESSION SEQ]".into()),
-        "stats" if args[1..] == ["--periods"] || args[1..] == ["--config"] => {}
+        "stats" if args[1..] == ["--periods"] || args[1..] == ["--config"]
+            || args[1..] == ["--periods", "--config"] || args[1..] == ["--config", "--periods"] => {}
         "stats" if args[1..] == ["--lookahead"] => {
             let mut conn = UnixStream::connect(socket())?;
             conn.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -308,8 +309,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             private_dir()?;
             let db = store::Store::open(&home().join("history.sqlite3"))?;
             print!("{}", match args.get(1).map(String::as_str) {
-                Some("--periods") => db.periods()?,
-                Some("--config") => db.configs()?,
+                Some("--periods") if args.len() == 2 => db.periods()?,
+                Some("--config" | "--periods") => db.configs(args.len() == 3)?,
                 _ => db.stats()?,
             });
         }

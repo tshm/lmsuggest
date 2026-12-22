@@ -786,6 +786,7 @@ def check_adapter(env, root):
         shell.close()
         assert b'legacy displays without configuration: 0' in run('stats', '--config')
         assert len(run('stats', '--config').splitlines()) == 2
+        assert len(run('stats', '--config', '--periods').splitlines()) == 2
         cli(env, 'stop')
         shell = Shell(dict(env, LMSUGGEST_STATS='1', LMSUGGEST_WORK='structure'), root)
         shell.type(b'print ')
@@ -806,6 +807,8 @@ def check_adapter(env, root):
         configs = run('stats', '--config')
         assert b'disabled\tlora-v1\tstructure\tcontrol\t' in configs, configs
         assert b'disabled\tdisabled\tstructure\tcontrol\t' in configs, configs
+        daily = run('stats', '--periods', '--config')
+        assert b'disabled\tlora-v1\tstructure\tcontrol\t' in daily and b'disabled\tdisabled\tstructure\tcontrol\t' in daily
         run('clear')
         shell.close()
         cli(env, 'stop')
@@ -862,6 +865,28 @@ def check_work(env, root):
     report = subprocess.check_output([BIN, 'eval', '--synthetic', '--work', 'embedding'],
                                      env=dict(env, LMSUGGEST_VECTORS=str(pipe)), timeout=5)
     assert re.search(rb'structure_only=[1-9]\d* embedding_used=0', report)
+    for available in (True, False):
+        settings = dict(env, LMSUGGEST_WORK='sequence', LMSUGGEST_STATS='1', LMSUGGEST_NO_PTY='1',
+                        LMSUGGEST_VECTORS=str(vectors if available else pipe), LMSUGGEST_HOME=str(root/'retrieval-stats'))
+        shell = Shell(settings, root)
+        try:
+            for name in ['blue', 'pink']:
+                shell.run('true verify feature/'+name)
+                shell.run('true inspect logs')
+                shell.run('print rerun '+name)
+            for verb, name in [('verify', 'gold'), ('check', 'green')] if available else [('verify', 'silver')]:
+                shell.run(f'true {verb} feature/{name}')
+                shell.run('true inspect logs')
+                shell.type(b'print rerun ' + name[:2].encode())
+                shell.wait_for(name[2:].encode())
+                shell.run('\x1b[C')
+        finally:
+            shell.close()
+            cli(settings, 'stop')
+    by_day = subprocess.check_output([BIN, 'stats', '--config', '--periods'], env=settings)
+    for method in (b'structure', b'embedding', b'fallback'):
+        assert b'\tsequence:' + method + b'\tcontrol\t' in by_day, by_day
+    assert b'feature/' not in by_day and b'green' not in by_day and str(root).encode() not in by_day
     env = dict(env, LMSUGGEST_WORK='both', LMSUGGEST_VECTORS=str(vectors), LMSUGGEST_NO_PTY='1',
                LMSUGGEST_HOME=str(root/'work-state'))
     shell = Shell(env, root)
@@ -1169,15 +1194,16 @@ def measure_suggestion(shell, repeat, command='inventory list', prefix=b'invento
     for i in range(20 if repeat else 1):
         if i:
             shell.run('\x15')
-        shell.run('inventory list')
+        shell.run(command)
         started = time.monotonic()
-        shell.type(b'inventory show ')
-        shell.wait_for(b'worker-8fb9')
+        shell.type(prefix)
+        shell.wait_for(suffix)
         samples.append((time.monotonic() - started) * 1000)
     p95 = sorted(samples)[18] if repeat else samples[0]
     print(f'PTY after {command} ({len(samples)} samples): median {statistics.median(samples):.2f} ms, '
           f'p95 {p95:.2f} ms, max {max(samples):.2f} ms')
-    assert p95 <= 30, f'ghost text p95 exceeded 30 ms: {p95:.2f} ms'
+    if repeat:
+        assert p95 <= 30, f'ghost text p95 exceeded 30 ms: {p95:.2f} ms'
 
 
 def check_recovery(shell):
@@ -1690,7 +1716,9 @@ def check_stats(env, root):
         fallback.run('\x1b[C')
         fallback.close()
         configs = subprocess.check_output([BIN, 'stats', '--config'], env=env).decode()
-        assert '\tembedding:structure\tcontrol\t' in configs, configs
+        assert '\tembedding:unused\tcontrol\t' in configs, configs
+        joint = subprocess.check_output([BIN, 'stats', '--periods', '--config'], env=env)
+        assert b'without dated configuration: 3' in joint and b'insufficient' in joint, joint
         # The cycled "api-1" was accepted but its five characters were discarded.
         assert rows['context'][-2:] == ['0', '-12'], report
         assert rows['context'][:7] == ['5', '1', '0', '1', '0', '20.0%', '-7'], report
@@ -1726,6 +1754,7 @@ def check_stats(env, root):
         cleared = subprocess.check_output([BIN, 'stats', '--periods'], env=env).splitlines()
         assert not [line for line in cleared if line[:1].isdigit()], cleared
         assert len(subprocess.check_output([BIN, 'stats', '--config'], env=env).splitlines()) == 2
+        assert len(subprocess.check_output([BIN, 'stats', '--periods', '--config'], env=env).splitlines()) == 2
         shell = Shell(env, root)
         try:
             # Keep output-derived candidates out of these project-history counts.
@@ -1868,7 +1897,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))

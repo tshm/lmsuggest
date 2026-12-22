@@ -88,21 +88,16 @@ impl Workflows {
         matches!(mode, "structure" | "embedding" | "sequence" | "both" | "task" | "rules")
     }
 
-    pub fn stats_mode(&self, choices: &[Candidate]) -> &'static str {
-        let structural = || VECTORS.is_none() || choices.iter().any(|c|
-            c.rank.reason.starts_with("similar work") && c.rank.reason.contains("structure")
-                && !c.rank.reason.contains("embedding"));
+    pub fn stats_mode(&self, method: &str) -> String {
+        // Both values cross the shell protocol. Only persist fixed labels.
         match self.mode.as_str() {
-            "" => "disabled",
-            "embedding" if structural() => "embedding:structure",
-            "both" if structural() => "both:structure",
-            "embedding" => "embedding",
-            "both" => "both",
-            "structure" => "structure",
-            "task" => "task",
-            "sequence" => "sequence",
-            "rules" => "rules",
-            _ => "unknown",
+            "" => "disabled".into(),
+            "sequence" | "embedding" | "both" => match method {
+                "structure" | "embedding" | "both" | "fallback" | "unused" => format!("{}:{method}", self.mode),
+                _ => "unknown".into(),
+            },
+            "structure" | "task" | "rules" => self.mode.clone(),
+            _ => "unknown".into(),
         }
     }
 
@@ -226,12 +221,15 @@ impl Workflows {
             if first == Some(&ex.sample) { continue; }
             let line = format!("{head} {value}");
             if line.len() > input.len() && line.starts_with(input) {
-                let (method, score) = match (structural, semantic) {
-                    (true, true) if self.mode == "both" => ("structure + embedding", 99.),
-                    (_, true) => ("embedding", 96.),
-                    _ => ("structure", 98.),
+                let (method, retrieval, score) = match (structural, semantic) {
+                    (true, true) if self.mode == "both" => ("structure + embedding", "both", 99.),
+                    (_, true) => ("embedding", "embedding", 96.),
+                    _ if matches!(self.mode.as_str(), "embedding" | "both") => ("structure", "fallback", 98.),
+                    _ => ("structure", "structure", 98.),
                 };
-                items.push(Candidate::new(line, format!("similar work · {method}"), score).sourced(Source::Personal));
+                let mut candidate = Candidate::new(line, format!("similar work · {method}"), score).sourced(Source::Personal);
+                candidate.rank.retrieval = retrieval;
+                items.push(candidate);
             }
             break;
         }
