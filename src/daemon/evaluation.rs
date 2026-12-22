@@ -744,6 +744,11 @@ fn ssh_reuses_only_connection_parameters() {
         ("ssh -l other user@host", 0, "ssh-copy-id ", ""),
         ("ssh -p 65536 host", 255, "ssh-copy-id ", ""),
         ("ssh -Z file host", 255, "ssh-copy-id ", ""),
+        ("ssh host -p 2222 -l alice", 0, "ssh-copy-id ", "ssh-copy-id -p 2222 alice@host"),
+        ("ssh -l alice host", 0, "ssh -l alice ", "ssh -l alice host"),
+        ("ssh alice@host uptime -p 23", 0, "ssh -l bob ", ""),
+        ("ssh alice@host uptime -p 23", 0, "ssh-copy-id ", "ssh-copy-id alice@host"),
+        ("ssh -p 22 alice@host", 0, "ssh -p22 -l alice ", "ssh -p22 -l alice host"),
         ("ssh host uptime", 0, "ssh host ", ""),
         ("ssh user@host", 255, "", ""),
     ] {

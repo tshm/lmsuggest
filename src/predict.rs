@@ -96,33 +96,41 @@ impl<'a> PathPrefix<'a> {
 }
 
 // Rebuild the destination, never the remote command or arbitrary SSH options.
-pub(super) fn destination(s: &str, cmd: &str) -> Option<String> {
+pub(super) fn destination(s: &str, cmd: &str, input: &str) -> Option<String> {
     let mut words = shlex::Shlex::new(s);
     let source = words.next()?;
     if !matches!(source.as_str(), "ssh" | "ssh-copy-id") { return None; }
     let mut port = None;
     let mut user = None;
-    let host = loop {
-        let word = words.next()?;
-        if word == "--" { break words.next()?; }
-        let Some(options) = word.strip_prefix('-') else { break word };
+    let mut host = None;
+    while let Some(word) = words.next() {
+        if word == "--" {
+            if host.is_none() { host = words.next(); }
+            break;
+        }
+        let Some(options) = word.strip_prefix('-') else {
+            if host.is_some() { break; } // Start of the remote command.
+            host = Some(word);
+            if source != "ssh" { break; }
+            continue;
+        };
+        if options.is_empty() { return None; }
         let mut flags = options.chars();
         while let Some(flag) = flags.next() {
-            match flag {
+            let key = match flag {
                 'v' | 'q' | 'n' => continue,
                 '4' | '6' | 'A' | 'a' | 'T' | 't' | 'X' | 'x' if source == "ssh" => continue,
                 'f' | 's' if source == "ssh-copy-id" => continue,
-                'p' | 'o' | 'i' | 'F' => (),
-                'l' | 'J' if source == "ssh" => (),
+                'p' => "Port",
+                'l' if source == "ssh" => "User",
+                'o' => "option",
+                'i' | 'F' => "skip",
+                'J' if source == "ssh" => "skip",
                 _ => return None,
-            }
-            let value = if flags.as_str().is_empty() { words.next()? } else { flags.as_str().to_owned() };
-            let (key, value) = match flag {
-                'p' => ("Port", value.as_str()),
-                'l' => ("User", value.as_str()),
-                'o' => value.split_once(['=', ' '])?,
-                _ => break,
             };
+            let value = if flags.as_str().is_empty() { words.next()? } else { flags.as_str().to_owned() };
+            if key == "skip" { break; }
+            let (key, value) = if key == "option" { value.split_once(['=', ' '])? } else { (key, value.as_str()) };
             if key.eq_ignore_ascii_case("Port") && port.is_none() {
                 port = Some(value.parse::<std::num::NonZeroU16>().ok()?);
             } else if key.eq_ignore_ascii_case("User") && user.is_none() {
@@ -130,7 +138,8 @@ pub(super) fn destination(s: &str, cmd: &str) -> Option<String> {
             } else { return None; }
             break;
         }
-    };
+    }
+    let host = host?;
     let (user, host) = match host.split_once('@') {
         Some((login, host)) if user.is_none() => (Some(login), host),
         Some(_) => return None,
@@ -140,11 +149,20 @@ pub(super) fn destination(s: &str, cmd: &str) -> Option<String> {
         && s.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c));
     if !valid(host) && host.parse::<std::net::Ipv6Addr>().is_err() { return None; }
     let mut line = format!("{cmd} ");
-    if let Some(port) = port { line.push_str(&format!("-p {port} ")); }
-    if let Some(login) = user {
-        if !valid(login) { return None; }
-        line.push_str(login);
-        line.push('@');
+    if user.is_some_and(|login| !valid(login)) { return None; }
+    let login_first = cmd == "ssh" && input.starts_with("ssh -l");
+    if login_first { line.push_str(&format!("-l {} ", user?)); }
+    if let Some(port) = port {
+        let separator = if input.starts_with(&format!("{line}-p{port}")) { "" } else { " " };
+        line.push_str(&format!("-p{separator}{port} "));
+    }
+    if let Some(login) = user.filter(|_| !login_first) {
+        if cmd == "ssh" && input.contains(" -l") {
+            line.push_str(&format!("-l {login} "));
+        } else {
+            line.push_str(login);
+            line.push('@');
+        }
     }
     line.push_str(host);
     Some(line)
@@ -401,7 +419,7 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
             if e.same_session { 125. } else { 70. } - index as f64 - (e.age / 300).min(15) as f64;
         match cmd {
             "ssh" | "ssh-copy-id" => {
-                if let Some(target) = destination(&e.command, cmd) {
+                if let Some(target) = destination(&e.command, cmd, input) {
                     add(
                         target,
                         reason(if e.status == 0 {

@@ -96,7 +96,7 @@ fn permitted(input: &str, c: &Candidate) -> bool {
             typed && c.rank.source != Source::Model
         }
         "ssh" | "ssh-copy-id" => typed && c.rank.source != Source::Model
-            && predict::destination(line, cmd).as_ref() == Some(line),
+            && predict::destination(line, cmd, input).as_ref() == Some(line),
         _ if input.is_empty() => match (cmd, words.get(1).map(String::as_str)) {
             ("cd" | "ls" | "pwd" | "pytest", _) => true,
             ("git", Some("status" | "log" | "show" | "diff")) => true,
