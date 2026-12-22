@@ -310,14 +310,18 @@ fn archive(source: &Event, head: &str, raw: &str, cwd: Option<&str>) -> Option<V
     }
     let mut artifacts = source.output.lines().filter_map(|line| {
         let line = line.trim_start();
-        line.strip_prefix("Artifact written to ").or_else(|| line.strip_prefix("Artifact: "))
+        line.strip_prefix("Artifact written to ").map(str::trim_start).or_else(|| {
+            let (label, path) = label_pair(line)?;
+            label.eq_ignore_ascii_case("artifact").then_some(path)
+        })
     });
     let path = artifacts.next()?;
     let matches = if head == "unzip -l" { path.ends_with(".zip") }
         else { [".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst"].iter().any(|ext| path.ends_with(ext)) };
     if artifacts.next().is_some() || !matches || !source.same_session || source.distance != 1
         || source.status != 0 || source.incomplete || source.age >= 300
-        || !safe_value(path) || path.contains(':') || source.command.contains(crate::SHELL_OPERATORS) {
+        || !safe_value(path.strip_prefix("./").unwrap_or(path)) || path.contains(':')
+        || source.command.contains(crate::SHELL_OPERATORS) {
         return Some(vec![]);
     }
     // Replay has no filesystem snapshot. In a live shell reject missing files and symlink escapes.
@@ -328,7 +332,7 @@ fn archive(source: &Event, head: &str, raw: &str, cwd: Option<&str>) -> Option<V
     }
     let arg = super::PathPrefix::parse(raw).and_then(|p| p.complete(path));
     Some(arg.filter(|s| s.len() > raw.len()).map(|s| {
-        Candidate::new(format!("{head} {s}"), "build artifact · this session".into(), 125.)
+        Candidate::new(format!("{head} {s}"), "build artifact · this session · 1 command ago".into(), 125.)
     }).into_iter().collect())
 }
 
@@ -462,12 +466,12 @@ mod tests {
             assert!(predict(&bad, "tar -tf ", None).is_empty());
         }
         for path in ["../bad.tar", "/tmp/other.tar", "--help.tar", "host:file.tar", "$(id).tar",
-                     "one.tar\nArtifact written to two.tar"] {
+                     "one.tar\nArtifact written to two.tar", "one.tar\nArtifact:two.tar", "./../bad.tar"] {
             build.output = format!("Artifact written to {path}");
             assert!(predict(&build, "tar -tf ", None).is_empty(), "{path}");
         }
-        build.output = "Artifact: file.zip".into();
-        assert_eq!(predict(&build, "unzip -l ", None)[0].line, "unzip -l file.zip");
+        build.output = "Artifact:./file.zip".into();
+        assert_eq!(predict(&build, "unzip -l ", None)[0].line, "unzip -l ./file.zip");
     }
 
     #[test]
