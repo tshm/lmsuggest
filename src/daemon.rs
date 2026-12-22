@@ -146,6 +146,7 @@ struct ShellFilter {
     abstained: bool,
     prepare: bool,
     queued_more: bool,
+    try_git: bool,
 }
 
 struct Request {
@@ -870,6 +871,12 @@ impl State {
                         filter.remaining.clear();
                     }
                 }
+                if filter.remaining.is_empty() && filter.kept.is_empty() && std::mem::take(&mut filter.try_git) {
+                    if let Some(verb) = git_fallback(&self.store, &r.input, now())?
+                        .filter(|c| c.rank.score > 0. && permitted(&r.input, c)) {
+                        filter.remaining.push_back(verb);
+                    }
+                }
                 if !filter.remaining.is_empty() {
                     r.screen()?;
                 } else {
@@ -1115,6 +1122,7 @@ impl State {
                 filter.filtered = filtered;
                 filter.prepare = initial && !more;
                 filter.queued_more = screening && more;
+                filter.try_git = !from_column && r.input.starts_with("git ");
                 filter.abstained = choices.first().is_some_and(|c| c.rank.selection == Some(Selection::Abstained));
                 filter.remaining = choices.into();
                 if !filter.remaining.is_empty() {
@@ -1275,10 +1283,7 @@ impl Fast<'_> {
             }
             self.db.rank(&mut items, ctx.input, self.root, previous, self.stamp)?;
             if items.is_empty() {
-                if let Some(mut verb) = predict::git_verb(ctx.input) {
-                    self.db.apply_feedback(&mut verb, self.stamp)?;
-                    items.push(verb);
-                }
+                items.extend(git_fallback(self.db, ctx.input, self.stamp)?);
             }
             items
         };
@@ -1293,6 +1298,12 @@ impl Fast<'_> {
         let (after, ..) = self.rank_with(ctx, Some(patterns), Some(expected), None)?;
         Ok(hit(&after))
     }
+}
+
+fn git_fallback(db: &Store, input: &str, stamp: u64) -> Result<Option<Candidate>> {
+    let Some(mut verb) = predict::git_verb(input) else { return Ok(None) };
+    db.apply_feedback(&mut verb, stamp)?;
+    Ok(Some(verb))
 }
 
 fn debounce(input: &str) -> u64 {

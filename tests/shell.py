@@ -1654,13 +1654,15 @@ function refresh_list { _as_send capture $_AS_SESSION $_AS_SEQ '"unrelated"'; }
 function observe_list {
   _as_read "$@"
   if [[ $BUFFER == 'echo refill-' && $_AS_MANUAL -gt 0 && -n $POSTDISPLAY ]]; then inspect_line; fi
+  if [[ $BUFFER == 'git sta' && $#_AS_LINES -eq 2 ]]; then inspect_line; fi
 }
 zle -N refresh_list
 zle -N .lmsuggest-read observe_list
 bindkey '^Xr' refresh_list
 ''')
     (home/'history').write_text(''.join(f'echo tied-refill-{name}\n' for name in ('alpha', 'beta', 'gamma', 'delta'))
-                                + ''.join(f'echo page-{i:02}\n' for i in range(14)))
+                                + ''.join(f'echo page-{i:02}\n' for i in range(14))
+                                + 'git stash list\ngit stash show\n')
     plain = Shell(env, root)
     try:
         for count, name in enumerate(('last', 'keep', 'hide-c', 'hide-b', 'hide-a'), 1):
@@ -1711,6 +1713,31 @@ bindkey '^Xr' refresh_list
         shell.run("HISTORY_IGNORE='echo page-(0?|1[0-2])'")
         shell.type(b'echo page-')
         shell.wait_for(b'13')
+        shell.run("\x15HISTORY_IGNORE='git stash *'")
+        shell.type(b'git sta')
+        shell.wait_for(b'tus')
+        why = shell.run('\x15lmsuggest why')
+        assert b'read-only Git subcommand' in why and b'#2 ' not in why, why
+        shell.run("HISTORY_IGNORE='git stash show'")
+        shell.type(b'git sta')
+        shell.wait_for(b'sh list')
+        why = shell.run('\x15lmsuggest why')
+        assert b'#1 ' in why and b'#2 ' not in why, why
+        shell.run("HISTORY_IGNORE='git status'")
+        shell.type(b'git sta')
+        shell.wait_for(b'buffer=<git sta> ghost=<>')
+        why = shell.run('\x15lmsuggest why')
+        assert b'Top score tied' in why and b'#2 ' in why, why
+        shell.run("HISTORY_IGNORE='git sta?*'")
+        check_excluded(shell, b'git sta')
+        assert b'No eligible candidates' in shell.run('lmsuggest why')
+        shell.run("HISTORY_IGNORE='git stash *'")
+        shell.type(b'git sta')
+        shell.wait_for(b'tus')
+        shell.type(b'\x1b')
+        assert select.select([shell.fd], [], [], 4)[0]
+        shell.run('\x15')
+        check_excluded(shell, b'git sta')
     finally:
         shell.close()
         cli(env, 'stop')
