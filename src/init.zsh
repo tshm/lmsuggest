@@ -57,14 +57,12 @@ _as_disconnect() {
   _AS_READ=''
 }
 _as_connect() {
-  local REPLY h=${HISTFILE-} a c
+  local REPLY h=${HISTFILE-}
   zsocket "$_AS_SOCKET" 2>/dev/null || return 1
   _AS_FD=$REPLY
   # Never import a history file whose exclusion rules cannot be replayed.
   [[ -z ${HISTORY_IGNORE-}${LMSUGGEST_PRIVATE_COMMANDS-} && $h != *[[:cntrl:]]* ]] || h=''
-  a=${(j: :)${(k)aliases}}
-  c=${(j: :)${(k)commands}}
-  _as_send @PROTOCOL@ $_AS_SESSION "$h" "${${a[1,4096]}//[[:cntrl:]]/ }" "${${c[1,32768]}//[[:cntrl:]]/ }"
+  _as_send @PROTOCOL@ $_AS_SESSION "$h" "$_AS_ALIASES" "$_AS_COMMANDS"
   [[ -z ${LMSUGGEST_WORK-} ]] || _as_send work $_AS_SESSION "$LMSUGGEST_WORK"
   zle -Fw $_AS_FD .lmsuggest-read
 }
@@ -320,10 +318,30 @@ _as_refresh() {
   fi
   _as_show
 }
+typeset -g _AS_ALIASES='' _AS_COMMANDS=''
+_as_sync_names() {
+  # Zsh rebuilds its command table on PATH changes and rehash. Compare only
+  # names, once per prompt, and never split a name at the IPC size limit.
+  local a='' c=''
+  if (( !_AS_PAUSED )); then
+    a=${(j: :)${(k)aliases:#*[[:space:][:cntrl:]]*}}
+    c=${(j: :)${(k)commands:#*[[:space:][:cntrl:]]*}}
+    local LC_ALL=C
+    (( ${#a} <= 16384 )) || a=''
+    (( ${#c} <= 98304 )) || c=''
+  fi
+  if [[ -z $_AS_FD ]]; then
+    _AS_ALIASES=$a _AS_COMMANDS=$c
+    _as_connect || return 1
+  elif [[ $a != "$_AS_ALIASES" || $c != "$_AS_COMMANDS" ]]; then
+    _AS_ALIASES=$a _AS_COMMANDS=$c
+    _as_send names $_AS_SESSION "$a" "$c"
+  fi
+}
 _as_init() {
   _AS_PWD=$PWD _AS_CWD=${PWD:P}
   _AS_ORIGIN=typed _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX='' _AS_ACCEPT_ID='' _AS_ACCEPTED=''
-  [[ -n $_AS_FD ]] || _as_connect || return 0
+  _as_sync_names || return 0
   _as_send line-init $_AS_SESSION
   if (( _AS_TRACK && !_AS_PAUSED )); then
     # Ctrl+C skips line-finish and preexec. Only flush an eligible last buffer.

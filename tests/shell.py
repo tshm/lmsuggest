@@ -1642,6 +1642,53 @@ def check_transfer(shell):
     shell.run('\x15')
 
 
+def check_command_names(env, root):
+    env = dict(env, LMSUGGEST_HOME=str(root/'names-state'), LMSUGGEST_NO_PTY='1')
+    tools = root/'local-tools'
+    tools.mkdir()
+    tool = tools/'zzdynamictool'
+    def install():
+        tool.write_text('#!/bin/sh\nexit 0\n')
+        tool.chmod(0o755)
+    def available():
+        shell.type(b'zzdynamic')
+        shell.wait_for(b'tool')
+        inspect(shell, b'buffer=<zzdynamic> ghost=<tool>')
+        shell.run('\x15')
+    def absent(client):
+        client.type(b'zzdynamic')
+        client.wait_for(b'zzdynamic')
+        inspect(client, b'buffer=<zzdynamic> ghost=<>')
+        why = client.run('\x15lmsuggest why')
+        assert b'No eligible candidates.' in why, why
+    shell, peer = Shell(env, root), Shell(env, root)
+    try:
+        shell.run('alias zzdynamictool="echo alias-body"')
+        available()
+        absent(peer)
+        shell.run('unalias zzdynamictool')
+        absent(shell)
+        install()
+        shell.run('export PATH="$PWD/local-tools:$PATH"')
+        available()
+        shell.run('alias zzdynamictool="echo shadow"')
+        available()
+        shell.run('unalias zzdynamictool')
+        tool.unlink()
+        shell.run('rehash')
+        absent(shell)
+        install()
+        shell.run('rehash')
+        available()
+        absent(peer)
+        shell.run('path[1]=()')
+        absent(shell)
+    finally:
+        shell.close()
+        peer.close()
+        cli(env, 'stop')
+
+
 def check_refill(env, root):
     env = dict(env, LMSUGGEST_HOME=str(root/'refill-state'), LMSUGGEST_NO_PTY='1')
     # Equal timestamps keep ties deterministic even across a wall-clock second.
@@ -2276,7 +2323,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15', 'hello-v16', 'hello-v17', 'hello-v18'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15', 'hello-v16', 'hello-v17', 'hello-v18', 'hello-v19'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))
@@ -2433,6 +2480,7 @@ zle -N zle-line-pre-redraw track_redraw
         check_adapter(env, root)
         check_preferences(env, root)
         check_private(env, root)
+        check_command_names(env, root)
         check_refill(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:

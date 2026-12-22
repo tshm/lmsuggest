@@ -504,6 +504,12 @@ impl State {
                 }
                 writeln!(&*conn, "ok")?;
             }
+            ["names", sid, aliases, commands] => {
+                if let Some(s) = self.sessions.get_mut(*sid) {
+                    (*aliases).clone_into(&mut s.aliases);
+                    (*commands).clone_into(&mut s.commands);
+                }
+            }
             ["line-init", sid] => {
                 if let Some(s) = self.sessions.get_mut(*sid) { s.choice = None; }
             }

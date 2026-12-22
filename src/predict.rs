@@ -343,8 +343,10 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
             .split_whitespace()
             .chain(ctx.commands.split_whitespace())
             .filter(|s| s.starts_with(input));
-        if let (Some(name), None) = (names.next(), names.next()) {
-            add(name.to_string(), "available command".into(), 40.);
+        if let Some(name) = names.next() {
+            if names.all(|other| other == name) {
+                add(name.to_string(), "available command".into(), 40.);
+            }
         }
     }
     if cmd == "cd" && input.starts_with("cd ") {
