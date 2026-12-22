@@ -74,7 +74,7 @@ _as_allowed() {
   [[ -z ${HISTORY_IGNORE-} || $1 != ${~HISTORY_IGNORE} ]] || return 1
   [[ $1 != [A-Za-z_]*=* || ${1%%=*} == *' '* ]] || return 1
   local -a skip words
-  skip=( ${(z)${LMSUGGEST_PRIVATE_COMMANDS-}} )
+  skip=( "${(@Q)${(z)${LMSUGGEST_PRIVATE_COMMANDS-}}}" )
   words=( ${(z)1} )
   if (( $#words && $#skip )); then
     local cmd=${(Q)words[1]}
@@ -311,6 +311,9 @@ _as_read() {
       fi
       _AS_LINES+=("$value") _AS_INFO+=("$f[j+1] · $f[3] µs") _AS_SOURCE+=("$f[j+2]")
     done
+    if [[ $f[1] == append ]] || (( $#_AS_LINES * 3 < $#f - 5 )); then
+      _as_send visible $_AS_SESSION $_AS_ID $_AS_REVISION "${_AS_LINES[@]}"
+    fi
     if [[ $f[1] != append ]]; then
       if (( _AS_TRACK )); then
         for (( j=1; j <= $#_AS_LINES; ++j )); do

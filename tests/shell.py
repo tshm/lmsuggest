@@ -484,16 +484,21 @@ def check_clear_during_execution(env, root):
             delayed.settimeout(2)
             delayed.connect(str(root/'clear-running/daemon.sock'))
             replies = delayed.makefile('rb')
-            delayed.sendall(b'hello-v15\tdelayed\t\t\t\n')
+            delayed.sendall(b'protocol\n')
+            greeting = replies.readline()
+            delayed.sendall(greeting.rstrip() + b'\tdelayed\t\t\t\n')
             for seq in (b'1', b'2'):
                 first.run('echo delayed-rejection')
-                delayed.sendall(b'predict\tdelayed\t' + seq + b'\t/\techo delayed-\n')
+                delayed.sendall(b'track\tdelayed\npredict\tdelayed\t' + seq + b'\t/\techo delayed-\n')
                 assert b'echo delayed-rejection' in replies.readline()
+                delayed.sendall(b'shown\tdelayed\tproject\t123\tcontrol\nprotocol\n')
+                assert replies.readline() == greeting
                 if seq == b'1':
                     cli(env, 'clear')
                     assert replies.readline() == b'reset\n'
-                delayed.sendall(b'feedback\tdelayed\t' + seq + b'\treject\techo delayed-rejection\nprotocol\n')
-                assert replies.readline() == b'hello-v15\n'
+                delayed.sendall(b'action\tdelayed\t0\treject\t0\nfeedback\tdelayed\t' + seq +
+                                b'\treject\techo delayed-rejection\nabandon\tdelayed\nprotocol\n')
+                assert replies.readline() == greeting
                 with sqlite3.connect(root/'clear-running/history.sqlite3') as db:
                     expected = [] if seq == b'1' else [(-1,)]
                     assert db.execute('SELECT weight FROM feedback').fetchall() == expected
@@ -509,6 +514,7 @@ def check_clear_during_execution(env, root):
     try:
         with sqlite3.connect(root/'clear-running/history.sqlite3') as db:
             assert db.execute('SELECT weight FROM feedback').fetchall() == [(-1,)]
+            assert db.execute('SELECT sum(rejected) FROM usage').fetchone() == (1,)
         shell.type(b'hold ')
         shell.wait_for(b'after-clear')
         inspect(shell, b'ghost=<after-clear>')
@@ -1731,10 +1737,14 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
             restricted.type(b'\x18\x0e')
             time.sleep(.05)
             inspect(restricted, b'buffer=<echo scoped-> ghost=<visible>')
+            why = restricted.run('\x15lmsuggest why')
+            assert b'#1 ' in why and b'#2 ' not in why, why
+            restricted.type(b'echo scoped-')
+            restricted.wait_for(b'visible')
             restricted.type(b'\x1b[C')
             restricted.wait_for(b'visible')
             inspect(restricted, b'buffer=<echo scoped-visible> ghost=<>')
-            restricted.run('\x15LMSUGGEST_PRIVATE_COMMANDS=echo')
+            restricted.run("\x15LMSUGGEST_PRIVATE_COMMANDS='\"echo\"'")
             restricted.type(b'ech')
             restricted.wait_for(b'ech')
             time.sleep(.05)

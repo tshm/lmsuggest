@@ -186,6 +186,7 @@ impl Request {
 #[derive(Default)]
 struct Explanation {
     ranks: Vec<Rank>,
+    hidden: usize,
     tied: bool,
     deferred: bool,
     filtered: usize,
@@ -193,18 +194,20 @@ struct Explanation {
 
 impl Explanation {
     fn write(&self, mut out: &UnixStream) -> io::Result<()> {
-        if self.ranks.first().is_some_and(|r| r.selection == Some(Selection::Abstained)) {
+        let mut ranks = self.ranks.iter().enumerate()
+            .filter_map(|(i, rank)| (self.hidden & (1 << i) == 0).then_some(rank)).peekable();
+        if ranks.peek().is_none() {
+            writeln!(out, "No eligible candidates.")?;
+        } else if ranks.peek().is_some_and(|r| r.selection == Some(Selection::Abstained)) {
             writeln!(out, "Model abstained; use Ctrl+X Ctrl+N to reveal candidates.")?;
         } else if self.tied {
             writeln!(out, "Top score tied; automatic display suppressed. Use Ctrl+X Ctrl+N.")?;
         } else if self.deferred {
             writeln!(out, "Candidates changed; use Ctrl+X Ctrl+N to reveal the new ranking.")?;
-        } else if self.ranks.is_empty() {
-            writeln!(out, "No eligible candidates.")?;
         } else {
             writeln!(out, "Automatic suggestion: #1")?;
         }
-        for (i, rank) in self.ranks.iter().enumerate() {
+        for (i, rank) in ranks.enumerate() {
             writeln!(out, "#{} {rank}", i + 1)?;
         }
         if self.filtered > 0 {
@@ -778,6 +781,16 @@ impl State {
                     self.store.feedback(line, false, now())?;
                 }
             }
+            ["visible", sid, id, revision, lines @ ..] => {
+                let Some(s) = self.sessions.get_mut(*sid) else { return Ok(()) };
+                let (Some(r), Some(why)) = (&s.request, &mut s.explanation) else { return Ok(()) };
+                if !r.inspecting() && r.id == *id && r.revision == revision.parse::<usize>()? {
+                    why.hidden = 0;
+                    for (i, line) in r.lines.iter().enumerate() {
+                        if !lines.contains(&line.as_str()) { why.hidden |= 1 << i; }
+                    }
+                }
+            }
             ["select", sid, id, revision, line] => {
                 let Some(r) = self.sessions.get_mut(*sid).and_then(|s| s.request.as_mut())
                     .filter(|r| r.id == *id) else { return Ok(()) };
@@ -992,6 +1005,7 @@ impl State {
             why.tied = manual;
             why.deferred = r.deferred;
             why.filtered = filtered;
+            why.hidden = 0;
             why.ranks.clear();
             why.ranks.extend(choices.into_iter().map(|c| c.rank));
         }
