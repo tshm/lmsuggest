@@ -102,7 +102,12 @@ impl Store {
             "WITH samples AS (
                SELECT CASE WHEN ?1 THEN day ELSE '' END AS bucket,model,adapter,work,policy,micros,
                       shown,accepted,correction,net_saved FROM usage_config_day
-               UNION ALL SELECT '',* FROM usage_config WHERE NOT ?1
+               UNION ALL
+               SELECT '',model,adapter,
+                      CASE WHEN work IN ('embedding','embedding:structure') THEN 'embedding:unknown'
+                           WHEN work IN ('both','both:structure') THEN 'both:unknown'
+                           WHEN work='sequence' THEN 'sequence:unknown' ELSE work END,
+                      policy,micros,shown,accepted,correction,net_saved FROM usage_config WHERE NOT ?1
              ), ranked AS (
                SELECT *,sum(shown) OVER (groupset ORDER BY micros) AS pos,
                         sum(shown) OVER groupset AS n FROM samples
@@ -233,4 +238,13 @@ fn weighted_latency_and_net_keys() {
     assert!(daily.contains("1970-01-03\tdisabled\tunknown\tunknown\tcontrol\t1\t0.0%\t0\t0\t2.000\tinsufficient"), "{daily}");
     assert!(daily.contains("without dated configuration: 1"));
     assert!(db.configs(false).unwrap().contains("disabled\tunknown\tunknown\tcontrol\t22\t13.6%"));
+    db.0.execute("UPDATE usage_config SET work='both:structure'", []).unwrap();
+    let mut current = View::new(Source::Personal, 700);
+    current.work = "both:structure".into();
+    current.model = "disabled".into();
+    db.record_views(&[current], false).unwrap();
+    let totals = db.configs(false).unwrap();
+    assert!(totals.contains("both:unknown\tcontrol\t1\t100.0%"), "{totals}");
+    assert!(totals.contains("both:structure\tcontrol\t1\t0.0%"), "{totals}");
+    assert!(!db.configs(true).unwrap().contains("both:unknown"));
 }

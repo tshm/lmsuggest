@@ -1,6 +1,6 @@
 use crate::{
     home, model, now, predict, sensitive, socket,
-    store::{stats, Preference, Rank, Selection, Source, Store},
+    store::{stats, Preference, Rank, Retrieval, Selection, Source, Store},
     Candidate, Context, Event,
 };
 use std::collections::{HashMap, VecDeque};
@@ -179,7 +179,7 @@ impl Request {
                 format!("selected:{}", c.rank.source.id())
             } else { c.rank.source.id().into() };
             result.push_str(&format!("\t{}\t{}{}\t{}/{}", c.line, c.rank.reason, c.rank.selection_label(),
-                                     c.rank.retrieval, source));
+                                     c.rank.retrieval.id(), source));
         }
         result.push('\n');
         (&self.stream).write_all(result.as_bytes())
@@ -561,7 +561,8 @@ impl State {
             ["shown", sid, source, micros, policy] => {
                 if let Some(s) = self.sessions.get_mut(*sid) {
                     let Some(views) = s.views.as_mut() else { return Ok(()) };
-                    let (method, source) = source.split_once('/').unwrap_or(("unused", source));
+                    let (method, source) = source.split_once('/').ok_or("missing retrieval method")?;
+                    let method = Retrieval::parse(method).ok_or("unknown retrieval method")?;
                     let source = Source::parse(source).ok_or("unknown source")?;
                     let mut view = stats::View::new(source, micros.parse()?);
                     let generated = matches!(source, Source::Model | Source::Lookahead);

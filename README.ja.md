@@ -230,7 +230,7 @@ lmsuggest eval --synthetic --select
 
 `lmsuggest stats --config` は、表示に使ったモデル・適用したアダプター版・シェルの作業モード・設定別に、採用率、修正コスト、純削減打鍵、p95 を比較します。モデルIDはモデル種別とファイル属性のハッシュで、パスや内容は保存しません。コピーや置換でIDが変わる場合があります。無効は `disabled`、有効でもその表示に関与しなかった場合は `unused`、不明は `unknown`、旧記録は別集計です。20件未満は標本不足です。作業内容の違いにも注意してください。
 
-`lmsuggest stats --periods --config` では同じ設定を UTC 日別に比較できます。日付と設定を対応付けられない旧記録は通算のみに含めます。ベクトル利用モードの末尾は、表示候補の構造一致 `:structure`、埋め込み一致 `:embedding`、両方 `:both`、ベクトルが使えず構造一致で代替 `:fallback`、検索の寄与なし `:unused` を示します。旧版の `sequence` は一致方法が不明です。
+`lmsuggest stats --periods --config` では同じ設定を UTC 日別に比較できます。日付と設定を対応付けられない旧記録は通算のみに含めます。ベクトル利用モードの末尾は、表示候補の構造一致 `:structure`、埋め込み一致 `:embedding`、両方 `:both`、ベクトルが使えず構造一致で代替 `:fallback`、検索の寄与なし `:unused` を示します。旧版のベクトル利用モードは一致方法を復元できないため `:unknown` として区別します。
 
 `.zshrc` の `lmsuggest init zsh` より前に `export LMSUGGEST_STATS=1` を設定し、新しいシェルで `lmsuggest stats` を実行します。出典別の採用率は、全体採用と部分採用の合計を実際の表示回数で割った値です。再描画や同じ候補への巡回は重複計上せず、Esc だけを却下とします。
 

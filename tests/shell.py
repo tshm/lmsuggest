@@ -548,7 +548,7 @@ def check_clear_during_execution(env, root):
                 first.run('echo delayed-rejection')
                 delayed.sendall(b'track\tdelayed\npredict\tdelayed\t' + seq + b'\t/\techo delayed-\n')
                 assert b'echo delayed-rejection' in replies.readline()
-                delayed.sendall(b'shown\tdelayed\tproject\t123\tcontrol\nprotocol\n')
+                delayed.sendall(b'shown\tdelayed\tunused/project\t123\tcontrol\nprotocol\n')
                 assert replies.readline() == greeting
                 if seq == b'1':
                     cli(env, 'clear')

@@ -50,6 +50,26 @@ impl Source {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retrieval { Unused, Structure, Embedding, Both, Fallback }
+
+impl Retrieval {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Unused => "unused",
+            Self::Structure => "structure",
+            Self::Embedding => "embedding",
+            Self::Both => "both",
+            Self::Fallback => "fallback",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        [Self::Unused, Self::Structure, Self::Embedding, Self::Both, Self::Fallback]
+            .into_iter().find(|method| method.id() == id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selection { Picked, Abstained }
 
 // Keep rank evidence separate from command text so it can outlive the request.
@@ -58,7 +78,7 @@ pub struct Rank {
     pub source: Source,
     pub selection: Option<Selection>,
     pub adapter: Option<i64>,
-    pub retrieval: &'static str,
+    pub retrieval: Retrieval,
     pub reason: String,
     pub score: f64,
     history: Option<History>,
@@ -115,7 +135,7 @@ impl Rank {
             source: Source::Context,
             selection: None,
             adapter: None,
-            retrieval: "unused",
+            retrieval: Retrieval::Unused,
             reason,
             score,
             history: None,
@@ -141,7 +161,7 @@ impl Rank {
             score,
             selection: None,
             adapter: None,
-            retrieval: "unused",
+            retrieval: Retrieval::Unused,
             history: Some(history),
             feedback: Feedback::default(),
         }

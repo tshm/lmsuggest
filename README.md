@@ -226,7 +226,7 @@ A work mode ending in `:structure` identifies structural fallback instead of emb
 
 `lmsuggest stats --config` groups displays by contributing model, applied adapter version, shell work mode and policy. Model IDs use the model family and a local file metadata fingerprint, not paths or contents. Replacing or copying a file can change its ID. `disabled` means off, `unused` means enabled but not involved in that display, and `unknown` means missing attribution. Legacy displays are counted separately. Compare acceptance, correction cost, net keys and p95; groups below 20 displays are flagged. Different workloads can skew comparisons.
 
-Combine `lmsuggest stats --periods --config` to compare the same groups by UTC day. Undated configurations count only in all-time totals. In vector modes the suffix identifies the displayed candidate: `:structure` (exact structure), `:embedding`, `:both`, `:fallback` (structure without usable vectors), or `:unused` (no retrieval contribution). A legacy `sequence` row has no method attribution.
+Combine `lmsuggest stats --periods --config` to compare the same groups by UTC day. Undated configurations count only in all-time totals. In vector modes the suffix identifies the displayed candidate: `:structure` (exact structure), `:embedding`, `:both`, `:fallback` (structure without usable vectors), or `:unused` (no retrieval contribution). Legacy vector modes use `:unknown` because the match method cannot be recovered.
 
 Set `export LMSUGGEST_STATS=1` before `lmsuggest init zsh` in `.zshrc`, open a new shell, then run `lmsuggest stats`. Each source has its own row. Acceptance is full plus partial accepts divided by actual displays. Redraws and revisiting the same choice don't count again. Only Esc counts as rejection.
 

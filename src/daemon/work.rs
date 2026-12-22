@@ -88,14 +88,10 @@ impl Workflows {
         matches!(mode, "structure" | "embedding" | "sequence" | "both" | "task" | "rules")
     }
 
-    pub fn stats_mode(&self, method: &str) -> String {
-        // Both values cross the shell protocol. Only persist fixed labels.
+    pub fn stats_mode(&self, method: Retrieval) -> String {
         match self.mode.as_str() {
             "" => "disabled".into(),
-            "sequence" | "embedding" | "both" => match method {
-                "structure" | "embedding" | "both" | "fallback" | "unused" => format!("{}:{method}", self.mode),
-                _ => "unknown".into(),
-            },
+            "sequence" | "embedding" | "both" => format!("{}:{}", self.mode, method.id()),
             "structure" | "task" | "rules" => self.mode.clone(),
             _ => "unknown".into(),
         }
@@ -222,10 +218,10 @@ impl Workflows {
             let line = format!("{head} {value}");
             if line.len() > input.len() && line.starts_with(input) {
                 let (method, retrieval, score) = match (structural, semantic) {
-                    (true, true) if self.mode == "both" => ("structure + embedding", "both", 99.),
-                    (_, true) => ("embedding", "embedding", 96.),
-                    _ if matches!(self.mode.as_str(), "embedding" | "both") => ("structure", "fallback", 98.),
-                    _ => ("structure", "structure", 98.),
+                    (true, true) if self.mode == "both" => ("structure + embedding", Retrieval::Both, 99.),
+                    (_, true) => ("embedding", Retrieval::Embedding, 96.),
+                    _ if matches!(self.mode.as_str(), "embedding" | "both") => ("structure", Retrieval::Fallback, 98.),
+                    _ => ("structure", Retrieval::Structure, 98.),
                 };
                 let mut candidate = Candidate::new(line, format!("similar work · {method}"), score).sourced(Source::Personal);
                 candidate.rank.retrieval = retrieval;

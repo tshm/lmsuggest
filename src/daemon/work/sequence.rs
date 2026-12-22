@@ -212,7 +212,7 @@ impl Sequences {
                 // stale history, other shells' output and the model.
                 items.clear();
                 for value in predict::columns::sequence_values(source, head, &field) {
-                    Self::offer(items, input, format!("{head} {value}"), width, task, saved, "output column", "structure");
+                    Self::offer(items, input, format!("{head} {value}"), width, task, saved, "output column", Retrieval::Structure);
                 }
                 return Ok(true);
             }
@@ -221,14 +221,14 @@ impl Sequences {
         for (key, value, distance, embedding) in bindings(&events, mode) {
             if let Some((template, saved)) = self.find(db, &key)? {
                 let method = if matches!(mode, "sequence" | "both") && embedding.is_none() {
-                    "fallback"
-                } else { "structure" };
+                    Retrieval::Fallback
+                } else { Retrieval::Structure };
                 Self::offer(items, input, template.replace("{}", value), distance, task, saved, "sequence · structure", method);
                 break;
             }
             if let Some(query) = embedding {
                 if let Some(template) = self.semantic(db, &query)? {
-                    Self::offer(items, input, template.replace("{}", value), distance, task, self.persist, "sequence embedding", "embedding");
+                    Self::offer(items, input, template.replace("{}", value), distance, task, self.persist, "sequence embedding", Retrieval::Embedding);
                     break;
                 }
             }
@@ -237,7 +237,7 @@ impl Sequences {
     }
 
     fn offer(items: &mut Vec<Candidate>, input: &str, line: String, distance: usize, task: bool, saved: bool,
-             kind: &str, retrieval: &'static str) {
+             kind: &str, retrieval: Retrieval) {
         if !line.starts_with(input) || line.len() <= input.len() { return; }
         let method = if task { "task · learned resumption" } else { "similar work" };
         let stored = if saved { "saved " } else { "" };

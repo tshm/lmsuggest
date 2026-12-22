@@ -488,8 +488,8 @@ impl Replay {
             policy_ms = elapsed.as_millis();
             policy_removed = excluded;
             let result = Outcome::new(&options, expected).before(policy_ms, self.budget);
-            if let Some(item) = options.iter().find(|c| c.rank.retrieval != "unused") {
-                self.retrieval[usize::from(matches!(item.rank.retrieval, "embedding" | "both"))] += 1;
+            if let Some(item) = options.iter().find(|c| c.rank.retrieval != Retrieval::Unused) {
+                self.retrieval[usize::from(matches!(item.rank.retrieval, Retrieval::Embedding | Retrieval::Both))] += 1;
             }
             self.work_score.add(&result, remaining, original.before(personal_ms, self.budget).correct());
             self.work_hits.push(result.correct());
