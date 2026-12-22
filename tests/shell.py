@@ -1195,7 +1195,8 @@ def check_import(env, root):
     (home/'.zshrc').write_text('eval "$(lmsuggest init zsh)"\nHISTFILE=$HOME/history\nPROMPT="AS> "\n')
     history = home/'history'
     history.write_bytes(b'echo before\necho bad\xff\necho after\necho multi\\\nbad\xff\\\n'
-                        b'echo omitted\necho \xe6\x83\xb7\xa5\xe6\x83\xbc\xac\necho dangling\x83\necho end\n')
+                        b'echo omitted\necho \xe6\x83\xb7\xa5\xe6\x83\xbc\xac\necho dangling\x83\n'
+                        b'bad\xff\x83\\\necho fragment\nbad\xff\x83|\necho end\n')
     try:
         shell = Shell(env, home)
         shell.close()

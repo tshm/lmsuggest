@@ -200,15 +200,20 @@ impl std::fmt::Display for Rank {
 
 pub(crate) enum HistoryLine {
     Text(String),
-    Invalid { continued: bool },
+    Invalid,
+    Continuation,
 }
 
 // Zsh history can encode a byte as Meta followed by that byte XOR 32.
 // Prefer plain UTF-8 when reading exported history.
 pub(crate) fn history_lines(reader: impl BufRead) -> impl Iterator<Item = std::io::Result<HistoryLine>> {
-    reader.split(b'\n').map(|row| {
+    let mut continued = false;
+    reader.split(b'\n').map(move |row| {
         let mut bytes = row?;
         if bytes.last() == Some(&b'\r') { bytes.pop(); }
+        // A corrupt Meta escape can consume or manufacture a trailing backslash.
+        let skip = continued;
+        continued = bytes.ends_with(b"\\");
         if bytes.contains(&0x83) && std::str::from_utf8(&bytes).is_err() {
             let mut kept = 0;
             let mut meta = false;
@@ -221,23 +226,18 @@ pub(crate) fn history_lines(reader: impl BufRead) -> impl Iterator<Item = std::i
                 meta = false;
                 kept += 1;
             }
-            if meta { return Ok(HistoryLine::Invalid { continued: false }); }
+            if meta { return Ok(HistoryLine::Invalid); }
             bytes.truncate(kept);
         }
         Ok(match String::from_utf8(bytes) {
+            Ok(_) if skip || continued => HistoryLine::Continuation,
             Ok(text) => HistoryLine::Text(text),
-            Err(e) => HistoryLine::Invalid { continued: e.as_bytes().ends_with(b"\\") },
+            Err(_) => HistoryLine::Invalid,
         })
     })
 }
 
-// Both imports and replay skip the entire continued command, not just its first line.
-pub fn history_entry<'a>(row: &'a str, continued: &mut bool) -> Option<(i64, &'a str)> {
-    let skip = *continued;
-    *continued = row.ends_with('\\');
-    if skip || *continued {
-        return None;
-    }
+pub fn history_entry(row: &str) -> Option<(i64, &str)> {
     let (stamp, line) = row
         .strip_prefix(": ")
         .and_then(|v| v.split_once(';'))
@@ -328,18 +328,15 @@ impl Store {
             match std::fs::File::open(path) {
                 Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => {
                     let mut insert = tx.prepare("INSERT INTO history(line,stamp) VALUES(?,?)")?;
-                    let mut continued = false;
                     for row in history_lines(BufReader::new(file)) {
                         match row {
                             Ok(HistoryLine::Text(text)) => {
-                                if let Some((stamp, line)) = history_entry(&text, &mut continued) {
+                                if let Some((stamp, line)) = history_entry(&text) {
                                     insert.execute(params![line, stamp])?;
                                 }
                             }
-                            Ok(HistoryLine::Invalid { continued: next }) => {
-                                invalid = true;
-                                continued = next;
-                            }
+                            Ok(HistoryLine::Invalid) => invalid = true,
+                            Ok(HistoryLine::Continuation) => continue,
                             Err(_) => { failed = true; break; }
                         }
                     }
