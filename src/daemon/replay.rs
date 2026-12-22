@@ -270,6 +270,7 @@ impl ReplayHistory {
         Fast {
             db: &self.db, transfers: &self.transfers,
             root: "", stamp, source: recent.first(), typed: !self.assisted, gap: false,
+            shell_filter: false,
         }
     }
 }

@@ -132,6 +132,19 @@ struct Job {
 }
 const CHOICE_LIMIT: usize = 3;
 
+// Only shells with local exclusions need a round trip. Keep pages bounded even
+// for long history lines; the shell never sends its exclusion patterns.
+const FILTER_PAGE: usize = 12;
+
+#[derive(Default)]
+struct ShellFilter {
+    remaining: VecDeque<Candidate>,
+    kept: Vec<Candidate>,
+    filtered: usize,
+    abstained: bool,
+    prepare: bool,
+}
+
 struct Request {
     id: String,
     input: String,
@@ -140,6 +153,7 @@ struct Request {
     stream: UnixStream,
     lines: Vec<String>,
     alternatives: Vec<String>,
+    filter: Option<ShellFilter>,
     selected: Option<String>,
     revision: usize,
     cycles: usize,
@@ -157,15 +171,48 @@ fn refresh_choices(choices: &mut Vec<Candidate>, alternatives: &[String], select
     // Only pin a manual choice that is still valid in the refreshed context.
     if let Some(line) = selected.as_ref() {
         match choices.iter().position(|c| c.line == *line) {
-            Some(i) if i >= CHOICE_LIMIT => choices.swap(CHOICE_LIMIT - 1, i),
+            Some(i) if i >= CHOICE_LIMIT => choices[CHOICE_LIMIT - 1..=i].rotate_right(1),
             None => *selected = None,
             _ => (),
         }
     }
-    choices.truncate(CHOICE_LIMIT);
 }
 
 impl Request {
+    fn screen(&mut self) -> io::Result<()> {
+        self.revision += 1;
+        let mut page = format!("filter\t{}\t0\t{}\t{}", self.id, self.cycles, self.revision);
+        for c in self.filter.as_ref().unwrap().remaining.iter().take(FILTER_PAGE) {
+            page.push('\t');
+            page.push_str(&c.line);
+        }
+        page.push('\n');
+        (&self.stream).write_all(page.as_bytes())
+    }
+
+    fn display(&mut self, mut choices: Vec<Candidate>, manual: bool, filtered: usize,
+               explanation: &mut Option<Explanation>) -> io::Result<()> {
+        choices.truncate(CHOICE_LIMIT);
+        if !choices.is_empty() || !self.lines.is_empty() {
+            self.deferred = !manual && !choices.is_empty() && !self.lines.is_empty()
+                && (self.deferred || self.tied || self.lines[0] != choices[0].line);
+            self.tied = manual;
+            let kind = if choices.is_empty() { "clear" } else if manual || self.deferred { "tie" } else { "result" };
+            self.send(kind, &choices)?;
+            self.lines = choices.iter().map(|c| c.line.clone()).collect();
+        }
+        // An idle blank prompt or typing the inspection command isn't a new decision.
+        if !self.inspecting() && (!self.input.is_empty() || !self.lines.is_empty()) {
+            let why = explanation.get_or_insert_with(Explanation::default);
+            why.tied = manual;
+            why.deferred = self.deferred;
+            why.filtered = filtered;
+            why.hidden = 0;
+            why.ranks.clear();
+            why.ranks.extend(choices.into_iter().map(|c| c.rank));
+        }
+        Ok(())
+    }
     fn inspecting(&self) -> bool {
         self.input.len() > 1 && "lmsuggest why".starts_with(&self.input)
     }
@@ -689,6 +736,7 @@ impl State {
                     let fast = Fast {
                         db: &self.store, transfers: &self.transfers, root, stamp,
                         source: prior.map(|e| &e.event), typed: prior.is_some_and(|e| e.typed), gap: s.gap,
+                        shell_filter: false,
                     };
                     adapt::observe(&fast, &ctx, &self.patterns, &s.work, line)?;
                 }
@@ -708,6 +756,7 @@ impl State {
                         let fast = Fast {
                             db: &self.store, transfers: &self.transfers, root, stamp,
                             source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: s.gap,
+                            shell_filter: false,
                         };
                         fast.improves(&context, patterns, line)
                     })?;
@@ -722,7 +771,7 @@ impl State {
                             let events = recent_events(&self.recent, sid, root, stamp);
                             let ctx = Context { input, cwd: Some(cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
                             let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
-                                source: last.map(|e| &e.event), typed: true, gap: false };
+                                source: last.map(|e| &e.event), typed: true, gap: false, shell_filter: false };
                             fast.improves(&ctx, &self.patterns, line)
                         })?;
                         if let (Some(rule), Some(worker)) = (proposal, self.worker.as_ref().filter(|_| !model::terllm())) {
@@ -790,6 +839,31 @@ impl State {
                     self.store.feedback(line, false, now())?;
                 }
             }
+            ["filtered", sid, id, revision, lines @ ..] => {
+                let Some(s) = self.sessions.get_mut(*sid) else { return Ok(()) };
+                let Some(r) = &mut s.request else { return Ok(()) };
+                if r.id != *id || r.revision != revision.parse::<usize>()? { return Ok(()) }
+                let Some(filter) = &mut r.filter else { return Ok(()) };
+                if filter.remaining.is_empty() { return Ok(()) }
+                for c in filter.remaining.drain(..FILTER_PAGE.min(filter.remaining.len())) {
+                    if lines.contains(&c.line.as_str()) && filter.kept.len() < CHOICE_LIMIT {
+                        filter.kept.push(c);
+                    }
+                }
+                if filter.kept.len() < CHOICE_LIMIT && !filter.remaining.is_empty() {
+                    r.screen()?;
+                } else {
+                    let page = std::mem::take(filter);
+                    let manual = page.abstained || tied(&page.kept);
+                    r.display(page.kept, manual, page.filtered, &mut s.explanation)?;
+                    if r.more_pending {
+                        r.more_pending = false;
+                        self.predict(sid, true)?;
+                    } else if page.prepare {
+                        self.prepare_selection(sid)?;
+                    }
+                }
+            }
             ["visible", sid, id, revision, lines @ ..] => {
                 let Some(s) = self.sessions.get_mut(*sid) else { return Ok(()) };
                 let (Some(r), Some(why)) = (&s.request, &mut s.explanation) else { return Ok(()) };
@@ -828,13 +902,15 @@ impl State {
                 }
             }
             ["more", sid, id] => {
-                if self.sessions.get(*sid).and_then(|s| s.request.as_ref())
-                    .is_some_and(|r| r.id == *id)
-                {
-                    self.predict(sid, true)?;
+                if let Some(r) = self.sessions.get_mut(*sid).and_then(|s| s.request.as_mut()).filter(|r| r.id == *id) {
+                    if r.filter.as_ref().is_some_and(|f| !f.remaining.is_empty()) {
+                        r.more_pending = true;
+                    } else {
+                        self.predict(sid, true)?;
+                    }
                 }
             }
-            [kind @ ("predict" | "predict-select"), sid, id, cwd, input] => {
+            [kind @ ("predict" | "predict-select" | "predict-filter" | "predict-select-filter"), sid, id, cwd, input] => {
                 let Some(s) = self.sessions.get_mut(*sid) else {
                     return Ok(());
                 };
@@ -857,7 +933,7 @@ impl State {
                     s.request.as_ref().is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input))
                         && line.len() > input.len() && line.starts_with(input)
                 });
-                let select_next = *kind == "predict-select" && !model::terllm();
+                let select_next = kind.starts_with("predict-select") && !model::terllm();
                 let prepared = s.prepared.take().filter(|_| select_next && s.request.as_ref()
                     .is_some_and(|r| r.cwd == *cwd && input.starts_with(&r.input)));
                 let prepare = s.prepare && s.request.is_none() && input.is_empty();
@@ -880,6 +956,7 @@ impl State {
                     stream: conn.try_clone()?,
                     lines: Vec::new(),
                     alternatives: Vec::new(),
+                    filter: kind.ends_with("-filter").then(ShellFilter::default),
                     selected: None,
                     revision: 0,
                     cycles: 0,
@@ -911,6 +988,7 @@ impl State {
         let fast = Fast {
             db: &self.store, transfers: &self.transfers, root, stamp,
             source: last.and_then(|_| events.first()), typed: last.is_some_and(|e| e.typed || e.transfer_only), gap: session.gap,
+            shell_filter: r.filter.is_some(),
         };
         let ctx = Context {
             input: &r.input,
@@ -960,8 +1038,10 @@ impl State {
         }
         // A refresh may invalidate the old prompt, not the user's request for more.
         let more = explicit || r.more_pending;
-        let room = choices.len() < CHOICE_LIMIT && (!explicit || r.lines.len() < CHOICE_LIMIT);
-        let allowed = eligible && room && (more || choices.is_empty());
+        let screening = !explicit && r.filter.is_some() && !choices.is_empty();
+        let room = if explicit && r.filter.is_some() { r.lines.len() < CHOICE_LIMIT }
+            else { choices.len() < CHOICE_LIMIT && (!explicit || r.lines.len() < CHOICE_LIMIT) };
+        let allowed = !screening && eligible && room && (more || choices.is_empty());
         let reuse = allowed && !more && !r.input.is_empty() && session.lookahead.as_ref()
             .is_some_and(|(line, _)| model_allowed(&r.input, &llm(line.clone())));
         let speculative = !allowed && !more && session.prepare && last.is_some_and(|e| e.event.cwd == r.cwd)
@@ -977,7 +1057,7 @@ impl State {
             else { session.idle.mismatch += 1; }
         }
         let mut interactive = false;
-        r.more_pending = allowed && more && self.worker.is_some();
+        r.more_pending = (screening || allowed) && more && self.worker.is_some();
         if let Some(worker) = &self.worker {
             if (allowed || speculative) && !reuse && session.running.is_none() {
                 session.speculative = speculative;
@@ -998,28 +1078,25 @@ impl State {
                 session.running = Some(cancel);
             }
         }
-        // Even identical lines may now have a different explanation or source.
-        if !explicit && (!choices.is_empty() || !r.lines.is_empty()) {
-            r.deferred = !manual && !choices.is_empty() && !r.lines.is_empty()
-                && (r.deferred || r.tied || r.lines[0] != choices[0].line);
-            r.tied = manual;
-            let kind = if manual || r.deferred { "tie" } else if choices.is_empty() { "clear" } else { "result" };
-            r.send(kind, &choices)?;
-            r.lines = choices.iter().map(|c| c.line.clone()).collect();
-        }
-        // An idle blank prompt or typing the inspection command isn't a new decision.
-        if !explicit && !r.inspecting() && (!r.input.is_empty() || !r.lines.is_empty()) {
-            let why = session.explanation.get_or_insert_with(Explanation::default);
-            why.tied = manual;
-            why.deferred = r.deferred;
-            why.filtered = filtered;
-            why.hidden = 0;
-            why.ranks.clear();
-            why.ranks.extend(choices.into_iter().map(|c| c.rank));
+        if !explicit {
+            if let Some(filter) = &mut r.filter {
+                filter.kept.clear();
+                filter.filtered = filtered;
+                filter.prepare = initial && !more;
+                filter.abstained = choices.first().is_some_and(|c| c.rank.selection == Some(Selection::Abstained));
+                filter.remaining = choices.into();
+                if !filter.remaining.is_empty() {
+                    r.screen()?;
+                } else {
+                    r.display(Vec::new(), false, filtered, &mut session.explanation)?;
+                }
+            } else {
+                r.display(choices, manual, filtered, &mut session.explanation)?;
+            }
         }
         if !allowed && !speculative {
             session.invalidate_prediction();
-            if initial {
+            if initial && !screening {
                 self.prepare_selection(sid)?;
                 return Ok(());
             }
@@ -1056,7 +1133,8 @@ impl State {
         let last = self.recent.iter().find(|e| e.sid == sid).filter(|e| e.project == root);
         let ctx = Context { input, cwd: Some(&r.cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
         let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
-            source: last.and_then(|_| events.first()), typed: last.is_some_and(|e| e.typed), gap: s.gap };
+            source: last.and_then(|_| events.first()), typed: last.is_some_and(|e| e.typed), gap: s.gap,
+            shell_filter: r.filter.is_some() };
         let (items, filtered, column) = fast.live_ranking(
             &ctx, &self.patterns, &s.work, self.active.as_ref(), self.trial.as_ref(),
         )?;
@@ -1097,6 +1175,7 @@ struct Fast<'a> {
     source: Option<&'a Event>,
     typed: bool,
     gap: bool,
+    shell_filter: bool,
 }
 
 impl Fast<'_> {
@@ -1121,7 +1200,7 @@ impl Fast<'_> {
     }
 
     fn rank_with(&self, ctx: &Context<'_>, patterns: Option<&Patterns>, trial: Option<&str>, work: Option<&Workflows>) -> Result<(Vec<Candidate>, usize, bool)> {
-        if let Some(mut branches) = predict::branches::candidates(ctx, |c| permitted(ctx.input, c)) {
+        if let Some(mut branches) = predict::branches::candidates(ctx, self.shell_filter, |c| permitted(ctx.input, c)) {
             let filtered = select(&mut branches, ctx.input);
             return Ok((branches, filtered, true));
         }

@@ -247,7 +247,7 @@ lmsuggest eval --synthetic --select
 ローカルモデルに渡す出力を含め、直近の実行文脈は同じ Git worktree 内（Git 管理外では同じディレクトリ内）に限定します。この範囲では別シェルの実行結果も候補に使います。通常のコマンド履歴はプロジェクトをまたいで利用できます。
 Zsh の編集ウィジェットでディレクトリを移動すると、移動前の候補を破棄し、同じ入力のまま移動先で再予測します。
 
-各 Zsh は表示・巡回・採用の前に、完成候補をそのシェルの `HISTORY_IGNORE` と `LMSUGGEST_PRIVATE_COMMANDS` で絞り込みます。既存履歴は削除しません。
+各 Zsh は完成候補にそのシェルの `HISTORY_IGNORE` と `LMSUGGEST_PRIVATE_COMMANDS` を適用し、除外後の順位順に最大3件まで補充します。先頭が同点なら手動で選択します。既存履歴は削除しません。
 `LMSUGGEST_PRIVATE_COMMANDS='cat myprivate'` は通常の別名、`command`、`env`、パイプ内のコマンド名も除外します。同名の引数は対象外です。文字列を実行せずに判定するため、動的なコマンドを扱う前には一時停止してください。
 
 予測処理は端末内で完結します。初回接続時には原則としてZshの履歴を取り込み、予測用のコマンド履歴と統計を `${XDG_STATE_HOME:-$HOME/.local/state}/lmsuggest` に保存します。端末の生の出力や未実行の入力は永続化しません。

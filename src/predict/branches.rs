@@ -14,7 +14,7 @@ fn read(path: &Path, limit: u64) -> io::Result<String> {
     Ok(text)
 }
 
-fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate) -> bool) -> io::Result<Vec<Candidate>> {
+fn scan(git: &Path, base: &str, ctx: &Context<'_>, shell_filter: bool, eligible: impl Fn(&Candidate) -> bool) -> io::Result<Vec<Candidate>> {
     let input = ctx.input;
     let listing = ctx.recent.iter().find(|e| e.same_session && Some(e.cwd.as_str()) == ctx.cwd
         && e.status == 0 && e.command.starts_with("git branch"));
@@ -65,10 +65,11 @@ fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate)
         if name.starts_with(prefix) && name != prefix && !name.starts_with('-') && !name.ends_with(".lock")
             && !occupied.contains(name) {
             let line = format!("{base}{}", quote(name));
-            if line.starts_with(input) && !matches.iter().any(|c: &Candidate| c.line == line) {
+            // A full scan is deduplicated by the ranker. Only early exit needs a distinct count here.
+            if line.starts_with(input) && (shell_filter || !matches.iter().any(|c: &Candidate| c.line == line)) {
                 let listed = listing.is_some_and(|e| e.output.lines().any(|s| s.trim() == name));
                 let position = recent.iter().position(|&branch| branch == name);
-                if position.is_none() && !listed && matches.len() >= 3 { return false; }
+                if !shell_filter && position.is_none() && !listed && matches.len() >= 3 { return false; }
                 let candidate = if let Some(i) = position {
                     found_latest |= i == 0;
                     Candidate::new(line, "Git branch · recent switch".into(), 130. + 1. / (i + 1) as f64)
@@ -78,7 +79,7 @@ fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate)
                 if eligible(&candidate) { matches.push(candidate); }
             }
         }
-        matches.len() >= 3 && (found_latest
+        !shell_filter && matches.len() >= 3 && (found_latest
             || (recent.is_empty() && (listing.is_none() || matches.iter().filter(|c| c.rank.score > 90.).count() >= 2)))
     };
     let heads = common.join("refs/heads");
@@ -127,9 +128,9 @@ fn scan(git: &Path, base: &str, ctx: &Context<'_>, eligible: impl Fn(&Candidate)
     Ok(matches)
 }
 
-pub fn candidates(ctx: &Context<'_>, eligible: impl Fn(&Candidate) -> bool) -> Option<Vec<Candidate>> {
+pub fn candidates(ctx: &Context<'_>, shell_filter: bool, eligible: impl Fn(&Candidate) -> bool) -> Option<Vec<Candidate>> {
     let base = ["git switch ", "git checkout "].into_iter().find(|b| ctx.input.starts_with(b))?;
     if ctx.input[base.len()..].starts_with('-') || ctx.input[base.len()..].contains(' ') { return None; }
     let git = Path::new(ctx.cwd?).ancestors().map(|p| p.join(".git")).find(|p| p.exists());
-    Some(git.and_then(|path| scan(&path, base, ctx, eligible).ok()).unwrap_or_default())
+    Some(git.and_then(|path| scan(&path, base, ctx, shell_filter, eligible).ok()).unwrap_or_default())
 }

@@ -1547,6 +1547,66 @@ def check_transfer(shell):
     shell.run('\x15')
 
 
+def check_refill(env, root):
+    env = dict(env, LMSUGGEST_HOME=str(root/'refill-state'), LMSUGGEST_NO_PTY='1')
+    # Equal timestamps keep ties deterministic even across a wall-clock second.
+    home = root/'refill'
+    home.mkdir()
+    env = dict(env, HOME=str(home), ZDOTDIR=str(home))
+    (home/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
+    (home/'.zshrc').write_text('source "$HOME/../.zshrc"\n')
+    (home/'history').write_text(''.join(f'echo tied-refill-{name}\n' for name in ('alpha', 'beta', 'gamma', 'delta'))
+                                + ''.join(f'echo page-{i:02}\n' for i in range(14)))
+    plain = Shell(env, root)
+    try:
+        for count, name in enumerate(('last', 'keep', 'hide-c', 'hide-b', 'hide-a'), 1):
+            for _ in range(count):
+                plain.run('echo refill-' + name)
+        for count, line in enumerate(('print public-fourth', 'printf third', 'printf second', 'printf first'), 1):
+            for _ in range(count):
+                plain.run(line)
+    finally:
+        plain.close()
+    shell = Shell(dict(env, HISTORY_IGNORE='echo refill-*?', LMSUGGEST_STATS='1'), root)
+    try:
+        check_excluded(shell, b'echo refill-')
+        assert b'No eligible candidates' in shell.run('lmsuggest why')
+        assert b'No displays' in cli(env, 'stats').stdout
+        shell.run("HISTORY_IGNORE='echo refill-hide-*'")
+        shell.type(b'echo refill-')
+        shell.wait_for(b'keep')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'last')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'keep')
+        why = shell.run('\x15lmsuggest why')
+        assert b'#2 ' in why and b'#3 ' not in why, why
+        shell.run("HISTORY_IGNORE='echo refill-hide-[ab]'")
+        shell.type(b'echo refill-')
+        shell.wait_for(b'hide-c')
+        for expected in (b'keep', b'last', b'hide-c'):
+            shell.type(b'\x18\x0e')
+            shell.wait_for(expected)
+        shell.run("\x15HISTORY_IGNORE='echo tied-refill-alpha'")
+        shell.type(b'echo tied-refill-')
+        shell.wait_for(b'echo tied-refill-')
+        time.sleep(.05)
+        inspect(shell, b'buffer=<echo tied-refill-> ghost=<>')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'beta')
+        shell.run("\x15LMSUGGEST_PRIVATE_COMMANDS=printf")
+        shell.type(b'prin')
+        shell.wait_for(b'public-fourth')
+        why = shell.run('\x15lmsuggest why')
+        assert b'#1 ' in why and b'#2 ' not in why, why
+        shell.run("HISTORY_IGNORE='echo page-(0?|1[0-2])'")
+        shell.type(b'echo page-')
+        shell.wait_for(b'13')
+    finally:
+        shell.close()
+        cli(env, 'stop')
+
+
 def check_refresh(env, root):
     root.mkdir()
     env = dict(env, HOME=str(root), ZDOTDIR=str(root), LMSUGGEST_HOME=str(root/'state'),
@@ -2137,6 +2197,7 @@ zle -N zle-line-pre-redraw track_redraw
         check_adapter(env, root)
         check_preferences(env, root)
         check_private(env, root)
+        check_refill(env, root)
         print('Zsh PTY, output, SSH, word/full accept, pause/restart, clear, fallback and multiplexer titles: PASS')
     finally:
         if (state/'daemon.sock').exists():

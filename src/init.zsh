@@ -288,11 +288,10 @@ _as_refresh() {
       _AS_PREFIX=$BUFFER
       _AS_IGNORE=${HISTORY_IGNORE-} _AS_PRIVATE=${LMSUGGEST_PRIVATE_COMMANDS-}
       (( _AS_TRACK )) && _AS_STARTED=$EPOCHREALTIME _AS_ABANDON=1
-      if [[ ${LMSUGGEST_SELECT-0} == 1 ]]; then
-        _as_send predict-select $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"
-      else
-        _as_send predict $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"
-      fi
+      local request=predict
+      [[ ${LMSUGGEST_SELECT-0} != 1 ]] || request=predict-select
+      [[ -z $_AS_IGNORE$_AS_PRIVATE ]] || request+=-filter
+      _as_send "$request" $_AS_SESSION $_AS_ID "$_AS_CWD" "$BUFFER"
     else
       _as_send cancel $_AS_SESSION
     fi
@@ -339,6 +338,14 @@ _as_read() {
     [[ $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX && $PWD == "$_AS_PWD" ]] || continue
     # A batch sent before our latest cycle is superseded by the reconciled list.
     [[ $f[4] == $_AS_MANUAL ]] || continue
+    if [[ $f[1] == filter ]]; then
+      local -a allowed=()
+      for (( j=6; j <= $#f && $#allowed < 3; ++j )); do
+        _as_allowed "$f[j]" && allowed+=("$f[j]")
+      done
+      _as_send filtered $_AS_SESSION $_AS_ID "$f[5]" "${allowed[@]}"
+      continue
+    fi
     _AS_REVISION=$f[5]
     case $f[1] in
       result|tie|clear)
