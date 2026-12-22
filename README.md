@@ -88,13 +88,19 @@ The LLM rows check files in your current environment and report whether the runn
 When the top suggestions tie, nothing appears automatically. Type more to narrow the choices or use the cycle shortcut. Tab completion is unchanged.
 
 After a successful `build` or `package` operation reports one archive with `Artifact written to …` or `Artifact: …`, `tar -tf ` and `unzip -l ` can complete its path in the same directory. The archive must exist inside that directory.
-When history and context have no match, a unique prefix of at least two letters can complete a read-only Git subcommand, such as `git sta` → `git status`.
+When no history or context match survives shell exclusions, a unique prefix of at least two letters can complete a read-only Git subcommand, such as `git sta` → `git status`. The same exclusions apply to the fallback.
 `git switch ` and `git checkout ` complete local branches, including packed and nested names, from subdirectories and linked worktrees. Narrow ambiguous names by typing a prefix.
 Branches in use by any worktree are skipped. Recent successful switches in the same directory take priority. In subdirectories, `git add` converts porcelain v1 and v2 paths to local paths and skips ambiguous short output. For `git status --porcelain=v2`, only unstaged changes to ordinary files and untracked paths are used, not rename or conflict records.
 
 `cd` and `git add` preserve typed quotes and escaped spaces. `Ctrl+→` accepts one shell argument, including spaces inside it, without executing the command.
 
 After `git status` or `git st`, type `git add ` in the same directory. With captured status output, lmsuggest offers the first modified or untracked path. Cycle to `git add .` or another path with `Ctrl+X` then `Ctrl+N`.
+
+`git add` recognizes English and Japanese long status output. Short and porcelain v1 paths can end in a literal colon.
+
+Command names reflect alias and `PATH` changes at the next prompt. Run `rehash` after adding or removing executables in an existing directory. Only names, not alias definitions or `PATH` values, are shared with the daemon for completion.
+
+After `ssh -p 2222 -l alice staging uptime`, typing `ssh-copy-id ` can complete `-p 2222 alice@staging`. Remote commands are not carried over.
 
 ### Reuse an argument from the previous command
 
