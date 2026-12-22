@@ -963,8 +963,11 @@ def check_work(env, root):
     for method in (b'structure', b'embedding', b'fallback'):
         assert b'\tsequence:' + method + b'\tcontrol\t' in by_day, by_day
     assert b'feature/' not in by_day and b'green' not in by_day and str(root).encode() not in by_day
-    env = dict(env, LMSUGGEST_WORK='both', LMSUGGEST_VECTORS=str(vectors), LMSUGGEST_NO_PTY='1',
-               LMSUGGEST_HOME=str(root/'work-state'))
+    # A new daemon imports HISTFILE; don't seed it with the green acceptance above.
+    home = root/'work-home'
+    home.mkdir()
+    env = dict(env, HOME=str(home), LMSUGGEST_WORK='both', LMSUGGEST_VECTORS=str(vectors),
+               LMSUGGEST_NO_PTY='1', LMSUGGEST_HOME=str(root/'work-state'))
     shell = Shell(env, root)
     try:
         for name in ['blue', 'pink']:
@@ -988,8 +991,10 @@ def check_work(env, root):
         shell.run('true examine logs')
         shell.type(b'print rerun gr')
         shell.wait_for(b'rerun gr')
-        inspect(shell, b'ghost=<>')
-        shell.type(b'\x15')
+        inspect(shell, b'buffer=<print rerun gr> ghost=<>')
+        # An empty screen alone can precede the daemon's decision.
+        why = shell.run('\x15lmsuggest why')
+        assert b'No eligible candidates.' in why, why
         for kind, suite in [('debug', 'quick'), ('release', 'full')]:
             for name in ['leo', 'virgo']:
                 shell.run(f'true mode {kind}')
@@ -1595,7 +1600,8 @@ def check_transfer(shell):
     for prefix, suffix in [("python 'my ", "日本'\\''s.py'"), ('python "my ', "日本's.py\""),
                            ("python my\\", " '日本'\\''s.py'"), ("python my\\ ", "'日本'\\''s.py'")]:
         shell.type(prefix.encode())
-        shell.wait_for(suffix.encode())
+        # Adjacent cases render identical text but split it at different cursors.
+        shell.wait_for(f'buffer=<{prefix}> ghost=<{suffix}>'.encode())
         shell.type(b'\x1b[C')
         shell.wait_for(suffix.encode())
         inspect(shell, f'buffer=<{prefix}{suffix}> ghost=<>'.encode())
@@ -2223,7 +2229,7 @@ zle -N _as_more inspect_more
 # Observe a completed response without sleeping or pressing a key to reveal it.
 function inspect_output_choices {
   _as_read "$@"
-  if [[ $BUFFER == (docker|fleet)' '* && $#_AS_LINES -gt 0 ]]; then inspect_line; fi
+  if [[ $BUFFER == (docker|fleet|python)' '* && $#_AS_LINES -gt 0 ]]; then inspect_line; fi
 }
 zle -N .lmsuggest-read inspect_output_choices
 function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
