@@ -668,6 +668,20 @@ fn speculative_work_yields_to_interactive_requests_in_another_shell() {
 }
 
 #[test]
+fn live_single_field_expires_even_without_an_intervening_command() {
+    let mut state = test_state("expired-field");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    permitted_message(&mut state, &conn, &["finish", "s", "1", "/", "0", "orbit publish", "typed"]);
+    state.message(&conn, &["capture", "s", "1", r#""{\"revision\":\"nebula-31\"}""#]).unwrap();
+    state.message(&conn, &["predict", "s", "1", "/", "orbit verify "]).unwrap();
+    assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines, ["orbit verify nebula-31"]);
+    state.recent[0].stamp = now() - 301;
+    state.message(&conn, &["predict", "s", "2", "/", "orbit verify "]).unwrap();
+    assert!(state.sessions["s"].request.as_ref().unwrap().lines.is_empty());
+}
+
+#[test]
 fn completed_lookahead_survives_only_compatible_edits() {
     let mut state = test_state("cache");
     let (conn, _peer) = UnixStream::pair().unwrap();

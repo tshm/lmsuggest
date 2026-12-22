@@ -845,7 +845,7 @@ impl State {
             .filter(|e| e.project == root);
         let fast = Fast {
             db: &self.store, transfers: &self.transfers, root, stamp,
-            source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed || e.transfer_only), gap: session.gap,
+            source: last.and_then(|_| events.first()), typed: last.is_some_and(|e| e.typed || e.transfer_only), gap: session.gap,
         };
         let ctx = Context {
             input: &r.input,
@@ -972,7 +972,7 @@ impl State {
         let last = self.recent.iter().find(|e| e.sid == sid).filter(|e| e.project == root);
         let ctx = Context { input, cwd: Some(&r.cwd), recent: &events, aliases: &s.aliases, commands: &s.commands };
         let fast = Fast { db: &self.store, transfers: &self.transfers, root, stamp,
-            source: last.map(|e| &e.event), typed: last.is_some_and(|e| e.typed), gap: s.gap };
+            source: last.and_then(|_| events.first()), typed: last.is_some_and(|e| e.typed), gap: s.gap };
         let (items, filtered, column) = fast.live_ranking(
             &ctx, &self.patterns, &s.work, self.active.as_ref(), self.trial.as_ref(),
         )?;
