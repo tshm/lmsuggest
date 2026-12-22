@@ -38,9 +38,21 @@ struct PathPrefix<'a> {
 
 impl<'a> PathPrefix<'a> {
     fn parse(raw: &'a str) -> Option<Self> {
+        // shlex does not model Zsh globbing, brace or filename expansion.
+        if raw.contains(['{', '}', '*', '?', '[', '~', '=', '(', ')', '^']) { return None; }
+        if let Some(before) = raw.strip_suffix('\\') {
+            let mut prefix = Self::parse_plain(before)?;
+            if !prefix.close.is_empty() { return None; }
+            prefix.raw = raw;
+            prefix.close = "\\";
+            return Some(prefix);
+        }
+        Self::parse_plain(raw)
+    }
+
+    fn parse_plain(raw: &'a str) -> Option<Self> {
         if raw.is_empty() { return Some(Self { raw, value: String::new(), close: "" }); }
-        let endings: &[&str] = if raw.ends_with('\\') { &[" "] } else { &["", "'", "\""] };
-        for &close in endings {
+        for close in ["", "'", "\""] {
             let Some(mut words) = shlex::split(&format!("{raw}{close}")) else { continue };
             if words.len() != 1 { return None; }
             return Some(Self { raw, value: words.pop()?, close });
@@ -49,13 +61,20 @@ impl<'a> PathPrefix<'a> {
     }
 
     fn complete(&self, path: &str) -> Option<String> {
-        let rest = path.strip_prefix(&self.value)?;
+        let mut rest = path.strip_prefix(&self.value)?;
+        if crate::sensitive(path) { return None; }
+        let escaped = if self.close == "\\" {
+            if !rest.starts_with([' ', '\'', '"']) { return None; }
+            let (first, tail) = rest.split_at(1);
+            rest = tail;
+            first
+        } else { "" };
         let suffix = match self.close {
             "'" => format!("{}'", rest.replace('\'', "'\\''")),
             "\"" => format!("{}\"", rest.replace('"', "\\\"")),
             _ => quote(rest),
         };
-        let arg = format!("{}{}{suffix}", self.raw, if self.close == " " { " " } else { "" });
+        let arg = format!("{}{escaped}{suffix}", self.raw);
         (shlex::split(&arg)?.as_slice() == [path]).then_some(arg)
     }
 }

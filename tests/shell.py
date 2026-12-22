@@ -1129,7 +1129,8 @@ def check_paths(env, root):
     try:
         for prefix, suffix in [('cd my', "' 日本/'"), ("cd 'my ", "日本/'"),
                                ('cd "my ', '日本/"'), ('cd my\\', ' 日本/'),
-                               ('cd my\\ ', '日本/'), ("cd 'it", "'\\''s here/'")]:
+                               ('cd my\\ ', '日本/'), ("cd 'it", "'\\''s here/'"),
+                               ('cd it\\', "''s here/'")]:
             shell.type(prefix.encode())
             shell.wait_for(suffix.encode())
             shell.type(b'\x1b[C')

@@ -278,6 +278,8 @@ fn git_add_uses_unstaged_status_paths() {
     assert_eq!(predict("7", "git status", r#"?? "my \346\226\207\".txt""#, "git add my\\ "),
         ["git add my\\ '文\".txt'"]);
     assert!(predict("8", "git status", r#"?? "my \044bad""#, "git add my\\ ").is_empty());
+    assert!(predict("9", "git status", "?? {a,b}.txt", "git add {a,b}").is_empty());
+    assert!(predict("10", "git status", r#"?? "se\143ret file""#, "git add se").is_empty());
 }
 
 #[test]
