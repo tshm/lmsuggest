@@ -80,7 +80,9 @@ def check_private(env, root):
     commands = ['cat /dev/null', 'command cat /dev/null', 'env -u LANG X=1 cat /dev/null',
                 'env -iu LANG cat /dev/null', 'echo hi | cat', 'viewfile /dev/null',
                 'sudo -nu root -- cat /dev/null', 'time sudo --user=root env cat /dev/null',
-                'command time -f fmt cat /dev/null', 'sudo -n viewfile /dev/null']
+                'command time -f fmt cat /dev/null', 'sudo -n viewfile /dev/null',
+                "env -- 'X=1' cat /dev/null", "sudo 'LANG=C' cat /dev/null",
+                'sudo -u 2>/dev/null root cat /dev/null']
     plain = Shell(env, root)
     try:
         plain.run('function sudo { :; }')
@@ -101,8 +103,8 @@ def check_private(env, root):
         restricted.type(b'command -v ca')
         restricted.wait_for(b'cat')
         restricted.run('\x15')
-        restricted.run('sudo -u cat echo cat visible-wrapper-argument')
-        restricted.type(b'sudo -u cat echo cat visible-')
+        restricted.run('sudo -i -u cat echo cat visible-wrapper-argument')
+        restricted.type(b'sudo -i -u cat echo cat visible-')
         restricted.wait_for(b'wrapper-argument')
         restricted.run('\x15')
         restricted.run('echo cat visible-argument')

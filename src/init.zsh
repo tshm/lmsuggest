@@ -75,11 +75,11 @@ _as_public_commands() {
   skip=( "${(@Q)${(z)LMSUGGEST_PRIVATE_COMMANDS}}" )
   words=( ${(z)1} )
   local raw cmd wrapper='' previous=''
-  local -i i expect=1 expansions=0
+  local -i i expect=1 expansions=0 operand=0
   for (( i=1; i <= $#words; ++i )); do
     raw=$words[i]
     case $raw in
-      '|'|'|&'|'||'|'&&'|';'|'&'|'('|'{' ) expect=1 wrapper='' previous=''; continue;;
+      '|'|'|&'|'||'|'&&'|';'|'&'|'('|'{' ) expect=1 operand=0 wrapper='' previous=''; continue;;
     esac
     (( expect )) || continue
     # Zsh splits a leading redirection (including its fd) from its target.
@@ -87,28 +87,31 @@ _as_public_commands() {
       (( ++i ))
       continue
     fi
+    # Redirections can occur between an option and its operand.
+    if (( operand )); then operand=0; continue; fi
     cmd=${(Q)raw}
+    if [[ $wrapper == (sudo|env|assignments) && $cmd == [A-Za-z_]*=* ]]; then continue; fi
     if [[ -n $wrapper && $cmd == -- ]]; then
-      wrapper=''
+      if [[ $wrapper == (sudo|env) ]]; then wrapper=assignments; else wrapper=''; fi
       continue
     fi
     if [[ $wrapper == env ]]; then
       case $cmd in
-        -[i0v]#[uCa]|--unset|--chdir|--argv0) (( ++i )); continue;;
+        -[i0v]#[uCa]|--unset|--chdir|--argv0) operand=1; continue;;
         -[i0v]#S*|--split-string|--split-string=*) return 1;;
         -*|*=*) continue;;
       esac
     elif [[ $wrapper == sudo && $cmd == -* ]]; then
       case $cmd in
-        -[ABbEHknNPSs]#[CDgpRrTtuU]|--chdir|--chroot|--close-from|--command-timeout|--group|--other-user|--prompt|--role|--type|--user)
-          (( ++i ));;
-        -[ABbEHknNPSs]##|-[ABbEHknNPSs]#[CDgpRrTtuU]?*|--*=*|--askpass|--background|--bell|--non-interactive|--preserve-env|--preserve-groups|--reset-timestamp|--set-home|--stdin) ;;
+        -[ABbEHiknNPSs]#[CDgpRrTtuU]|--chdir|--chroot|--close-from|--command-timeout|--group|--other-user|--prompt|--role|--type|--user)
+          operand=1;;
+        -[ABbEHiknNPSs]##|-[ABbEHiknNPSs]#[CDgpRrTtuU]?*|--*=*|--askpass|--background|--bell|--login|--non-interactive|--preserve-env|--preserve-groups|--reset-timestamp|--set-home|--stdin) ;;
         *) return 1;;
       esac
       continue
     elif [[ $wrapper == time && $cmd == -* ]]; then
       case $cmd in
-        -[apqv]#[fo]|--format|--output) (( ++i ));;
+        -[apqv]#[fo]|--format|--output) operand=1;;
         -[apqv]##|-[apqv]#[fo]?*|--format=*|--output=*|--append|--portability|--quiet|--verbose) ;;
         *) return 1;;
       esac
