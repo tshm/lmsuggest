@@ -1241,6 +1241,30 @@ def check_branches(env, root):
     sub.mkdir()
     shell = Shell(env, sub)
     try:
+        shell.run("function scope { print -l ID job-$2; }")
+        shell.run('scope list local')
+        shell.run('cd ..')
+        shell.type(b'scope logs job-')
+        shell.wait_for(b'local')
+        peer = Shell(env, sub)
+        try:
+            peer.type(b'scope logs job-')
+            peer.wait_for(b'local')
+        finally:
+            peer.close()
+        subprocess.run(['git', 'init', '-q', root/'unrelated'], env=env, check=True)
+        for other in (repo, root/'occupied', root/'unrelated', root):
+            shell.run('\x15cd ' + str(other))
+            shell.type(b'scope logs job-l')
+            shell.wait_for(b'job-l')
+            time.sleep(.05)
+            inspect(shell, b'buffer=<scope logs job-l> ghost=<>')
+            shell.run('\x15scope list foreign')
+            shell.run('cd ' + str(sub))
+            shell.type(b'scope logs job-')
+            shell.wait_for(b'local')
+            inspect(shell, b'buffer=<scope logs job-> ghost=<local>')
+        shell.run('\x15')
         for command, tail in [(b'git switch feature/logi', b'n'), (b'git checkout feature/logo', b'ut')]:
             shell.type(command)
             shell.wait_for(command + tail)

@@ -734,7 +734,8 @@ impl State {
                     choice.zip(edit.first()).and_then(|(choice, original)| choice.comparison(root, line, origin, original))
                 };
                 self.store.record(&event, root, previous, stamp, Some(origin), preference)?;
-                let prior_events = self.recent.iter().filter(|e| e.sid == *sid).map(|e| &e.event);
+                let prior_events = self.recent.iter().filter(|e| e.sid == *sid)
+                    .take_while(|e| e.project == root).map(|e| &e.event);
                 s.work.advance(&self.store, root, &event, typed, prior_events)?;
                 let contiguous = !s.gap;
                 s.gap = !eligible;
@@ -1072,7 +1073,7 @@ impl State {
 fn recent_events(recent: &VecDeque<Observed>, sid: &str, root: &str, stamp: u64) -> Vec<Event> {
     let mut events = Vec::new();
     for same in [true, false] {
-        for e in recent.iter().filter(|e| (e.sid == sid) == same && (same || e.project == root)).take(24) {
+        for e in recent.iter().filter(|e| (e.sid == sid) == same && e.project == root).take(24) {
             let mut event = e.event.clone();
             event.age = stamp.saturating_sub(e.stamp);
             event.same_session = same;

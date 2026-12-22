@@ -214,6 +214,24 @@ fn permitted_message(state: &mut State, conn: &UnixStream, fields: &[&str]) {
 }
 
 #[test]
+fn inference_does_not_follow_the_shell_into_an_unrelated_directory() {
+    let mut state = test_state("scope");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let (tx, rx) = mpsc::channel();
+    state.worker = Some(tx);
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    state.message(&conn, &["capture", "s", "1", r#""ID\nremote-123""#]).unwrap();
+    permitted_message(&mut state, &conn, &["finish", "s", "1", "/one", "0", "inventory list", "typed"]);
+    for (cwd, local) in [("/two", false), ("/one", true)] {
+        state.message(&conn, &["predict", "s", "2", cwd, "inspect pending"]).unwrap();
+        let Work::Predict(job) = rx.try_recv().unwrap() else { panic!() };
+        assert_eq!(job.prompt.contains("remote-123"), local);
+        state.message(&conn, &["predict", "s", "3", cwd, "inventory li"]).unwrap();
+        assert_eq!(state.sessions["s"].request.as_ref().unwrap().lines, ["inventory list"]);
+    }
+}
+
+#[test]
 fn clear_discards_in_flight_executions_but_not_later_history() {
     let mut state = test_state("clear-running");
     let (conn, _peer) = UnixStream::pair().unwrap();
