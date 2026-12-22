@@ -184,7 +184,7 @@ With no model and a 500 ms simulated deadline, `eval --challenge dev` improved f
 
 `cargo test --release --locked --bin lmsuggest structured_replay -- --nocapture` measures one fast ranking per isolated case. Cold JSON and label: 2/2 top three, zero wrong, 120 and 105 µs. After two successful distinct examples, JSON and reordered table: 2/2 top three, zero wrong, 83 and 77 µs. In challenge-v1 without a model, orbit and ticket became first hits: development 2/3 and test 5/9, zero wrong on both, 13 and 33 net keys. These small fixed samples do not measure adoption.
 
-A single flat JSON record with one safe scalar field can suggest a value on a matching tool operation. Multiple fields or records require a confirmed key mapping. Arrays must have consistent keys; nested data and malformed JSON do not supply fields. JSON field selectors are hashed separately from table headings.
+A single flat JSON record with one safe scalar field can suggest a value on a matching tool operation. Learning requires flat records with consistent keys. Once confirmed, the mapped key must appear exactly once per record, but unrelated fields may vary or contain nested data. Malformed JSON supplies no fields. JSON field selectors are hashed separately from table headings.
 
 ## Paired generation and selection
 

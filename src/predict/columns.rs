@@ -92,6 +92,15 @@ pub(super) fn json_output(text: &str) -> bool {
     text.trim_start().starts_with(['{', '['])
 }
 
+fn json_scalar(value: serde_json::Value) -> Option<String> {
+    let text = match value {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Number(n) if n.is_u64() => n.to_string(),
+        _ => return None,
+    };
+    field_value(&text).then_some(text)
+}
+
 // Validate the entire capture before exposing any cell. Retain duplicates
 // during learning: a repeated argument cannot identify a unique cell.
 fn json_rows(text: &str) -> Option<Vec<(String, String)>> {
@@ -112,13 +121,8 @@ fn json_rows(text: &str) -> Option<Vec<(String, String)>> {
     for record in records {
         let Value::Object(fields) = record else { return None };
         for (key, value) in fields {
-            let value = match value {
-                Value::String(s) => s,
-                Value::Number(n) if n.is_u64() => n.to_string(),
-                _ => return None,
-            };
-            if !field_name(&key) || !field_value(&value) { return None; }
-            cells.push((key, value));
+            if !field_name(&key) { return None; }
+            cells.push((key, json_scalar(value)?));
         }
     }
     Some(cells)
@@ -157,11 +161,7 @@ impl<'de> Visitor<'de> for &mut Projection<'_> {
                 continue;
             }
             if cell.is_some() { return Err(A::Error::custom("duplicate mapped field")); }
-            let value = match map.next_value::<serde_json::Value>()? {
-                serde_json::Value::String(s) if field_value(&s) => s,
-                serde_json::Value::Number(n) if n.is_u64() => n.to_string(),
-                _ => return Err(A::Error::custom("invalid mapped field")),
-            };
+            let value = json_scalar(map.next_value()?).ok_or_else(|| A::Error::custom("invalid mapped field"))?;
             cell = Some((key, value));
         }
         self.rows.push(cell.ok_or_else(|| A::Error::custom("missing mapped field"))?);
