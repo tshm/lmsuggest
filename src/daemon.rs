@@ -146,7 +146,7 @@ struct ShellFilter {
     abstained: bool,
     prepare: bool,
     queued_more: bool,
-    try_git: bool,
+    git_verb: Option<&'static str>,
 }
 
 struct Request {
@@ -871,10 +871,12 @@ impl State {
                         filter.remaining.clear();
                     }
                 }
-                if filter.remaining.is_empty() && filter.kept.is_empty() && std::mem::take(&mut filter.try_git) {
-                    if let Some(verb) = git_fallback(&self.store, &r.input, now())?
-                        .filter(|c| c.rank.score > 0. && permitted(&r.input, c)) {
-                        filter.remaining.push_back(verb);
+                if filter.remaining.is_empty() && filter.kept.is_empty() {
+                    if let Some(verb) = filter.git_verb.take() {
+                        let candidate = git_fallback(&self.store, verb, now())?;
+                        if candidate.rank.score > 0. && permitted(&r.input, &candidate) {
+                            filter.remaining.push_back(candidate);
+                        }
                     }
                 }
                 if !filter.remaining.is_empty() {
@@ -1122,7 +1124,8 @@ impl State {
                 filter.filtered = filtered;
                 filter.prepare = initial && !more;
                 filter.queued_more = screening && more;
-                filter.try_git = !from_column && r.input.starts_with("git ");
+                filter.git_verb = predict::git_verb(&r.input).filter(|verb| !from_column
+                    && !choices.iter().any(|c| c.line.strip_prefix("git ") == Some(*verb)));
                 filter.abstained = choices.first().is_some_and(|c| c.rank.selection == Some(Selection::Abstained));
                 filter.remaining = choices.into();
                 if !filter.remaining.is_empty() {
@@ -1283,7 +1286,9 @@ impl Fast<'_> {
             }
             self.db.rank(&mut items, ctx.input, self.root, previous, self.stamp)?;
             if items.is_empty() {
-                items.extend(git_fallback(self.db, ctx.input, self.stamp)?);
+                if let Some(verb) = predict::git_verb(ctx.input) {
+                    items.push(git_fallback(self.db, verb, self.stamp)?);
+                }
             }
             items
         };
@@ -1300,10 +1305,10 @@ impl Fast<'_> {
     }
 }
 
-fn git_fallback(db: &Store, input: &str, stamp: u64) -> Result<Option<Candidate>> {
-    let Some(mut verb) = predict::git_verb(input) else { return Ok(None) };
-    db.apply_feedback(&mut verb, stamp)?;
-    Ok(Some(verb))
+fn git_fallback(db: &Store, verb: &str, stamp: u64) -> Result<Candidate> {
+    let mut candidate = Candidate::new(format!("git {verb}"), "read-only Git subcommand".into(), 1.);
+    db.apply_feedback(&mut candidate, stamp)?;
+    Ok(candidate)
 }
 
 fn debounce(input: &str) -> u64 {
