@@ -143,6 +143,7 @@ struct ShellFilter {
     filtered: usize,
     abstained: bool,
     prepare: bool,
+    queued_more: bool,
 }
 
 struct Request {
@@ -162,22 +163,6 @@ struct Request {
     deferred: bool,
 }
 
-fn refresh_choices(choices: &mut Vec<Candidate>, alternatives: &[String], selected: &mut Option<String>) {
-    for line in alternatives {
-        if !choices.iter().any(|c| c.line == *line) {
-            choices.push(llm(line.clone()));
-        }
-    }
-    // Only pin a manual choice that is still valid in the refreshed context.
-    if let Some(line) = selected.as_ref() {
-        match choices.iter().position(|c| c.line == *line) {
-            Some(i) if i >= CHOICE_LIMIT => choices[CHOICE_LIMIT - 1..=i].rotate_right(1),
-            None => *selected = None,
-            _ => (),
-        }
-    }
-}
-
 impl Request {
     fn screen(&mut self) -> io::Result<()> {
         self.revision += 1;
@@ -192,6 +177,14 @@ impl Request {
 
     fn display(&mut self, mut choices: Vec<Candidate>, manual: bool, filtered: usize,
                explanation: &mut Option<Explanation>) -> io::Result<()> {
+        // Pin only if the selection would fall out of the eligible top three.
+        if let Some(line) = &self.selected {
+            match choices.iter().position(|c| c.line == *line) {
+                Some(i) if i >= CHOICE_LIMIT => choices.swap(CHOICE_LIMIT - 1, i),
+                None => self.selected = None,
+                _ => (),
+            }
+        }
         choices.truncate(CHOICE_LIMIT);
         if !choices.is_empty() || !self.lines.is_empty() {
             self.deferred = !manual && !choices.is_empty() && !self.lines.is_empty()
@@ -846,18 +839,30 @@ impl State {
                 let Some(filter) = &mut r.filter else { return Ok(()) };
                 if filter.remaining.is_empty() { return Ok(()) }
                 for c in filter.remaining.drain(..FILTER_PAGE.min(filter.remaining.len())) {
-                    if lines.contains(&c.line.as_str()) && filter.kept.len() < CHOICE_LIMIT {
+                    if lines.contains(&c.line.as_str()) && (filter.kept.len() < CHOICE_LIMIT
+                        || r.selected.as_ref() == Some(&c.line)) {
                         filter.kept.push(c);
                     }
                 }
-                if filter.kept.len() < CHOICE_LIMIT && !filter.remaining.is_empty() {
+                if filter.kept.len() >= CHOICE_LIMIT {
+                    // Only a previously selected command can still affect this list.
+                    if let Some(i) = filter.remaining.iter().position(|c| Some(&c.line) == r.selected.as_ref()) {
+                        filter.remaining.swap(0, i);
+                        filter.remaining.truncate(1);
+                    } else {
+                        filter.remaining.clear();
+                    }
+                }
+                if !filter.remaining.is_empty() {
                     r.screen()?;
                 } else {
-                    let page = std::mem::take(filter);
+                    let mut page = std::mem::take(filter);
+                    if let Some(first) = page.kept.first_mut().filter(|_| page.abstained) {
+                        first.rank.selection = Some(Selection::Abstained);
+                    }
                     let manual = page.abstained || tied(&page.kept);
                     r.display(page.kept, manual, page.filtered, &mut s.explanation)?;
-                    if r.more_pending {
-                        r.more_pending = false;
+                    if page.queued_more {
                         self.predict(sid, true)?;
                     } else if page.prepare {
                         self.prepare_selection(sid)?;
@@ -903,8 +908,8 @@ impl State {
             }
             ["more", sid, id] => {
                 if let Some(r) = self.sessions.get_mut(*sid).and_then(|s| s.request.as_mut()).filter(|r| r.id == *id) {
-                    if r.filter.as_ref().is_some_and(|f| !f.remaining.is_empty()) {
-                        r.more_pending = true;
+                    if let Some(filter) = r.filter.as_mut().filter(|f| !f.remaining.is_empty()) {
+                        filter.queued_more = true;
                     } else {
                         self.predict(sid, true)?;
                     }
@@ -1034,10 +1039,14 @@ impl State {
             if !eligible {
                 r.alternatives.clear();
             }
-            refresh_choices(&mut choices, &r.alternatives, &mut r.selected);
+            for line in &r.alternatives {
+                if !choices.iter().any(|c| c.line == *line) {
+                    choices.push(llm(line.clone()));
+                }
+            }
         }
         // A refresh may invalidate the old prompt, not the user's request for more.
-        let more = explicit || r.more_pending;
+        let more = explicit || r.more_pending || r.filter.as_ref().is_some_and(|f| f.queued_more);
         let screening = !explicit && r.filter.is_some() && !choices.is_empty();
         let room = if explicit && r.filter.is_some() { r.lines.len() < CHOICE_LIMIT }
             else { choices.len() < CHOICE_LIMIT && (!explicit || r.lines.len() < CHOICE_LIMIT) };
@@ -1057,7 +1066,7 @@ impl State {
             else { session.idle.mismatch += 1; }
         }
         let mut interactive = false;
-        r.more_pending = (screening || allowed) && more && self.worker.is_some();
+        r.more_pending = allowed && more && self.worker.is_some();
         if let Some(worker) = &self.worker {
             if (allowed || speculative) && !reuse && session.running.is_none() {
                 session.speculative = speculative;
@@ -1083,6 +1092,7 @@ impl State {
                 filter.kept.clear();
                 filter.filtered = filtered;
                 filter.prepare = initial && !more;
+                filter.queued_more = screening && more;
                 filter.abstained = choices.first().is_some_and(|c| c.rank.selection == Some(Selection::Abstained));
                 filter.remaining = choices.into();
                 if !filter.remaining.is_empty() {

@@ -340,7 +340,11 @@ _as_read() {
     [[ $f[4] == $_AS_MANUAL ]] || continue
     if [[ $f[1] == filter ]]; then
       local -a allowed=()
-      for (( j=6; j <= $#f && $#allowed < 3; ++j )); do
+      for (( j=6; j <= $#f; ++j )); do
+        if (( $#allowed >= 3 )); then
+          (( _AS_MANUAL )) || break
+          [[ $f[j] == "${_AS_LINES[_AS_POS]-}" ]] || continue
+        fi
         _as_allowed "$f[j]" && allowed+=("$f[j]")
       done
       _as_send filtered $_AS_SESSION $_AS_ID "$f[5]" "${allowed[@]}"

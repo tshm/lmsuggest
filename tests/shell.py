@@ -1554,7 +1554,16 @@ def check_refill(env, root):
     home.mkdir()
     env = dict(env, HOME=str(home), ZDOTDIR=str(home))
     (home/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
-    (home/'.zshrc').write_text('source "$HOME/../.zshrc"\n')
+    (home/'.zshrc').write_text(r'''source "$HOME/../.zshrc"
+function refresh_list { _as_send capture $_AS_SESSION $_AS_SEQ '"unrelated"'; }
+function observe_list {
+  _as_read "$@"
+  if [[ $BUFFER == 'echo refill-' && $_AS_MANUAL -gt 0 && -n $POSTDISPLAY ]]; then inspect_line; fi
+}
+zle -N refresh_list
+zle -N .lmsuggest-read observe_list
+bindkey '^Xr' refresh_list
+''')
     (home/'history').write_text(''.join(f'echo tied-refill-{name}\n' for name in ('alpha', 'beta', 'gamma', 'delta'))
                                 + ''.join(f'echo page-{i:02}\n' for i in range(14)))
     plain = Shell(env, root)
@@ -1582,11 +1591,16 @@ def check_refill(env, root):
         why = shell.run('\x15lmsuggest why')
         assert b'#2 ' in why and b'#3 ' not in why, why
         shell.run("HISTORY_IGNORE='echo refill-hide-[ab]'")
+        shell.run('true')
         shell.type(b'echo refill-')
         shell.wait_for(b'hide-c')
-        for expected in (b'keep', b'last', b'hide-c'):
+        for expected in (b'keep', b'last'):
             shell.type(b'\x18\x0e')
             shell.wait_for(expected)
+        shell.type(b'\x18r')
+        shell.wait_for(b'ghost=<last>')
+        shell.type(b'\x18\x0e')
+        shell.wait_for(b'hide-c')
         shell.run("\x15HISTORY_IGNORE='echo tied-refill-alpha'")
         shell.type(b'echo tied-refill-')
         shell.wait_for(b'echo tied-refill-')
@@ -2047,7 +2061,7 @@ function ssh { print -r -- 'NAME'; print -r -- 'remote-only'; return 255; }
         assert warning not in shell.screen
         assert (root/'initializations').read_text() == 'init\n'
         # A shell loaded before the upgrade must not consume new-format results.
-        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15', 'hello-v16'):
+        for greeting in ('hello', 'hello-v3', 'hello-v4', 'hello-v11', 'hello-v12', 'hello-v14', 'hello-v15', 'hello-v16', 'hello-v17'):
             with socket.socket(socket.AF_UNIX) as old:
                 old.settimeout(2)
                 old.connect(str(state/'daemon.sock'))
