@@ -1319,8 +1319,10 @@ fn clean_output(s: &str) -> (String, bool) {
     if text.contains('\t') {
         text = text.replace('\t', " ").into();
     }
-    // Leading spaces carry state in Git's two-column short status.
-    let mut lines = text.lines().map(str::trim_end);
+    // Git short status uses leading spaces; porcelain v2 can end in literal filename spaces.
+    let mut lines = text.lines().map(|line| {
+        if line.starts_with("? ") || line.starts_with("1 ") { line } else { line.trim_end() }
+    });
     let output = lines.by_ref().take(96).filter(|line| {
         let skip = sensitive(line.trim_start());
         incomplete |= skip && !line.is_empty();

@@ -1434,12 +1434,15 @@ def check_paths(env, root):
     repo = root/'paths'
     repo.mkdir()
     subprocess.run(['git', 'init', '-q'], cwd=repo, env=env, check=True)
-    for name in ('tracked file', 'before-rename'):
+    for name in ('tracked file', 'before-rename', 'report'):
         (repo/name).write_text('original\n')
     subprocess.run(['git', 'add', '.'], cwd=repo, env=env, check=True)
     subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.org',
                     'commit', '-qm', 'base'], cwd=repo, env=env, check=True)
     (repo/'tracked file').write_text('changed\n')
+    for name in ('report ', 'notes:', 'intent.txt'):
+        (repo/name).touch()
+    subprocess.run(['git', 'add', '-N', 'intent.txt'], cwd=repo, env=env, check=True)
     subprocess.run(['git', 'mv', 'before-rename', 'after-rename'], cwd=repo, env=env, check=True)
     (repo/'my 日本').mkdir()
     (repo/"it's here").mkdir()
@@ -1477,6 +1480,10 @@ def check_paths(env, root):
         shell.type(b"git add 'tracked ")
         shell.wait_for(b"file'")
         inspect(shell, b"buffer=<git add 'tracked > ghost=<file'>")
+        for prefix, suffix in [(b"git add 'rep", b"ort '"), (b'git add not', b'es:'), (b'git add int', b'ent.txt')]:
+            shell.type(b'\x15' + prefix)
+            shell.wait_for(suffix)
+            inspect(shell, b'buffer=<' + prefix + b'> ghost=<' + suffix + b'>')
         shell.type(b'\x15git add my\\ ')
         shell.wait_for("'文\".txt'".encode())
         shell.type(b'\x15')

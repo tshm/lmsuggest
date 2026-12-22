@@ -83,7 +83,7 @@ fn boundary(screen: &str, command: &str) -> Option<String> {
 fn output<'a>(screen: &'a str, boundary: &str) -> Option<&'a str> {
     let (size, digest) = boundary.split_once(':')?;
     let size = size.parse::<usize>().ok()?;
-    let screen = screen.trim_end();
+    let screen = screen.trim_end_matches(['\r', '\n']);
     let mut found = None;
     for pos in screen.match_indices('\n').map(|(i, _)| i).chain([screen.len()]) {
         let prefix = screen[..pos].trim_end_matches([' ', '\r']);
@@ -143,6 +143,7 @@ mod tests {
             output(&format!("{rows}NAME\nworker-1\n\n"), &mark),
             Some("NAME\nworker-1")
         );
+        assert_eq!(output(&format!("{rows}? report \n"), &mark), Some("? report "));
         assert_eq!(output(before, &mark), None);
         assert_eq!(output("other pane\n$ inventory list\nold data", &mark), None);
         assert_eq!(output(&format!("{rows}old\n{rows}new"), &mark), None);

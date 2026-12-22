@@ -201,7 +201,7 @@ fn porcelain_v2(line: &str) -> Option<(&str, &str)> {
     if let Some(path) = line.strip_prefix("? ") { return Some(("?", path)); }
     let mut parts = line.strip_prefix("1 ")?.splitn(8, ' ');
     let xy = parts.next()?;
-    if !matches!(xy.as_bytes(), [b'.' | b'M' | b'A' | b'T', b'M' | b'T']) || parts.next()? != "N..." {
+    if !matches!(xy.as_bytes(), b".A" | [b'.' | b'M' | b'A' | b'T', b'M' | b'T']) || parts.next()? != "N..." {
         return None;
     }
     for _ in 0..3 {
@@ -213,6 +213,27 @@ fn porcelain_v2(line: &str) -> Option<(&str, &str)> {
     if !matches!(head.len(), 40 | 64) || index.len() != head.len()
         || !head.bytes().chain(index.bytes()).all(|b| b.is_ascii_hexdigit()) { return None; }
     Some((xy, parts.next()?))
+}
+
+// Unlike v1, v2 can honor status.relativePaths. Never choose between
+// two existing interpretations of the same record.
+fn porcelain_path<'a>(value: &'a str, root: &Path, subdir: &Path, v2: bool) -> Option<&'a str> {
+    if v2 {
+        let full = git_path(value).filter(|s| safe_value(s))?;
+        let local = root.join(subdir).join(full.as_ref()).symlink_metadata();
+        if subdir.as_os_str().is_empty() { return local.ok().map(|_| value); }
+        match (local, root.join(full.as_ref()).symlink_metadata()) {
+            (Ok(_), Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return Some(value),
+            (Err(e), Ok(_)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    let local = subdir.iter().try_fold(value, |rest, component| {
+        let (part, tail) = rest.split_once('/')?;
+        (git_path(part)? == component.to_str()?).then_some(tail)
+    })?;
+    if v2 && !safe_value(&git_path(local)?) { return None; }
+    Some(local)
 }
 
 impl<'a> Fields<'a> {
@@ -239,7 +260,7 @@ impl<'a> Fields<'a> {
         let mut section = "";
         for line in source.output.lines() {
             let text = line.trim_start();
-            if line == text && line.ends_with(':') {
+            if !v2 && line == text && line.ends_with(':') {
                 section = line;
                 continue;
             }
@@ -278,31 +299,15 @@ impl<'a> Fields<'a> {
             if add && status {
                 if porcelain {
                     let Some((root, subdir)) = repo else { continue };
-                    // Unlike v1, v2 can honor status.relativePaths. Never choose
-                    // between two existing interpretations of the same record.
-                    let relative = subdir.iter().try_fold(value, |rest, component| {
-                        let (part, tail) = rest.split_once('/')?;
-                        (git_path(part)? == component.to_str()?).then_some(tail)
-                    });
-                    if v2 && !subdir.as_os_str().is_empty() {
-                        let Some(full) = git_path(value).filter(|s| safe_value(s)) else { continue };
-                        let local = root.join(subdir).join(full.as_ref()).symlink_metadata();
-                        let global = root.join(full.as_ref()).symlink_metadata();
-                        match (local, global) {
-                            (Ok(_), Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-                            (Err(e), Ok(_)) if e.kind() == std::io::ErrorKind::NotFound => {
-                                let Some(path) = relative else { continue };
-                                value = path;
-                            }
-                            _ => continue,
-                        }
-                    } else {
-                        let Some(path) = relative else { continue };
-                        value = path;
+                    let Some(path) = porcelain_path(value, root, subdir, v2) else { continue };
+                    if v2 {
+                        rows.push((label, path));
+                        continue;
                     }
+                    value = path;
                 }
                 let Some(path) = git_path(value).filter(|path| safe_value(path)) else { continue };
-                if let Some((root, subdir)) = repo.filter(|(_, subdir)| v2 || !subdir.as_os_str().is_empty()) {
+                if let Some((root, subdir)) = repo.filter(|(_, subdir)| !subdir.as_os_str().is_empty()) {
                     // An alias can change formats; status.relativePaths=false can
                     // also make short output root-relative. Never guess between files.
                     if source.command.split_whitespace().nth(1) == Some("st")
