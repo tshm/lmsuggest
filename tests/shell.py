@@ -78,9 +78,12 @@ def check_excluded(shell, prefix):
 def check_private(env, root):
     # Seed candidates in a shell without the second shell's local exclusions.
     commands = ['cat /dev/null', 'command cat /dev/null', 'env -u LANG X=1 cat /dev/null',
-                'env -iu LANG cat /dev/null', 'echo hi | cat', 'viewfile /dev/null']
+                'env -iu LANG cat /dev/null', 'echo hi | cat', 'viewfile /dev/null',
+                'sudo -nu root -- cat /dev/null', 'time sudo --user=root env cat /dev/null',
+                'command time -f fmt cat /dev/null', 'sudo -n viewfile /dev/null']
     plain = Shell(env, root)
     try:
+        plain.run('function sudo { :; }')
         plain.run('alias viewfile="command cat"')
         for line in commands:
             plain.run(line)
@@ -88,6 +91,7 @@ def check_private(env, root):
         plain.close()
     restricted = Shell(dict(env, LMSUGGEST_PRIVATE_COMMANDS='cat'), root)
     try:
+        restricted.run('function sudo { :; }')
         restricted.run('alias viewfile="2>/dev/null command cat"')
         for line in commands:
             restricted.run(line + ' # omitted-private')
@@ -96,6 +100,10 @@ def check_private(env, root):
         restricted.run('command -v cat')
         restricted.type(b'command -v ca')
         restricted.wait_for(b'cat')
+        restricted.run('\x15')
+        restricted.run('sudo -u cat echo cat visible-wrapper-argument')
+        restricted.type(b'sudo -u cat echo cat visible-')
+        restricted.wait_for(b'wrapper-argument')
         restricted.run('\x15')
         restricted.run('echo cat visible-argument')
         restricted.type(b'echo cat visible-')
@@ -1926,6 +1934,7 @@ def check_coverage(env, root):
         shell.close()
         shell = Shell(dict(env, LMSUGGEST_PRIVATE_COMMANDS='echo', LMSUGGEST_SELECT='1'), home)
         shell.run('echo private')
+        shell.run('time echo private')
         assert coverage('--periods', '--config') == [before]
         inspect(shell, b'buffer=<>')
         shell.run('true')

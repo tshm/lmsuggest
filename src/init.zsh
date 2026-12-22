@@ -88,12 +88,31 @@ _as_public_commands() {
       continue
     fi
     cmd=${(Q)raw}
+    if [[ -n $wrapper && $cmd == -- ]]; then
+      wrapper=''
+      continue
+    fi
     if [[ $wrapper == env ]]; then
       case $cmd in
         -[i0v]#[uCa]|--unset|--chdir|--argv0) (( ++i )); continue;;
         -[i0v]#S*|--split-string|--split-string=*) return 1;;
         -*|*=*) continue;;
       esac
+    elif [[ $wrapper == sudo && $cmd == -* ]]; then
+      case $cmd in
+        -[ABbEHknNPSs]#[CDgpRrTtuU]|--chdir|--chroot|--close-from|--command-timeout|--group|--other-user|--prompt|--role|--type|--user)
+          (( ++i ));;
+        -[ABbEHknNPSs]##|-[ABbEHknNPSs]#[CDgpRrTtuU]?*|--*=*|--askpass|--background|--bell|--non-interactive|--preserve-env|--preserve-groups|--reset-timestamp|--set-home|--stdin) ;;
+        *) return 1;;
+      esac
+      continue
+    elif [[ $wrapper == time && $cmd == -* ]]; then
+      case $cmd in
+        -[apqv]#[fo]|--format|--output) (( ++i ));;
+        -[apqv]##|-[apqv]#[fo]?*|--format=*|--output=*|--append|--portability|--quiet|--verbose) ;;
+        *) return 1;;
+      esac
+      continue
     elif [[ $wrapper == command && $cmd == -* ]]; then
       [[ $cmd != -*[vV]* ]] || expect=0
       continue
@@ -108,7 +127,7 @@ _as_public_commands() {
       continue
     fi
     case ${cmd:t} in
-      command|env) wrapper=${cmd:t};;
+      command|env|sudo|time) wrapper=${cmd:t};;
       *) expect=0;;
     esac
   done
