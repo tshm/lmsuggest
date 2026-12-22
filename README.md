@@ -87,6 +87,7 @@ The LLM rows check files in your current environment and report whether the runn
 
 When the top suggestions tie, nothing appears automatically. Type more to narrow the choices or use the cycle shortcut. Tab completion is unchanged.
 
+After a successful `build` or `package` operation reports one archive with `Artifact written to …` or `Artifact: …`, `tar -tf ` and `unzip -l ` can complete its path in the same directory. The archive must exist inside that directory.
 When history and context have no match, a unique prefix of at least two letters can complete a read-only Git subcommand, such as `git sta` → `git status`.
 `git switch ` and `git checkout ` complete local branches, including packed and nested names, from subdirectories and linked worktrees. Narrow ambiguous names by typing a prefix.
 Branches in use by any worktree are skipped. Recent successful switches in the same directory take priority. In subdirectories, `git add` converts porcelain v1 paths to local paths and skips ambiguous short output.

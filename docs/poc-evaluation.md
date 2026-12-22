@@ -170,6 +170,10 @@ On the same release CPU, without a model, `eval --challenge dev` went from 0/3 t
 
 Without a model (500 ms), adding the Git verb fallback moved `test` from 7/9 to 8/9 first hits and 38 to 40 net keys, with zero wrong displays before and after. `dev` stayed at 3/3, zero wrong and 17 net keys. These are fixed regression cases, not independent validation.
 
+### Build artifacts
+
+On the same model-free challenge, archive listing completion raised `test` from 8/9 to 9/9 first hits and from 40 to 56 net keys out of 65. `dev` stayed at 3/3 and 17 net keys. Both splits retained zero wrong displays. Replay checks the reported relative path without consulting the current filesystem; the live Zsh test also checks file existence.
+
 ### Recovery from diagnostics
 
 With no model and a 500 ms simulated deadline, `eval --challenge dev` improved from 2/3 to 3/3 first hits and 13 to 17 net keys; `test` improved from 5/9 to 7/9 and 33 to 38 net keys. Neither split lost a hit or introduced a wrong display. These are known regressions, not new holdouts. The Python install case starts **after** the user has typed the install operation.

@@ -19,7 +19,7 @@ fn quote(s: &str) -> String {
 // Only permit literal space/quote escapes in path arguments. Keep the
 // general shell-operator policy for every other command and escape.
 pub fn unsafe_operators(line: &str) -> bool {
-    if !line.contains('\\') || !(line.starts_with("cd ") || line.starts_with("git add ")) {
+    if !line.contains('\\') || !["cd ", "git add ", "tar -tf ", "unzip -l "].iter().any(|p| line.starts_with(p)) {
         return line.contains(crate::SHELL_OPERATORS);
     }
     unsafe_path_operators(line)

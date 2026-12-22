@@ -303,6 +303,35 @@ pub fn observe(db: &Store, project: &str, source: &Event, consumer: &Event) -> R
     Ok(())
 }
 
+fn archive(source: &Event, head: &str, raw: &str, cwd: Option<&str>) -> Option<Vec<Candidate>> {
+    if !matches!(head, "tar -tf" | "unzip -l")
+        || !matches!(source.command.split_whitespace().nth(1), Some("build" | "package")) {
+        return None;
+    }
+    let mut artifacts = source.output.lines().filter_map(|line| {
+        let line = line.trim_start();
+        line.strip_prefix("Artifact written to ").or_else(|| line.strip_prefix("Artifact: "))
+    });
+    let path = artifacts.next()?;
+    let matches = if head == "unzip -l" { path.ends_with(".zip") }
+        else { [".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst"].iter().any(|ext| path.ends_with(ext)) };
+    if artifacts.next().is_some() || !matches || !source.same_session || source.distance != 1
+        || source.status != 0 || source.incomplete || source.age >= 300
+        || !safe_value(path) || path.contains(':') || source.command.contains(crate::SHELL_OPERATORS) {
+        return Some(vec![]);
+    }
+    // Replay has no filesystem snapshot. In a live shell reject missing files and symlink escapes.
+    if let Some(dir) = cwd {
+        if !Path::new(dir).join(path).canonicalize().is_ok_and(|p| p.starts_with(dir) && p.is_file()) {
+            return Some(vec![]);
+        }
+    }
+    let arg = super::PathPrefix::parse(raw).and_then(|p| p.complete(path));
+    Some(arg.filter(|s| s.len() > raw.len()).map(|s| {
+        Candidate::new(format!("{head} {s}"), "build artifact · this session".into(), 125.)
+    }).into_iter().collect())
+}
+
 // Some(empty) means a known slot is missing in this capture. Don't fill it
 // from stale history, a different column or the model.
 pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: Option<&str>)
@@ -313,6 +342,9 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
     }
     // A space inside a quoted filename does not start another argument.
     let Some((head, words)) = super::argument_head(input) else { return Ok(None) };
+    if let Some(items) = archive(source, head, &input[head.len()+1..], cwd) {
+        return Ok(Some(items));
+    }
     if runs_code(&words) { return Ok(None); }
     let Ok(prefix) = shlex::try_join(words.iter().map(String::as_str)) else { return Ok(None) };
     let add = prefix == "git add";
@@ -413,6 +445,29 @@ mod tests {
             distance: 1,
             incomplete: false,
         }
+    }
+
+    #[test]
+    fn archive_listing_needs_one_fresh_local_artifact() {
+        let db = Store::open(Path::new(":memory:")).unwrap();
+        let predict = |source: &Event, input, cwd| candidates(&db, "p", source, input, cwd).unwrap().unwrap_or_default();
+        let mut build = event("tool build", "completed\nArtifact written to dist/demo file.tar");
+        assert_eq!(predict(&build, "tar -tf ", None)[0].line, "tar -tf 'dist/demo file.tar'");
+        for input in ["tar -xf ", "tar -tf another ", "unzip -l "] {
+            assert!(predict(&build, input, None).is_empty());
+        }
+        assert!(predict(&build, "tar -tf ", Some("/other")).is_empty());
+        for bad in [Event { status: 1, ..build.clone() }, Event { incomplete: true, ..build.clone() },
+                    Event { age: 300, ..build.clone() }, Event { same_session: false, ..build.clone() }] {
+            assert!(predict(&bad, "tar -tf ", None).is_empty());
+        }
+        for path in ["../bad.tar", "/tmp/other.tar", "--help.tar", "host:file.tar", "$(id).tar",
+                     "one.tar\nArtifact written to two.tar"] {
+            build.output = format!("Artifact written to {path}");
+            assert!(predict(&build, "tar -tf ", None).is_empty(), "{path}");
+        }
+        build.output = "Artifact: file.zip".into();
+        assert_eq!(predict(&build, "unzip -l ", None)[0].line, "unzip -l file.zip");
     }
 
     #[test]

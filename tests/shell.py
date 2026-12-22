@@ -1449,6 +1449,19 @@ def check_paths(env, root):
             shell.wait_for(suffix.encode())
             inspect(shell, f'buffer=<{prefix}{suffix}> ghost=<>'.encode())
             shell.type(b'\x15')
+        (repo/'build output.tar.gz').touch()
+        shell.run("function forge { print -r -- 'Artifact written to build output.tar.gz'; }")
+        shell.run('forge build')
+        for prefix, suffix in [(b'tar -tf ', b"'build output.tar.gz'"),
+                               (b"tar -tf 'build ", b"output.tar.gz'"),
+                               (b'tar -tf build\\ ', b'output.tar.gz')]:
+            shell.type(prefix)
+            shell.wait_for(suffix)
+            inspect(shell, b'buffer=<' + prefix + b'> ghost=<' + suffix + b'>')
+            shell.type(b'\x15')
+            inspect(shell, b'buffer=<>')
+        (repo/'build output.tar.gz').unlink()
+        check_excluded(shell, b'tar -tf build')
         shell.run('git status --short')
         shell.type(b'git add my\\ ')
         shell.wait_for("'文\".txt'".encode())
