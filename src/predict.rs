@@ -95,20 +95,59 @@ impl<'a> PathPrefix<'a> {
     }
 }
 
-fn destination(s: &str) -> Option<String> {
-    let mut words = shlex::split(s)?.into_iter();
-    if !matches!(words.next()?.as_str(), "ssh" | "ssh-copy-id") {
-        return None;
-    }
-    while let Some(word) = words.next() {
-        if !word.starts_with('-') {
-            return Some(word);
+// Rebuild the destination, never the remote command or arbitrary SSH options.
+pub(super) fn destination(s: &str, cmd: &str) -> Option<String> {
+    let mut words = shlex::Shlex::new(s);
+    let source = words.next()?;
+    if !matches!(source.as_str(), "ssh" | "ssh-copy-id") { return None; }
+    let mut port = None;
+    let mut user = None;
+    let host = loop {
+        let word = words.next()?;
+        if word == "--" { break words.next()?; }
+        let Some(options) = word.strip_prefix('-') else { break word };
+        let mut flags = options.chars();
+        while let Some(flag) = flags.next() {
+            match flag {
+                'v' | 'q' | 'n' => continue,
+                '4' | '6' | 'A' | 'a' | 'T' | 't' | 'X' | 'x' if source == "ssh" => continue,
+                'f' | 's' if source == "ssh-copy-id" => continue,
+                'p' | 'o' | 'i' | 'F' => (),
+                'l' | 'J' if source == "ssh" => (),
+                _ => return None,
+            }
+            let value = if flags.as_str().is_empty() { words.next()? } else { flags.as_str().to_owned() };
+            let (key, value) = match flag {
+                'p' => ("Port", value.as_str()),
+                'l' => ("User", value.as_str()),
+                'o' => value.split_once(['=', ' '])?,
+                _ => break,
+            };
+            if key.eq_ignore_ascii_case("Port") && port.is_none() {
+                port = Some(value.parse::<std::num::NonZeroU16>().ok()?);
+            } else if key.eq_ignore_ascii_case("User") && user.is_none() {
+                user = Some(value.to_owned());
+            } else { return None; }
+            break;
         }
-        if word.len() == 2 && "BbcDEeFIiJLlmOopQRSWw".contains(&word[1..]) {
-            words.next()?;
-        }
+    };
+    let (user, host) = match host.split_once('@') {
+        Some((login, host)) if user.is_none() => (Some(login), host),
+        Some(_) => return None,
+        None => (user.as_deref(), host.as_str()),
+    };
+    let valid = |s: &str| !s.is_empty() && !s.starts_with('-')
+        && s.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c));
+    if !valid(host) && host.parse::<std::net::Ipv6Addr>().is_err() { return None; }
+    let mut line = format!("{cmd} ");
+    if let Some(port) = port { line.push_str(&format!("-p {port} ")); }
+    if let Some(login) = user {
+        if !valid(login) { return None; }
+        line.push_str(login);
+        line.push('@');
     }
-    None
+    line.push_str(host);
+    Some(line)
 }
 
 fn failed_dir(e: &Event) -> Option<String> {
@@ -362,9 +401,9 @@ pub fn candidates(ctx: &Context<'_>) -> Vec<Candidate> {
             if e.same_session { 125. } else { 70. } - index as f64 - (e.age / 300).min(15) as f64;
         match cmd {
             "ssh" | "ssh-copy-id" => {
-                if let Some(target) = destination(&e.command) {
+                if let Some(target) = destination(&e.command, cmd) {
                     add(
-                        format!("{cmd} {}", quote(&target)),
+                        target,
                         reason(if e.status == 0 {
                             "SSH destination"
                         } else {

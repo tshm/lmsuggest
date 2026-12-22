@@ -734,6 +734,30 @@ fn live_single_field_expires_even_without_an_intervening_command() {
 }
 
 #[test]
+fn ssh_reuses_only_connection_parameters() {
+    for (source, status, input, expected) in [
+        ("ssh -p 2222 user@host", 255, "ssh-copy-id ", "ssh-copy-id -p 2222 user@host"),
+        ("ssh -l alice -p2222 host uptime", 0, "ssh-copy-id -p 22", "ssh-copy-id -p 2222 alice@host"),
+        ("ssh-copy-id -i key -p 2200 bob@box", 0, "ssh ", "ssh -p 2200 bob@box"),
+        ("ssh -o Port=22 -o User=dev host", 0, "ssh-copy-id ", "ssh-copy-id -p 22 dev@host"),
+        ("ssh -p 22 user@host", 0, "ssh-copy-id -p 23 ", ""),
+        ("ssh -l other user@host", 0, "ssh-copy-id ", ""),
+        ("ssh -p 65536 host", 255, "ssh-copy-id ", ""),
+        ("ssh -Z file host", 255, "ssh-copy-id ", ""),
+        ("ssh host uptime", 0, "ssh host ", ""),
+        ("ssh user@host", 255, "", ""),
+    ] {
+        let mut state = test_state("ssh-options");
+        let (conn, _peer) = UnixStream::pair().unwrap();
+        state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+        permitted_message(&mut state, &conn, &["finish", "s", "1", "/", &status.to_string(), source, "typed"]);
+        state.message(&conn, &["predict", "s", "2", "/", input]).unwrap();
+        let lines = &state.sessions["s"].request.as_ref().unwrap().lines;
+        assert_eq!(lines.first().map_or("", String::as_str), expected, "{source}");
+    }
+}
+
+#[test]
 fn git_verbs_fill_only_unambiguous_subcommand_misses() {
     let mut state = test_state("git-verbs");
     let (conn, _peer) = UnixStream::pair().unwrap();

@@ -92,9 +92,11 @@ fn permitted(input: &str, c: &Candidate) -> bool {
                 && !line.contains(['*', '?', '[', '{', '~'])
         }
         "chown" | "sudo" | "su" | "doas" | "dd" | "sh" | "zsh" | "bash" | "eval" | "exec"
-        | "source" | "mkfs" | "shutdown" | "reboot" | "kill" | "ssh-copy-id" => {
+        | "source" | "mkfs" | "shutdown" | "reboot" | "kill" => {
             typed && c.rank.source != Source::Model
         }
+        "ssh" | "ssh-copy-id" => typed && c.rank.source != Source::Model
+            && predict::destination(line, cmd).as_ref() == Some(line),
         _ if input.is_empty() => match (cmd, words.get(1).map(String::as_str)) {
             ("cd" | "ls" | "pwd" | "pytest", _) => true,
             ("git", Some("status" | "log" | "show" | "diff")) => true,
