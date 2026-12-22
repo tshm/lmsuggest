@@ -1164,7 +1164,7 @@ def check_doctor(env, root):
         cli(env, 'stop')
 
 
-def measure_suggestion(shell, repeat):
+def measure_suggestion(shell, repeat, command='inventory list', prefix=b'inventory show ', suffix=b'worker-8fb9'):
     samples = []
     for i in range(20 if repeat else 1):
         if i:
@@ -1174,30 +1174,21 @@ def measure_suggestion(shell, repeat):
         shell.type(b'inventory show ')
         shell.wait_for(b'worker-8fb9')
         samples.append((time.monotonic() - started) * 1000)
-    if not repeat:
-        print(f'PTY input to ghost text: {samples[0]:.2f} ms')
-        return
-    p95 = sorted(samples)[18]
-    print(f'PTY input to ghost text (20 samples): median {statistics.median(samples):.2f} ms, '
+    p95 = sorted(samples)[18] if repeat else samples[0]
+    print(f'PTY after {command} ({len(samples)} samples): median {statistics.median(samples):.2f} ms, '
           f'p95 {p95:.2f} ms, max {max(samples):.2f} ms')
     assert p95 <= 30, f'ghost text p95 exceeded 30 ms: {p95:.2f} ms'
 
 
 def check_recovery(shell):
     shell.run("function make { print -r -- 'make: rustfmt: No such file or directory'; return 2; }")
-    samples = []
-    for _ in range(20 if '--latency' in sys.argv else 1):
-        shell.run('make verify')
-        start = time.monotonic()
-        shell.type(b'command -v r')
-        shell.wait_for(b'ustfmt')
-        samples.append((time.monotonic() - start) * 1000)
-        inspect(shell, b'buffer=<command -v r> ghost=<ustfmt>')
-        shell.run('\x15')
-    shell.run('unfunction make')
-    if len(samples) == 20:
-        print(f'PTY recovery median={statistics.median(samples):.2f} ms p95={sorted(samples)[18]:.2f} ms')
-        assert sorted(samples)[18] <= 30
+    repeat = '--latency' in sys.argv
+    measure_suggestion(shell, repeat, 'make verify', b'command -v r', b'ustfmt')
+    inspect(shell, b'buffer=<command -v r> ghost=<ustfmt>')
+    shell.run('\x15unfunction make')
+    shell.run('command -v rustfmt')
+    measure_suggestion(shell, repeat, 'true', b'command -v r', b'ustfmt')
+    shell.run('\x15')
 
 
 def check_ties(shell):

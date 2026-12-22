@@ -1314,6 +1314,7 @@ mod tests {
             ("python tool.py", missing, "python -m pip ", ""),
             ("python tool.py", "ModuleNotFoundError: No module named 'PIL'", "python -m pip install ", ""),
             ("make verify", "make: sh;id: No such file or directory", "which ", ""),
+            ("make -f missing.mk", "make: missing.mk: No such file or directory", "which ", ""),
             ("make verify", "make: cc: No such file or directory\nmake: ld: No such file or directory", "which ", ""),
             ("cargo clea", "error: no such command: `clea`\nhelp: a command with a similar name exists: `clean`", "cargo cl", ""),
             ("cargo chek", "error: no such command: `other`\nhelp: a command with a similar name exists: `check`", "cargo ch", ""),
@@ -1333,6 +1334,11 @@ mod tests {
             if expected.is_empty() { assert!(items.is_empty(), "{items:?}"); }
             else { assert!(after.correct(), "{cmd}: {items:?}"); }
         }
+        let mut replay = Replay::new(false).unwrap();
+        replay.observe("cargo build --release".into(), 0, "").unwrap();
+        replay.observe("cargo chek".into(), 1, "error: no such command: `chek`\nhelp: a command with a similar name exists: `check`").unwrap();
+        replay.compare("cargo build --", "cargo build --release").unwrap();
+        assert_eq!(replay.report.scores[0][PERSONAL].top1, 1);
         println!("recovery n={} gained={} lost={} wrong={}→{} saved={}→{}", recovery.cases,
             recovery.gained, recovery.lost, baseline.wrong, recovery.wrong, baseline.saved, recovery.saved);
     }
