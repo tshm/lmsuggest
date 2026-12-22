@@ -5,6 +5,8 @@ mod lookahead;
 mod selector;
 use std::collections::HashSet;
 
+type ChallengeCase = (&'static str, &'static str, i32, &'static str, &'static str, &'static str);
+
 const GROUPS: [&str; 4] = ["all", "unseen-arg", "after-failure", "ambiguous"];
 const PERSONAL: usize = 5;
 const CURRENT: usize = 6;
@@ -690,10 +692,10 @@ impl Replay {
         Ok(())
     }
 
-    fn challenge(&mut self, split: &str) -> Result<()> {
+    fn challenge_cases(split: &str) -> Option<&'static [ChallengeCase]> {
         // Whole workflows belong to just one split. Each invocation starts with
         // an empty history. Never learn a target before scoring it, or a suppression.
-        let cases = match split {
+        Some(match split {
             "dev" => &[
                 ("orbit", "orbit publish", 0, r#"{"revision":"nebula-31"}"#, "orbit verify ", "orbit verify nebula-31"),
                 ("repair", "make check", 2, "make: clang: No such file or directory", "which ", "which clang"),
@@ -731,8 +733,11 @@ impl Replay {
                 ("snapshots", "fjord snapshots", 0, "ID  STATE\nsn-481  ready\nsn-513  ready", "fjord restore sn-", ""),
                 ("archives", "ls releases", 0, "app-linux.zip  app-macos.zip", "unzip releases/app-", ""),
             ][..],
-            _ => return Err("--challenge requires dev, test, v2-dev or v2-test".into()),
-        };
+            _ => return None,
+        })
+    }
+
+    fn challenge(&mut self, cases: &[ChallengeCase]) -> Result<()> {
         for &(name, command, status, output, input, expected) in cases {
             let prior: &[&str] = match name {
                 "runner" => &["runner use alpine", "runner use debian", "runner use debian"],
@@ -1079,7 +1084,8 @@ pub fn run(args: &[String]) -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--challenge" if source.is_none() => {
-                challenge = Some(args.next().ok_or(usage)?.as_str());
+                let split = args.next().ok_or(usage)?.as_str();
+                challenge = Some((split, Replay::challenge_cases(split).ok_or(usage)?));
                 source = Some(arg);
             }
             "--work" if work.is_none() => work = Some(args.next().ok_or(usage)?.as_str()),
@@ -1094,11 +1100,8 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     let source = source.ok_or(usage)?;
-    if let Some(split) = challenge {
-        if !matches!(split, "dev" | "test" | "v2-dev" | "v2-test") || selection || work.is_some() || lookahead.is_some()
-            || edits.is_some() || holdout.is_some() {
-            return Err(usage.into());
-        }
+    if challenge.is_some() && (selection || work.is_some() || lookahead.is_some() || edits.is_some() || holdout.is_some()) {
+        return Err(usage.into());
     }
     if source == "--synthetic" && (edits.is_some() || holdout.is_some()) {
         return Err(usage.into());
@@ -1138,10 +1141,10 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Some(ms) = budget {
         replay.budget = ms;
     }
-    if let Some(split) = challenge {
+    if let Some((split, cases)) = challenge {
         let (version, label) = split.split_once('-').unwrap_or(("v1", split));
         println!("Dataset=challenge-{version} split={label} terminal_output=synthetic");
-        replay.challenge(split)?;
+        replay.challenge(cases)?;
     } else if source == "--synthetic" {
         replay.synthetic()?;
     } else {

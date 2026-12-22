@@ -1,17 +1,18 @@
 use std::process::Command;
 
+fn run(split: &str, deadline: &str) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_lmsuggest"))
+        .args(["eval", "--challenge", split, "--next-ms", deadline])
+        .env_clear().env("PATH", "").env("LMSUGGEST_HOME", "/dev/null/state")
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[test]
 fn independent_workflows_have_disjoint_reports_without_user_state() {
-    let run = |split: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_lmsuggest"))
-            .args(["eval", "--challenge", split, "--next-ms", "0"])
-            .env_clear().env("PATH", "").env("LMSUGGEST_HOME", "/dev/null/state")
-            .output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let dev = run("v2-dev");
-    let test = run("v2-test");
+    let dev = run("v2-dev", "0");
+    let test = run("v2-test", "0");
     assert!(dev.contains("Dataset=challenge-v2 split=dev"));
     assert!(test.contains("Dataset=challenge-v2 split=test"));
     assert!(dev.contains("case=lease ") && !dev.contains("case=stash "));
@@ -23,14 +24,6 @@ fn independent_workflows_have_disjoint_reports_without_user_state() {
 
 #[test]
 fn challenge_separates_recoverable_misses_from_blocked_generation() {
-    let run = |split: &str, deadline: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_lmsuggest"))
-            .args(["eval", "--challenge", split, "--next-ms", deadline])
-            .env("LMSUGGEST_HOME", "no-user-state")
-            .output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8(output.stdout).unwrap()
-    };
     let dev = run("dev", "500");
     assert!(dev.contains("case=orbit fast=correct eligible=false calls=0"));
     assert!(dev.contains("case=runner fast=correct eligible=false calls=0"));
