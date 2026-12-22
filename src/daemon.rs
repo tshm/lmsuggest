@@ -210,10 +210,12 @@ impl Explanation {
     }
 }
 
+#[derive(PartialEq)]
+enum Permission { History, Transfer, Eligible }
+
 struct Execution {
     seq: String,
-    eligible: bool,
-    transfer_only: bool,
+    permission: Permission,
 }
 
 #[derive(Default, PartialEq)]
@@ -430,7 +432,7 @@ impl State {
                 }
                 for session in self.sessions.values_mut() {
                     if *kind == "preferences" { session.choice = None; }
-                    else if let Some(run) = &mut session.execution { run.eligible = false; }
+                    else if let Some(run) = &mut session.execution { run.permission = Permission::History; }
                 }
                 writeln!(&*conn, "ok")?;
             }
@@ -448,7 +450,12 @@ impl State {
                 if let Some(session) = self.sessions.get_mut(*sid) {
                     // Zsh sequence numbers keep increasing across clear and pause.
                     if let Ok(n) = seq.parse() { session.last_started = n; }
-                    session.execution = Some(Execution { seq: seq.to_string(), eligible: *mode == "eligible", transfer_only: *mode == "transfer" });
+                    let permission = match *mode {
+                        "eligible" => Permission::Eligible,
+                        "transfer" => Permission::Transfer,
+                        _ => Permission::History,
+                    };
+                    session.execution = Some(Execution { seq: seq.to_string(), permission });
                 }
             }
             ["clear"] => {
@@ -608,7 +615,7 @@ impl State {
                 let views = s.views.take();
                 // Only the shell sees alias expansion. Lack of permission is a
                 // learning boundary on both sides, not a missing success label.
-                let eligible = run.eligible && !is_ssh(line);
+                let eligible = run.permission == Permission::Eligible && !is_ssh(line);
                 s.prepare = eligible && edit.get(3) == Some(&"1");
                 let origin = *origin;
                 let typed = eligible && origin == "typed";
@@ -708,7 +715,7 @@ impl State {
                     project: root.to_string(),
                     event,
                     typed,
-                    transfer_only: run.transfer_only && origin == "typed" && !is_ssh(line),
+                    transfer_only: run.permission == Permission::Transfer && origin == "typed" && !is_ssh(line),
                 });
                 self.recent.truncate(256);
             }

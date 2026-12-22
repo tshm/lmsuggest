@@ -154,7 +154,7 @@ _as_before() {
     local -a args
     args=( ${(z)3} )
     if [[ $_AS_ORIGIN == typed && $#args == 2 && ${args[1]:t} == (vim|vi|nvim|nano|emacs) &&
-          ${(Q)args[2]} != -* ]] && _as_learning_allowed "$args[2]"; then
+          ${(Q)args[2]} != [-+]* ]] && _as_learning_allowed "$args[2]"; then
       _as_send begin $_AS_SESSION $_AS_SEQ transfer
     else
       _as_send begin $_AS_SESSION $_AS_SEQ history
