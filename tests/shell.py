@@ -404,6 +404,15 @@ def check_clear_during_execution(env, root):
     env = dict(env, LMSUGGEST_HOME=str(root/'clear-running'), LMSUGGEST_NO_PTY='1')
     first, second = Shell(env, root), Shell(env, root)
     try:
+        for keys in (b'\x1b[C', b'\x1b[1;5C', b'\x18\x0e'):
+            first.run('echo preexisting argument')
+            first.type(b'echo pre')
+            first.wait_for(b'existing argument')
+            second.run('lmsuggest clear')
+            inspect(first, b'buffer=<echo pre> ghost=<>')
+            first.type(keys + b'\x18\x02')
+            first.wait_for(b'buffer=<echo pre> ghost=<>')
+            first.run('\x15')
         first.run('function hold { [[ $1 == after-clear ]] && return 0; print waiting; read -r answer; }')
         first.type(b'hold before-clear\r')
         first.wait_for(b'waiting')

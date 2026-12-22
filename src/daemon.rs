@@ -455,6 +455,12 @@ impl State {
                 self.transfers = Default::default();
                 self.patterns = Patterns::default();
                 for s in self.sessions.values_mut() {
+                    if let Some(r) = &s.request {
+                        // Invalidate even a manual selection whose cycle is still in transit.
+                        if writeln!(&r.stream, "reset\t{}", r.id).is_err() {
+                            let _ = r.stream.shutdown(std::net::Shutdown::Both);
+                        }
+                    }
                     s.reset();
                 }
                 (&*conn).write_all(b"ok\n")?;

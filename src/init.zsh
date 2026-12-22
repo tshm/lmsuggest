@@ -262,6 +262,11 @@ _as_read() {
   while [[ $_AS_READ == *$'\n'* ]]; do
     line=${_AS_READ%%$'\n'*} _AS_READ=${_AS_READ#*$'\n'}
     f=("${(@ps:\t:)line}")
+    if [[ $f[1] == reset && $f[2] == $_AS_ID ]]; then
+      _as_clear
+      _AS_ACCEPT_ID='' _AS_ORIGINAL='' _AS_BASELINE='' _AS_EDIT_PREFIX=''
+      continue
+    fi
     [[ $f[2] == $_AS_ID && $BUFFER == $_AS_PREFIX ]] || continue
     # A batch sent before our latest cycle is superseded by the reconciled list.
     [[ $f[4] == $_AS_MANUAL ]] || continue
