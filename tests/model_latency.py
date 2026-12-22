@@ -141,28 +141,38 @@ bindkey '^X^B' inspect_line
             if trace.count(b'processing task,') != 2 or trace.count(b'total time =') != 2:
                 raise RuntimeError('missing completed alternative or barrier; stability unmeasured')
         inspect(shell, b'buffer=<print > ghost=<cobalt-item>')
-        # A second delayed request must not repopulate a replaced buffer.
+
+        def cross_edit(trigger, edit, buffer, suffix, before=None):
+            expected = b'buffer=<' + buffer + b'> ghost=<' + suffix + b'>'
+            with (root / 'slots').open('rb') as log:
+                log.seek(0, os.SEEK_END)
+                shell.type(trigger)
+                if before:
+                    shell.wait_for(before)  # consume the pre-space redraw before timing the next one
+                end = time.monotonic() + 4
+                trace = b''
+                while b'processing task,' not in trace and time.monotonic() < end:
+                    time.sleep(.005)
+                    trace += log.read()
+                os.kill(pid, signal.SIGSTOP)
+                try:
+                    if b'processing task,' not in trace or b'stop processing:' in trace + log.read():
+                        raise RuntimeError('no in-flight request; stale edit unmeasured')
+                    shell.type(edit)
+                    shell.wait_for(suffix)
+                    inspect(shell, expected)
+                finally:
+                    os.kill(pid, signal.SIGCONT)
+                drain()
+            inspect(shell, expected)
+
         shell.type(b'\x15print c')
         shell.wait_for(b'obalt-item')
-        with (root / 'slots').open('rb') as log:
-            log.seek(0, os.SEEK_END)
-            shell.type(b'\x18\x0c')
-            end = time.monotonic() + 4
-            trace = b''
-            while b'processing task,' not in trace and time.monotonic() < end:
-                time.sleep(.005)
-                trace += log.read()
-            os.kill(pid, signal.SIGSTOP)
-            try:
-                if b'processing task,' not in trace or b'stop processing:' in trace + log.read():
-                    raise RuntimeError('no in-flight request; stale edit unmeasured')
-                shell.type(b'\x15print a')
-                shell.wait_for(b'mber-item')
-                inspect(shell, b'buffer=<print a> ghost=<mber-item>')
-            finally:
-                os.kill(pid, signal.SIGCONT)
-            drain()
-        inspect(shell, b'buffer=<print a> ghost=<mber-item>')
+        cross_edit(b'\x18\x0c', b'\x15print a', b'print a', b'mber-item')
+        if select:
+            # A prepared selection that finishes after the space must not replace fast.
+            cross_edit(b'\x15print', b' ', b'print ', b'cobalt-item', before=b'cobalt-item')
+            print('late selector across word boundary: PASS', flush=True)
         print('stopped input, delayed alternative and stale edit: PASS', flush=True)
         return echoes, spaces
     finally:

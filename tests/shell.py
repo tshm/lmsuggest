@@ -338,7 +338,7 @@ def check_lookahead(env, root):
                 assert values[b'gained'] == values[b'lost'] == values[b'invalid'] == b'1', values
                 assert values[b'changed'] == values[b'correct_abstain'] == b'2', values
                 assert values[b'calls'] == b'5' and values[b'wrong'] == b'1', values
-            assert report.count(b'correct_abstain=2') == 2 and b'case=tie fast=hidden current=hidden evidence=hidden' in report, report
+            assert report.count(b'correct_abstain=2') == 2 and report.count(b'case=tie result=hidden') == 3, report
         delayed = policies(subprocess.check_output([BIN, 'eval', '--selection-study', 'dev', '160'], env=rules_env, timeout=10))
         for mode in (b'policy:current', b'policy:evidence'):
             assert delayed[mode][b'late'] == b'5' and delayed[mode][b'changed'] == b'0', delayed
