@@ -166,6 +166,12 @@ cargo build --locked --release
 
 On the same release CPU, without a model, `eval --challenge dev` went from 0/3 to 1/3 first hits, one wrong to zero, and 1 to 5 net keys. `test` went from 2/9 to 4/9 (+2, −0), top-three misses from six to five, wrong displays from three to one and net keys from 16 to 25. The latest single `active:` or `target:` value resolved region and deploy; ticket remained outside. These known regression cases are not new independent validation. `rank_us` excludes shell display. In two isolated Zsh PTYs with the same frequent north history, 20 `region use ` edits each, median/p95 display was 1.07/2.10 ms without output and 1.17/1.31 ms with `active: south`. This compares available evidence, not binary speed.
 
+### Recovery from diagnostics
+
+With no model and a 500 ms simulated deadline, `eval --challenge dev` improved from 2/3 to 3/3 first hits and 13 to 17 net keys; `test` improved from 5/9 to 7/9 and 33 to 38 net keys. Neither split lost a hit or introduced a wrong display. These are known regressions, not new holdouts. The Python install case starts **after** the user has typed the install operation.
+
+`cargo test --release --locked --bin lmsuggest recovery_replay -- --nocapture` compares another 12 probes with and without the immediate failure as a source, retaining the same history. Four gained, none lost, wrong displays fell from three to zero, and estimated net keys rose from zero to 18. In `PROFILE=release python3 tests/shell.py --latency`, 20 Zsh edits of `command -v r` after a missing executable diagnostic had median/p95 display 0.85/1.00 ms; the same completion from history after `true` measured 0.96/1.22 ms. This compares two sources, not two binaries.
+
 ### Structured output
 
 `cargo test --release --locked --bin lmsuggest structured_replay -- --nocapture` measures one fast ranking per isolated case. Cold JSON and label: 2/2 top three, zero wrong, 120 and 105 µs. After two successful distinct examples, JSON and reordered table: 2/2 top three, zero wrong, 83 and 77 µs. In challenge-v1 without a model, orbit and ticket became first hits: development 2/3 and test 5/9, zero wrong on both, 13 and 33 net keys. These small fixed samples do not measure adoption.
