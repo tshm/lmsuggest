@@ -107,7 +107,7 @@ The daemon keeps the last 256 eligible pairs in memory. `lmsuggest clear` or sto
 
 ### Learn arguments from command output
 
-For JSON arrays of flat records with the same keys, a learned field supplies distinct values regardless of row or key order. Type a prefix to narrow the choices or use `Ctrl+X` then `Ctrl+N` to reveal ties. Missing fields or incomplete output suppress the mapping.
+Once a JSON field is learned, unrelated fields can be missing, nested or null. Each record must contain the learned key exactly once with a safe value. Incomplete output suppresses the mapping. Type a prefix to narrow distinct values or use `Ctrl+X` then `Ctrl+N` to reveal ties.
 
 If `mycli list` prints `ID NAME` and `841 api`, then you run `mycli logs 841`, repeat this successfully with a different ID. For a new row `927 worker`, typing `mycli logs ` can now suggest `927`. Columns are matched by name even if reordered. Labeled lines such as `job: 841` and `job=841` work too. The producer is never rerun.
 

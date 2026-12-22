@@ -1,6 +1,7 @@
 use super::{identifier, quote, Candidate, Event};
 use crate::store::{Source, Store};
 use rusqlite::Result;
+use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -121,6 +122,60 @@ fn json_rows(text: &str) -> Option<Vec<(String, String)>> {
         }
     }
     Some(cells)
+}
+
+// A Value map would silently overwrite duplicate keys. Visit only top-level
+// records and discard unrelated values without materializing nested objects.
+struct Projection<'a> {
+    selector: &'a [u8; 32],
+    rows: Vec<(String, String)>,
+}
+
+impl<'de> DeserializeSeed<'de> for &mut Projection<'_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for &mut Projection<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a record with one safe mapped field")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element_seed(&mut *self)?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut cell = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if field_selector(true, true, &key) != *self.selector {
+                map.next_value::<IgnoredAny>()?;
+                continue;
+            }
+            if cell.is_some() { return Err(A::Error::custom("duplicate mapped field")); }
+            let value = match map.next_value::<serde_json::Value>()? {
+                serde_json::Value::String(s) if field_value(&s) => s,
+                serde_json::Value::Number(n) if n.is_u64() => n.to_string(),
+                _ => return Err(A::Error::custom("invalid mapped field")),
+            };
+            cell = Some((key, value));
+        }
+        self.rows.push(cell.ok_or_else(|| A::Error::custom("missing mapped field"))?);
+        Ok(())
+    }
+}
+
+fn projected_rows(text: &str, selector: &[u8; 32]) -> Option<Vec<(String, String)>> {
+    if text.len() > 8192 { return None; }
+    let mut projection = Projection { selector, rows: Vec::new() };
+    let mut parser = serde_json::Deserializer::from_str(text);
+    parser.deserialize_any(&mut projection).ok()?;
+    parser.end().ok()?;
+    Some(projection.rows)
 }
 
 fn field_name(key: &str) -> bool {
@@ -359,7 +414,9 @@ pub fn candidates(db: &Store, project: &str, source: &Event, input: &str, cwd: O
     let width = paths.as_ref().map_or(0, Fields::width);
     let votes = db.output_votes(project, &source.command, &prefix, width)?;
     let learned = votes.first().is_some_and(|v| v.1 >= 2);
-    let json = (structured && eligible && !add).then(|| json_rows(&source.output)).flatten();
+    let json = if !structured || !eligible || add { None }
+        else if learned && votes.len() == 1 { projected_rows(&source.output, &votes[0].0) }
+        else { json_rows(&source.output) };
     if !learned && width == 0 && !(add && git_status(&source.command)) {
         let mut producer = source.command.split_whitespace();
         if eligible && !add && source.same_session && source.age < 300 && words.len() == 2
@@ -481,6 +538,7 @@ mod tests {
         assert_eq!(predict(r#"[{"node":"api-7"}]"#)[0].line, "fleet logs api-7");
         assert_eq!(predict("node=api-8")[0].line, "fleet logs api-8");
         for text in [r#"{"x":"a","x":"b"}"#, r#"{"x":"a""#, r#"[{"x":"a"},{"x":"b"}]"#,
+                     r#"{"x":"a","extra":null}"#, r#"{"x":"a","nested":{"id":42}}"#,
                      r#"{"x":"--force"}"#, r#"{"x":"run echo hi"}"#, "node: a\nnode: b"] {
             assert!(predict(text).is_empty(), "{text}");
         }
@@ -489,6 +547,7 @@ mod tests {
             observe(&db, "p", &source, &event(&format!("fleet logs {id}"), "")).unwrap();
         }
         assert_eq!(predict(r#"[{"name":"worker","id":43}]"#)[0].line, "fleet logs 43");
+        assert_eq!(predict(r#"{"id":44,"extra":{"id":99},"notes":null}"#)[0].line, "fleet logs 44");
         assert!(predict(r#"{"name":"worker"}"#).is_empty());
         assert!(predict("json:id NAME\n44 worker").is_empty());
         for id in ["51", "52"] {
@@ -515,12 +574,19 @@ mod tests {
         let choices = predict(data, "fleet logs ");
         assert_eq!(choices.iter().map(|c| c.line.as_str()).collect::<Vec<_>>(), ["fleet logs api", "fleet logs web"]);
         assert_eq!(choices[0].rank.score, choices[1].rank.score);
+        let mixed = r#"[{"extra":{"name":"hidden"},"note":"in progress","name":"api","url":"x:y"},
+                        {"name":"web","active":true,"note":null,"nested":[{"id":3}]}]"#;
+        let choices = predict(mixed, "fleet logs ");
+        assert_eq!(choices.iter().map(|c| c.line.as_str()).collect::<Vec<_>>(), ["fleet logs api", "fleet logs web"]);
         let narrowed = predict(data, "fleet logs w");
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed[0].line, "fleet logs web");
         for text in [r#"[{"name":"abc"},{"id":4}]"#, r#"[{"name":"abc"},{"name":"--force"}]"#,
             r#"[{"name":"abc"},{"name":"$(id)"}]"#, r#"[{"name":"abc"},null]"#,
             r#"[{"name":"abc"},{"name":"a","name":"b"}]"#, r#"[{"name":"abc"},"#,
+            r#"[{"name":"abc"},{"name":"a","na\u006de":"b"}]"#, r#"{"name":null}"#,
+            r#"[{"name":"abc"},{"nested":{"name":"def"}}]"#, r#"{"name":["abc"]}"#,
+            r#"{"name":"abc"} garbage"#, r#"[[{"name":"abc"}]]"#,
             &format!("[{}{{\"name\":\"end\"}}]", "{\"name\":\"abc\"},".repeat(600))] {
             assert!(predict(text, "fleet logs ").is_empty(), "{text}");
         }

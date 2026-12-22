@@ -153,6 +153,7 @@ dependencies = [
  "libc",
  "regex",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "shlex",
