@@ -305,6 +305,9 @@ fn git_add_uses_unstaged_status_paths() {
     assert_eq!(predict("11", "git status", ja, "git add "),
         ["git add '日本 a'", "git add .", "git add draft:"]);
     assert!(predict("12", "git status", "Unknown:\n\t変更 : staged", "git add ").is_empty());
+    assert_eq!(predict("13", "git status", "未追跡ファイル:\n\t draft", "git add "),
+        ["git add ' draft'", "git add ."]);
+    assert!(predict("14", "git status --column", "未追跡ファイル:\n\tone  two", "git add ").is_empty());
 }
 
 #[test]

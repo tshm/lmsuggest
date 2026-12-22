@@ -246,6 +246,7 @@ impl<'a> Fields<'a> {
             }
         }
         let flags = source.command.split_whitespace().skip(2).take_while(|word| *word != "--");
+        let columns = status && flags.clone().any(|word| word == "--column" || word.starts_with("--column="));
         let porcelain = status && flags.clone().any(|word| word.starts_with("--porcelain"));
         let v2 = porcelain && flags.clone().any(|word| matches!(word, "--porcelain=v2" | "--porcelain=2"));
         if v2 && flags.into_iter().any(|word| word == "-z" || word == "--null") {
@@ -264,8 +265,8 @@ impl<'a> Fields<'a> {
             if !v2 && line == text && line.ends_with(':')
                 && !(status && line.as_bytes().get(2) == Some(&b' ')) {
                 section = match line {
-                    "コミット予定ではない変更 :" | "コミット予定ではない変更:" => "Changes not staged for commit:",
-                    "未追跡ファイル:" | "未追跡ファイル :" => "Untracked files:",
+                    "コミット予定ではない変更 :" | "コミット予定ではない変更:" if status => "Changes not staged for commit:",
+                    "未追跡ファイル:" | "未追跡ファイル :" if status => "Untracked files:",
                     _ => line,
                 };
                 continue;
@@ -283,7 +284,8 @@ impl<'a> Fields<'a> {
                             let Some(path) = text.strip_prefix("modified:").or_else(|| text.strip_prefix("変更 :")) else { continue };
                             (section, path.trim_start())
                         }
-                        "Untracked files:" if !text.starts_with('(') => (section, text),
+                        // Capture replaces Git's single indent tab with one space.
+                        "Untracked files:" if !columns && !text.starts_with('(') => (section, &line[1..]),
                         _ => continue,
                     },
                     [b'?', b'?', b' ', ..] | [b' ' | b'M' | b'A' | b'T', b'M' | b'T', b' ', ..] =>
