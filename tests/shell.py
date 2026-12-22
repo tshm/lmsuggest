@@ -144,11 +144,37 @@ def check_lookahead(env, root):
             shell.wait_for(b'answer')
             elapsed = (time.monotonic() - started) * 1000
             reply = evaluation.makefile('rb').readline()
-            assert b'false' in reply and b'interrupted' in reply, reply
+            assert b'null' in reply and b'interrupted' in reply, reply
             assert (root/'calls').read_text().splitlines() == ['eval', 'interactive']
             assert elapsed < 140, elapsed
             print(f'PTY priority: explicit wait {elapsed:.2f} ms, calls=2 cancelled=1')
             other.type(b'\x15')
+        if '--latency' in sys.argv:
+            shell.run('\x15echo swift-response')
+            def fast():
+                shell.type(b'\x15echo swift')
+                shell.wait_for(b'response')
+                start = time.monotonic()
+                shell.type(b'-')
+                shell.wait_for(b'-')
+                echo = (time.monotonic() - start) * 1000
+                shell.wait_for(b'response')
+                return echo, (time.monotonic() - start) * 1000
+            baseline = [fast()[0] for _ in range(20)]
+            with socket.socket(socket.AF_UNIX) as slow:
+                slow.connect(str(root/'idle-state/daemon.sock'))
+                slow.sendall(b'eval-model\t["slow evaluation",""]\n')
+                limit = time.monotonic() + 2
+                while (root/'calls').read_text().count('eval') < 2:
+                    assert time.monotonic() < limit
+                    time.sleep(.002)
+                samples = [fast() for _ in range(20)]
+                assert not select.select([slow], [], [], 0)[0]
+                added = sorted(s[0] - b for s, b in zip(samples, baseline))[18]
+                shown = sorted(s[1] for s in samples)[18]
+                print(f'PTY during evaluation p95: added={added:.2f} ms display={shown:.2f} ms')
+                assert added < 5 and shown <= 30
+                assert b'true' in slow.recv(1024)
         shell.run('\x15true')
         inspect(shell, b'buffer=<> ghost=<>')
         cli(env, 'check-llm')

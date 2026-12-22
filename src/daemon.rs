@@ -345,7 +345,7 @@ struct State {
     patterns: Patterns,
     store: Store,
     worker: Option<mpsc::Sender<Work>>,
-    background: Option<Arc<AtomicBool>>,
+    preemptible: Option<(Priority, Arc<AtomicBool>)>,
     server: model::Server,
     listener: UnixListener,
 }
@@ -956,11 +956,15 @@ impl State {
             session.append_model(session.lookahead.as_ref().unwrap().0.clone())?;
         }
         if interactive {
-            if let Some(token) = self.background.take() {
+            let interrupted = self.preemptible.take_if(|(priority, _)| more || *priority == Priority::Idle);
+            if let Some((_, token)) = &interrupted {
                 token.store(true, Ordering::Release);
             }
-            for other in self.sessions.values_mut().filter(|s| s.speculative) {
-                other.invalidate_prediction();
+            for other in self.sessions.values_mut() {
+                if other.speculative || other.running.as_ref().is_some_and(|running|
+                    interrupted.as_ref().is_some_and(|(_, token)| Arc::ptr_eq(running, token))) {
+                    other.invalidate_prediction();
+                }
             }
         }
         Ok(())
@@ -1220,7 +1224,7 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
         // Producers hold this same lock: no request can slip between choosing
         // a background job and publishing its cancellation token.
         let mut guard = state.lock().unwrap();
-        guard.background = None;
+        guard.preemptible = None;
         queue.extend(rx.try_iter());
         queue.retain(|w| !matches!(w, Work::Predict(j) if j.cancel.load(Ordering::Acquire)));
         let index = queue.iter().enumerate().filter_map(|(i, work)| match work {
@@ -1243,13 +1247,13 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
             continue;
         }
         let work = queue.remove(index).unwrap();
-        guard.background = match &work {
-            Work::Discover(_, _, token) => Some(token.clone()),
-            Work::Evaluate(..) => Some(Arc::new(AtomicBool::new(false))),
-            Work::Predict(j) if j.priority == Priority::Idle => Some(j.cancel.clone()),
+        guard.preemptible = match &work {
+            Work::Discover(_, _, token) => Some((Priority::Idle, token.clone())),
+            Work::Evaluate(..) => Some((Priority::Idle, Arc::new(AtomicBool::new(false)))),
+            Work::Predict(j) if j.priority != Priority::Explicit => Some((j.priority, j.cancel.clone())),
             _ => None,
         };
-        let background = guard.background.clone();
+        let background = guard.preemptible.clone();
         drop(guard);
         let job = match work {
             Work::Predict(j) => j,
@@ -1265,11 +1269,11 @@ fn infer(state: Arc<Mutex<State>>, rx: mpsc::Receiver<Work>) {
                 continue;
             }
             Work::Evaluate(mut conn, prompt, input) => {
-                let token = background.unwrap();
+                let (_, token) = background.unwrap();
                 let reply = match model.generate(prompt, &input, &token) {
-                    _ if token.load(Ordering::Acquire) => (false, INTERRUPTED.to_owned()),
-                    Ok(line) => (true, line),
-                    Err(err) => (false, err.to_string()),
+                    _ if token.load(Ordering::Acquire) => (None, INTERRUPTED.to_owned()),
+                    Ok(line) => (Some(true), line),
+                    Err(err) => (Some(false), err.to_string()),
                 };
                 let _ = writeln!(conn, "{}", serde_json::json!(reply));
                 continue;
@@ -1385,7 +1389,7 @@ pub fn serve(probing: bool) -> Result<()> {
         patterns: Patterns::default(),
         store,
         worker: enabled.then_some(tx),
-        background: None,
+        preemptible: None,
         server: Default::default(),
         listener: listener.try_clone()?,
     }));

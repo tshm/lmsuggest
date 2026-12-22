@@ -499,7 +499,7 @@ impl Replay {
             self.model.as_mut().map(|conn| -> Result<_> {
                 let start = Instant::now();
                 let answer = match choose(conn, &ctx, choices) {
-                    Err(e) if e.to_string() == INTERRUPTED => return Err(e),
+                    Err(e) if interrupted(&*e) => return Err(e),
                     other => other.unwrap_or(Decision::Failed),
                 };
                 let elapsed = start.elapsed().as_millis();
@@ -952,13 +952,21 @@ fn generate(conn: &mut BufReader<UnixStream>, ctx: &Context<'_>, hints: &[Candid
     query(conn, prompt(ctx, hints), ctx.input)
 }
 
+fn interrupted(err: &(dyn std::error::Error + 'static)) -> bool {
+    err.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::Interrupted)
+}
+
 fn query(conn: &mut BufReader<UnixStream>, prompt: String, input: &str) -> Result<String> {
     let request = serde_json::to_string(&(prompt, input))?;
     writeln!(conn.get_mut(), "eval-model\t{request}")?;
     let mut response = String::new();
     conn.read_line(&mut response)?;
-    let (ok, reply): (bool, String) = serde_json::from_str(&response)?;
-    if ok { Ok(reply) } else { Err(reply.into()) }
+    let (ok, reply): (Option<bool>, String) = serde_json::from_str(&response)?;
+    match ok {
+        Some(true) => Ok(reply),
+        Some(false) => Err(reply.into()),
+        None => Err(io::Error::new(io::ErrorKind::Interrupted, reply).into()),
+    }
 }
 
 pub(super) fn prefix(command: &str) -> &str {

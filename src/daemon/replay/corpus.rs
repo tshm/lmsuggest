@@ -222,6 +222,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                         current.score.invalid += 1;
                         current.record(row, baseline, baseline, start.elapsed().as_nanos());
                     }
+                    Err(err) if interrupted(&*err) => return Err(err),
                     Err(err) => {
                         eprintln!("LLM unavailable: {err}; retaining fast predictions");
                         replay.model = None;
