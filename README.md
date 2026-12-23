@@ -29,15 +29,21 @@ curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 
 The script downloads the Linux x86-64 or ARM64 binary published by CI for `main`, verifies its SHA-256 checksum, and installs it in `$HOME/.cargo/bin` by default. It doesn't edit `.zshrc`. Running `./install.sh` from a checkout installs the same binary.
 
-To also set up the optional local LLM, run:
+If `lmsuggest` is already installed, add the local LLM **without reinstalling lmsuggest**:
+
+```sh
+lmsuggest install-llm
+```
+
+For a fresh install with the local LLM, run:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh -s -- --with-llm
 ```
 
-The installer reuses `LMSUGGEST_LLAMA_SERVER`, a `llama-server` on `PATH`, or one already in Cargo’s `bin` directory. Otherwise, on x86-64 or ARM64 Linux it installs a checksum-verified llama.cpp CPU build alongside `lmsuggest`. If that build cannot run on your distribution, point `LMSUGGEST_LLAMA_SERVER` to a compatible build with Unix domain socket support.
+Both commands reuse `LMSUGGEST_LLAMA_SERVER`, a `llama-server` on `PATH`, or one already in Cargo’s `bin` directory. Otherwise, on x86-64 or ARM64 Linux they install a checksum-verified llama.cpp CPU build in Cargo’s `bin` directory (normally `~/.cargo/bin`). Make sure that directory is on `PATH`. If that build cannot run on your distribution, point `LMSUGGEST_LLAMA_SERVER` to a compatible build with Unix domain socket support.
 
-`--with-llm` downloads and verifies the default model unless `LMSUGGEST_MODEL` already points to a GGUF file. It stops any running lmsuggest daemon so the next terminal can start it with the model. If you use `LMSUGGEST_MODEL` or `LMSUGGEST_LLAMA_SERVER`, export them both for the installer and before initializing lmsuggest in Zsh.
+Unless `LMSUGGEST_MODEL` points to a GGUF file, both commands verify the default model and download it if missing or corrupt. After setup they stop the daemon. Open a new terminal and run `lmsuggest check-llm` to test inference. If you use `LMSUGGEST_MODEL` or `LMSUGGEST_LLAMA_SERVER`, export them before installation and before initializing lmsuggest in Zsh.
 
 To build from source instead, save `install.sh` and pass it a trusted `.tar.gz` URL (`https://` or `file:///`). Like a GitHub source archive, it must contain a single top-level directory with `Cargo.toml` directly inside it.
 
@@ -149,6 +155,8 @@ Interactive inference can interrupt this check, which then exits nonzero. `lmsug
 Automatic inference runs only when history and rules have no suggestion. Press `Ctrl+X` then `Ctrl+L` to request an alternative, then `Ctrl+X` then `Ctrl+N` to cycle. A reply never replaces a visible suggestion. Ties, safety filters and learned columns cannot be overridden. Editing or pausing cancels pending inference.
 
 The default is [terllm v5 Q4_K_M](https://huggingface.co/partum/terllm/tree/main/v5). It continues typed input, keeping only whole words above the 0.8 token confidence threshold. Empty prompts use the fast predictor only. When upgrading from lxask, run `lmsuggest download` and restart the daemon. `LMSUGGEST_MODEL` overrides the default: filenames starting with `terllm-` use the shell completion format; others use ChatML as before.
+
+Run `lmsuggest install-llm` for automatic setup, or install manually:
 
 1. Put [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server` on your `PATH`. It must support Unix domain sockets. For CPU inference, see the [hardware-specific build instructions](docs/poc-spec.md#model-and-data-handling).
 2. Run the following command to download the model (about 105 MB) and verify its SHA-256 checksum. If you already have a GGUF file, skip the download and set `LMSUGGEST_MODEL` to its absolute path before initializing lmsuggest.

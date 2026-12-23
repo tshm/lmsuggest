@@ -29,15 +29,21 @@ curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh
 
 `main` のCIが公開したLinux用バイナリ（x86-64またはARM64）をダウンロードし、SHA-256を検証して、既定では `$HOME/.cargo/bin` にインストールします。手元のリポジトリで `./install.sh` を実行しても同じバイナリが入ります。`.zshrc` は変更しません。
 
-ローカルLLMも有効にするには、次のように実行します。
+`lmsuggest` がインストール済みなら、再インストールせずにローカルLLMを追加できます。
+
+```sh
+lmsuggest install-llm
+```
+
+新規インストールと同時にローカルLLMも設定するには、次のように実行します。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tshm/lmsuggest/main/install.sh | sh -s -- --with-llm
 ```
 
-`LMSUGGEST_LLAMA_SERVER`、`PATH`、Cargoの `bin` ディレクトリにある `llama-server` は再利用します。見つからなければ、x86-64またはARM64のLinux向けCPU版をチェックサム検証後に `lmsuggest` と同じ場所にインストールします。配布バイナリが動かない環境では、Unixドメインソケット対応のビルドを `LMSUGGEST_LLAMA_SERVER` で指定してください。
+どちらの方法でも、`LMSUGGEST_LLAMA_SERVER`、`PATH`、Cargoの `bin` ディレクトリにある `llama-server` は再利用します。見つからなければ、x86-64またはARM64のLinux向けCPU版をチェックサム検証後にCargoの `bin` ディレクトリ（通常は `~/.cargo/bin`）にインストールします。このディレクトリを `PATH` に追加してください。配布バイナリが動かない環境では、Unixドメインソケット対応のビルドを `LMSUGGEST_LLAMA_SERVER` で指定してください。
 
-`--with-llm` は既存のGGUFを `LMSUGGEST_MODEL` で指定していない場合に、既定モデルをダウンロードして検証します。稼働中のデーモンを停止するので、新しいターミナルで起動し直してください。`LMSUGGEST_MODEL` や `LMSUGGEST_LLAMA_SERVER` を使う場合は、インストーラーの実行前とZshの初期化前に `export` してください。
+既存のGGUFを `LMSUGGEST_MODEL` で指定していない場合は、既定モデルを検証し、未取得または破損していればダウンロードします。設定後にデーモンを停止するので、新しいターミナルで `lmsuggest check-llm` を実行して推論を確認してください。`LMSUGGEST_MODEL` や `LMSUGGEST_LLAMA_SERVER` を使う場合は、インストール前とZshの初期化前に `export` してください。
 
 ソースからビルドする場合は、保存した `install.sh` に信頼できる `.tar.gz` のURL（`https://` または `file:///`）を指定できます。アーカイブはGitHubと同じく、最上位のディレクトリ直下に `Cargo.toml` がある形式にしてください。
 
@@ -171,6 +177,8 @@ lxask から移行するには `lmsuggest download` を実行してデーモン�
 
 `lmsuggest check-llm` で共有デーモンを通して実際に推論し、所要時間を表示します。必要ならデーモンを起動し、モデルを読み込みます。応答が得られない場合は終了コードが非ゼロになります。固定のテスト入力を使い、履歴は参照・変更しません。
 対話入力の推論が優先され、診断が中断された場合も終了コードは非ゼロになります。`lmsuggest stop` は推論の完了を待たず、実行中・待機中の処理を取り消します。
+
+`lmsuggest install-llm` で自動設定するか、次の手順で手動設定できます。
 
 1. Unixドメインソケット対応の [llama.cpp](https://github.com/ggml-org/llama.cpp) の `llama-server` を `PATH` に置きます。CPUで使う場合は[実行環境に合わせたビルド手順](docs/poc-spec.md#model-and-data-handling)を推奨します。
 2. 次のコマンドでモデル（約105 MB）をダウンロードし、SHA-256を検証します。既存のGGUFを使う場合はダウンロードせず、`LMSUGGEST_MODEL` にファイルの絶対パスを指定します。

@@ -275,9 +275,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
             private_dir()?;
             daemon::serve(true)?;
         }
-        "update" => {
+        "update" | "install-llm" => {
             return Err(Command::new("sh")
-                .args(["-c", include_str!("../install.sh"), "lmsuggest", "--update"])
+                .args(["-c", include_str!("../install.sh"), "lmsuggest"])
+                .arg(format!("--{cmd}"))
                 .arg(env::current_exe()?)
                 .exec()
                 .into());

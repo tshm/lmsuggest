@@ -14,7 +14,7 @@ fn help_needs_no_home_daemon_or_installed_tools() {
     let top = run(&["--help"], true);
     assert!(top.contains("COMMAND --help"));
     for cmd in ["init", "start", "stop", "doctor", "stats", "why", "patterns", "forget-patterns",
-        "clear", "check-llm", "download", "update", "eval", "learn", "adapter"] {
+        "clear", "install-llm", "check-llm", "download", "update", "eval", "learn", "adapter"] {
         assert!(top.contains(cmd));
         let help = run(&[cmd, "--help"], true);
         assert!(help.contains(&format!("usage: lmsuggest {cmd}")), "{help}");
@@ -32,6 +32,7 @@ fn help_needs_no_home_daemon_or_installed_tools() {
 fn invalid_arguments_show_scoped_usage_before_any_side_effect() {
     for args in [
         &["clear", "unexpected"][..], &["download", "extra"], &["init", "zsh", "bad"],
+        &["install-llm", "extra"],
         &["stats", "--coverage", "--coverage"], &["stats", "--coverage", "--lookahead"],
         &["adapter", "use", "0"], &["learn", "lora", "maybe"], &["eval", "--synthetic", "--holdout", "1"],
         &["eval", "--synthetic", "--next-ms", "oops"], &["eval", "--synthetic", "--work", "typo"],

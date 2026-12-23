@@ -283,12 +283,21 @@ impl Drop for Model {
     }
 }
 
+fn verified_model(path: &std::path::Path) -> io::Result<bool> {
+    let mut hash = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()) == SHA256)
+}
+
 pub fn download() -> io::Result<()> {
     let target = crate::home().join(NAME);
     let part = target.with_extension("gguf.part");
     let lock = File::create(crate::home().join("download.lock"))?;
     lock.try_lock()
         .map_err(|_| io::Error::other("download already running"))?;
+    if target.is_file() && verified_model(&target)? {
+        return Ok(());
+    }
     let url = format!("https://huggingface.co/partum/terllm/resolve/main/v5/{NAME}");
     let status = Command::new("curl")
         .args(["-q", "--proto", "=https", "-fL", "--continue-at", "-", "-o"])
@@ -298,9 +307,7 @@ pub fn download() -> io::Result<()> {
     if !status.success() {
         return Err(io::Error::other("download interrupted; rerun to resume"));
     }
-    let mut hash = Sha256::new();
-    io::copy(&mut File::open(&part)?, &mut hash)?;
-    if format!("{:x}", hash.finalize()) != SHA256 {
+    if !verified_model(&part)? {
         fs::remove_file(part)?;
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

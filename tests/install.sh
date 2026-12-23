@@ -46,6 +46,24 @@ grep -q 'LLM inference failed' "$tmp/probe"
 [ ! -S "$socket" ]
 [ ! -e "$CARGO_INSTALL_ROOT/bin/llama-server" ]
 
+# LLM-only setup must use the invoked binary, even outside the Cargo root.
+socket=$("$bin" start)
+if LMSUGGEST_MODEL="$tmp/missing" "$bin" install-llm; then
+    echo 'Accepted a missing model' >&2
+    exit 1
+fi
+if LMSUGGEST_LLAMA_SERVER="$tmp/missing" "$bin" install-llm; then
+    echo 'Accepted a missing server' >&2
+    exit 1
+fi
+[ -S "$socket" ]
+ln "$bin" "$tmp/original"
+CARGO_INSTALL_ROOT="$tmp/other" LMSUGGEST_RELEASE_URL="file://$tmp/missing" "$bin" install-llm
+[ ! -S "$socket" ]
+[ ! -e "$tmp/other/bin/lmsuggest" ]
+[ "$bin" -ef "$tmp/original" ]
+cmp "$tmp/$asset" "$bin"
+
 # A file in place of the state directory makes stop fail. Keep the old build for retry.
 printf 'old build' >> "$bin"
 cp "$bin" "$tmp/old"

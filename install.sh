@@ -73,7 +73,34 @@ install_llama_server() {
         echo 'The bundled llama-server cannot run on this system. Set LMSUGGEST_LLAMA_SERVER to a compatible build.' >&2
         exit 1
     fi
+    mkdir -p "$root/bin"
     ln -s -- "../lib/llama.cpp-$version/${server#"$bundle/"}" "$root/bin/llama-server"
+}
+
+validate_llm() {
+    if [ "${LMSUGGEST_LLAMA_SERVER+x}" = x ]; then
+        if ! server=$(command -v "$LMSUGGEST_LLAMA_SERVER") || [ ! -f "$server" ] || [ ! -x "$server" ]; then
+            echo 'LMSUGGEST_LLAMA_SERVER must name an executable llama-server.' >&2
+            exit 1
+        fi
+    fi
+    if [ "${LMSUGGEST_MODEL+x}" = x ] && [ ! -f "$LMSUGGEST_MODEL" ]; then
+        echo 'LMSUGGEST_MODEL must point to an existing GGUF file.' >&2
+        exit 1
+    fi
+}
+
+install_llm() {
+    server=$(command -v llama-server || :)
+    if [ "${LMSUGGEST_LLAMA_SERVER+x}" != x ] && { [ ! -f "$server" ] || [ ! -x "$server" ]; }; then
+        if [ ! -x "$root/bin/llama-server" ]; then
+            install_llama_server
+        fi
+        echo "Make sure $root/bin is on PATH before starting lmsuggest."
+    fi
+    if [ "${LMSUGGEST_MODEL+x}" != x ]; then
+        "$1" download
+    fi
 }
 
 main() {
@@ -82,6 +109,16 @@ main() {
         make_tmp "${2%/*}/.lmsuggest.XXXXXXXX"
         install_binary "$2" update
         echo 'Updated lmsuggest. Open a new terminal to use it.'
+        return
+    fi
+
+    root=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}
+    if [ "${1-}" = --install-llm ] && [ "$#" -eq 2 ]; then
+        validate_llm
+        make_tmp
+        install_llm "$2"
+        "$2" stop
+        echo 'Open a new terminal and run lmsuggest check-llm to test inference.'
         return
     fi
 
@@ -108,18 +145,8 @@ main() {
         exit 1
     }
 
-    root=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}
     if [ "$with_llm" -eq 1 ]; then
-        if [ "${LMSUGGEST_LLAMA_SERVER+x}" = x ]; then
-            if ! server=$(command -v "$LMSUGGEST_LLAMA_SERVER") || [ ! -f "$server" ] || [ ! -x "$server" ]; then
-                echo 'LMSUGGEST_LLAMA_SERVER must name an executable llama-server.' >&2
-                exit 1
-            fi
-        fi
-        if [ "${LMSUGGEST_MODEL+x}" = x ] && [ ! -f "$LMSUGGEST_MODEL" ]; then
-            echo 'LMSUGGEST_MODEL must point to an existing GGUF file.' >&2
-            exit 1
-        fi
+        validate_llm
     fi
 
     make_tmp
@@ -133,14 +160,7 @@ main() {
         cargo install --locked --path "$tmp" --bin lmsuggest --root "$root"
     fi
     if [ "$with_llm" -eq 1 ]; then
-        server=$(command -v llama-server || :)
-        if [ "${LMSUGGEST_LLAMA_SERVER+x}" != x ] &&
-           [ ! -x "$root/bin/llama-server" ] && { [ ! -f "$server" ] || [ ! -x "$server" ]; }; then
-            install_llama_server
-        fi
-        if [ "${LMSUGGEST_MODEL+x}" != x ]; then
-            "$root/bin/lmsuggest" download
-        fi
+        install_llm "$root/bin/lmsuggest"
     fi
     "$root/bin/lmsuggest" stop
 

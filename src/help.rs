@@ -11,6 +11,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("learn", "Grant or revoke consent for local learning"),
     ("adapter", "Inspect or switch personal model versions"),
     ("clear", "Erase prediction data and revoke learning consent; keep shell history and base models"),
+    ("install-llm", "Set up llama-server and the model, then stop the daemon without reinstalling lmsuggest"),
     ("download", "Fetch and verify the default local GGUF model"),
     ("check-llm", "Start the daemon and test local inference"),
     ("update", "Update the installed lmsuggest binary"),

@@ -58,8 +58,9 @@ jobs:
           CARGO_INSTALL_ROOT: ${{ runner.temp }}/install
           LMSUGGEST_HOME: ${{ runner.temp }}/state
         run: |
-          ./install.sh --with-llm
+          ./install.sh
           export PATH="$CARGO_INSTALL_ROOT/bin:$PATH"
+          lmsuggest install-llm
           trap 'lmsuggest stop' EXIT
           for run in cold warm-1 warm-2 warm-3; do
             result=$(lmsuggest check-llm)
