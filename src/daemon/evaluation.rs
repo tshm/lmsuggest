@@ -802,6 +802,31 @@ fn completed_lookahead_survives_only_compatible_edits() {
 }
 
 #[test]
+fn missing_cat_lookahead_does_not_block_a_fresh_prediction() {
+    let mut state = test_state("cat-lookahead");
+    let (conn, _peer) = UnixStream::pair().unwrap();
+    let dir = std::env::temp_dir().join(format!("lmsuggest-cat-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let cwd = dir.to_str().unwrap();
+    state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
+    state.message(&conn, &["predict", "s", "1", cwd, ""]).unwrap();
+    state.sessions.get_mut("s").unwrap().lookahead = Some(("cat stale".into(), Source::Lookahead));
+    let (worker, jobs) = mpsc::channel();
+    state.worker = Some(worker);
+    state.message(&conn, &["predict", "s", "2", cwd, "cat "]).unwrap();
+    assert!(matches!(jobs.try_recv(), Ok(Work::Predict(_))));
+    let session = state.sessions.get_mut("s").unwrap();
+    session.append_model("cat stale".into()).unwrap();
+    session.append_model("cat .".into()).unwrap();
+    session.append_model("cat -n -- -missing".into()).unwrap();
+    session.append_model("cat -".into()).unwrap();
+    session.append_model("cat *.txt".into()).unwrap();
+    session.append_model("cat /dev/null".into()).unwrap();
+    assert_eq!(session.request.as_ref().unwrap().lines, ["cat -", "cat *.txt", "cat /dev/null"]);
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn truncated_tables_cannot_establish_a_unique_match() {
     let mut state = test_state("incomplete");
     let (conn, _peer) = UnixStream::pair().unwrap();

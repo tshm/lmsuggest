@@ -265,6 +265,7 @@ Remove the setting to stop collecting display counts and latency in new shells. 
 ## Privacy and history
 
 Recent execution context, including output sent to the local model, stays within the current Git worktree or, outside Git, the current directory. Other shells in that scope can contribute suggestions. General command history remains available across projects.
+For `cat`, lmsuggest checks literal paths relative to the shell’s working directory and skips suggestions that name a missing file or a directory. It doesn’t expand wildcards or other shell expressions.
 Changing directory in a Zsh editing widget discards pending suggestions and predicts again for the same input in the new directory.
 
 Each Zsh applies its own `HISTORY_IGNORE` and `LMSUGGEST_PRIVATE_COMMANDS` to complete suggestions. The next eligible suggestions fill up to three slots in rank order. Tied leaders still require manual selection. This does not erase existing history.

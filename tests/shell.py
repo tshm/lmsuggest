@@ -1713,9 +1713,25 @@ bindkey '^Xr' refresh_list
 ''')
     (home/'history').write_text(''.join(f'echo tied-refill-{name}\n' for name in ('alpha', 'beta', 'gamma', 'delta'))
                                 + ''.join(f'echo page-{i:02}\n' for i in range(14))
-                                + 'git stash list\ngit stash show\n')
+                                + 'git stash list\ngit stash show\n'
+                                + 'cat docker-compose.yml\n' * 3
+                                + 'cat missing-a\ncat missing-b\n' * 2 + "cat 'local file'\n")
     plain = Shell(env, root)
     try:
+        # Imported history has no directory. Check the shell's cwd, not the daemon's.
+        (root/'local file').touch()
+        plain.run('ls')
+        plain.type(b'cat ')
+        plain.wait_for(b"'local file'")
+        inspect(plain, b"buffer=<cat > ghost=<'local file'>")
+        plain.run('\x15')
+        check_excluded(plain, b'cat docker')
+        assert b'No eligible candidates' in plain.run('lmsuggest why')
+        (root/'docker-compose.yml').touch()
+        plain.type(b'cat ')
+        plain.wait_for(b'docker-compose.yml')
+        inspect(plain, b'buffer=<cat > ghost=<docker-compose.yml>')
+        plain.run('\x15')
         for count, name in enumerate(('last', 'keep', 'hide-c', 'hide-b', 'hide-a'), 1):
             for _ in range(count):
                 plain.run('echo refill-' + name)

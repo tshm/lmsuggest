@@ -112,6 +112,26 @@ fn permitted(input: &str, c: &Candidate) -> bool {
     }
 }
 
+// Only live predictions have a filesystem snapshot. Never expand shell syntax
+// or run a command to check a filename from history or the model.
+fn available_inputs(line: &str, cwd: &str) -> bool {
+    let Some(args) = line.strip_prefix("cat ") else { return true };
+    let mut options = true;
+    for arg in shlex::Shlex::new(args) {
+        if options && arg.starts_with('-') {
+            options = arg != "--";
+            continue;
+        }
+        if arg == "-" || arg.starts_with(['~', '=']) || arg.contains(['*', '?', '[', '{', '(', '^']) {
+            continue;
+        }
+        if !Path::new(cwd).join(arg).metadata().is_ok_and(|m| !m.is_dir()) {
+            return false;
+        }
+    }
+    true
+}
+
 struct Observed {
     sid: String,
     seq: String,
@@ -167,6 +187,12 @@ struct Request {
 }
 
 impl Request {
+    fn model_candidate(&self, line: String) -> Option<Candidate> {
+        let candidate = llm(line);
+        (model_allowed(&self.input, &candidate) && available_inputs(&candidate.line, &self.cwd))
+            .then_some(candidate)
+    }
+
     fn screen(&mut self) -> io::Result<()> {
         self.revision += 1;
         let mut page = format!("filter\t{}\t0\t{}\t{}", self.id, self.cycles, self.revision);
@@ -328,12 +354,17 @@ struct Session {
 }
 impl Session {
     fn append_model(&mut self, line: String) -> io::Result<()> {
-        let Some(r) = &mut self.request else { return Ok(()) };
-        let candidate = llm(line);
-        if r.lines.len() >= CHOICE_LIMIT || r.lines.contains(&candidate.line) || !model_allowed(&r.input, &candidate) {
+        let Some(candidate) = self.request.as_ref().and_then(|r| r.model_candidate(line)) else {
+            return Ok(());
+        };
+        self.append_candidate(candidate)
+    }
+
+    fn append_candidate(&mut self, mut candidate: Candidate) -> io::Result<()> {
+        let r = self.request.as_mut().unwrap();
+        if r.lines.len() >= CHOICE_LIMIT || r.lines.contains(&candidate.line) {
             return Ok(());
         }
-        let mut candidate = candidate;
         if !r.input.is_empty() && matches!(&self.lookahead, Some((line, Source::Lookahead)) if line == &candidate.line) {
             candidate.rank.source = Source::Lookahead;
             candidate.rank.reason = "local model lookahead".into();
@@ -1071,7 +1102,7 @@ impl State {
                 r.alternatives.clear();
             }
             for line in &r.alternatives {
-                if !choices.iter().any(|c| c.line == *line) {
+                if !choices.iter().any(|c| c.line == *line) && available_inputs(line, &r.cwd) {
                     choices.push(llm(line.clone()));
                 }
             }
@@ -1082,8 +1113,8 @@ impl State {
         let room = if explicit && r.filter.is_some() { r.lines.len() < CHOICE_LIMIT }
             else { choices.len() < CHOICE_LIMIT && (!explicit || r.lines.len() < CHOICE_LIMIT) };
         let allowed = !screening && eligible && room && (more || choices.is_empty());
-        let reuse = allowed && !more && !r.input.is_empty() && session.lookahead.as_ref()
-            .is_some_and(|(line, _)| model_allowed(&r.input, &llm(line.clone())));
+        let reuse = session.lookahead.as_ref().filter(|_| allowed && !more && !r.input.is_empty())
+            .and_then(|(line, _)| r.model_candidate(line.clone()));
         let speculative = !allowed && !more && session.prepare && last.is_some_and(|e| e.event.cwd == r.cwd)
             && prepare_on_blank(&ctx, &choices, filtered, from_column);
         if r.input.is_empty() && session.prepare && session.tracking.is_some() && !explicit && session.idle.job != IdleJob::Counted {
@@ -1092,14 +1123,14 @@ impl State {
             } else { IdleJob::Ineligible };
         } else if !r.input.is_empty() && session.idle.job == IdleJob::Pending {
             session.idle.job = IdleJob::Off;
-            if reuse { session.idle.reused += 1; }
+            if reuse.is_some() { session.idle.reused += 1; }
             else if !choices.is_empty() { session.idle.fast += 1; }
             else { session.idle.mismatch += 1; }
         }
         let mut interactive = false;
         r.more_pending = allowed && more && self.worker.is_some();
         if let Some(worker) = &self.worker {
-            if (allowed || speculative) && !reuse && session.running.is_none() {
+            if (allowed || speculative) && reuse.is_none() && session.running.is_none() {
                 session.speculative = speculative;
                 interactive = !r.input.is_empty() || more;
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -1143,8 +1174,8 @@ impl State {
                 self.prepare_selection(sid)?;
                 return Ok(());
             }
-        } else if reuse {
-            session.append_model(session.lookahead.as_ref().unwrap().0.clone())?;
+        } else if let Some(candidate) = reuse {
+            session.append_candidate(candidate)?;
         }
         if interactive {
             let interrupted = self.preemptible.take_if(|(priority, _)| more || *priority == Priority::Idle);
@@ -1228,6 +1259,9 @@ impl Fast<'_> {
         -> Result<(Vec<Candidate>, usize, bool)>
     {
         let (mut choices, filtered, column) = self.enhanced(ctx, patterns, work)?;
+        if let Some(cwd) = ctx.cwd {
+            choices.retain(|c| available_inputs(&c.line, cwd));
+        }
         let root = if let Some(trial) = trial.filter(|t| t.prefix == ctx.input) {
             choices.clone_from(&trial.choices);
             trial.root.as_str()
