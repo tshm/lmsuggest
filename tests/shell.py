@@ -1711,11 +1711,14 @@ zle -N refresh_list
 zle -N .lmsuggest-read observe_list
 bindkey '^Xr' refresh_list
 ''')
+    readers = ('head -n 5 ', 'tail --lines=3 ', 'less ', 'grep -n needle ')
     (home/'history').write_text(''.join(f'echo tied-refill-{name}\n' for name in ('alpha', 'beta', 'gamma', 'delta'))
                                 + ''.join(f'echo page-{i:02}\n' for i in range(14))
                                 + 'git stash list\ngit stash show\n'
                                 + 'cat docker-compose.yml\n' * 3
-                                + 'cat missing-a\ncat missing-b\n' * 2 + "cat 'local file'\n")
+                                + 'cat missing-a\ncat missing-b\n' * 2 + "cat 'local file'\n"
+                                + ''.join(f'{prefix}report.log\n' for prefix in readers)
+                                + 'cp report.log new.log\ntouch new.log\n')
     plain = Shell(env, root)
     try:
         # Imported history has no directory. Check the shell's cwd, not the daemon's.
@@ -1732,6 +1735,19 @@ bindkey '^Xr' refresh_list
         plain.wait_for(b'docker-compose.yml')
         inspect(plain, b'buffer=<cat > ghost=<docker-compose.yml>')
         plain.run('\x15')
+        for prefix in (*readers, 'cp '):
+            check_excluded(plain, prefix.encode())
+        (root/'report.log').touch()
+        for prefix, suffix in [*((p, 'report.log') for p in readers), ('cp ', 'report.log new.log'),
+                               ('touch ', 'new.log')]:
+            plain.type(prefix.encode())
+            plain.wait_for(suffix.encode())
+            inspect(plain, f'buffer=<{prefix}> ghost=<{suffix}>'.encode())
+            plain.run('\x15')
+        (root/'report.log').unlink()
+        check_excluded(plain, b'less ')
+        check_excluded(plain, b'cp rep')
+        assert b'No eligible candidates' in plain.run('lmsuggest why')
         for count, name in enumerate(('last', 'keep', 'hide-c', 'hide-b', 'hide-a'), 1):
             for _ in range(count):
                 plain.run('echo refill-' + name)

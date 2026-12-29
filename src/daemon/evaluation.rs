@@ -802,19 +802,67 @@ fn completed_lookahead_survives_only_compatible_edits() {
 }
 
 #[test]
-fn missing_cat_lookahead_does_not_block_a_fresh_prediction() {
-    let mut state = test_state("cat-lookahead");
+fn live_inputs_distinguish_paths_from_patterns_options_and_outputs() {
+    let dir = std::env::temp_dir().join(format!("lmsuggest-inputs-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let cwd = dir.to_str().unwrap();
+    for name in ["one", "two words", "-file"] { fs::write(dir.join(name), "").unwrap(); }
+    fs::create_dir(dir.join("src")).unwrap();
+    std::os::unix::fs::symlink("missing", dir.join("broken")).unwrap();
+    for cmd in ["head -qn 5", "tail --lines=3", "less -N", "more", "bat -l json", "wc -l",
+                "sort -o new", "cut -d : -f 2", "sed -n '1p'", "awk -F : '1'", "jq '.name'",
+                "grep -in 'not a file'", "rg -g '*.rs' -e word", "stat -c %n", "file", "ls -la",
+                "du -d 1", "diff one", "sha256sum", "command /usr/bin/head", "sudo tail -n10",
+                "env -u LANG cat", "env -iu LANG X=1 cat", "sudo -nu root -- cat",
+                "time -f fmt cat", "command -p env --unset=LANG sudo --user root /bin/less"] {
+        assert!(available_inputs(&format!("{cmd} 'two words'"), cwd), "{cmd}");
+        assert!(!available_inputs(&format!("{cmd} missing"), cwd), "{cmd}");
+    }
+    for line in ["head -- -file", "tail -n +2 -", "less +G one", "head *.txt", "wc ~/notes",
+                 "head /dev/null", "grep -e needle", "grep -f one src", "rg --files src",
+                 "ls broken", "rm broken", "cd src", "cd -", "cd old new", "find src -name missing",
+                 "cp one new", "mv src new", "cp -R src new", "cp one 'two words' src",
+                 "mv -t src one", "cp --target-directory=src one", "uniq one new", "tar -cf new one",
+                 "cp -t src one 'two words'", "mv -tsrc one 'two words'", "cp --parents one src",
+                 "env -C src cat missing", "sudo -D src cat missing", "sudo -Dsrc cat missing",
+                 "command -v cat missing", "env -C/user cat missing",
+                 "jq --slurpfile cfg one '.name' 'two words'", "jq --rawfile cfg 'two words' '.name' one",
+                 "jq --arg label missing --argjson count 2 '.name' one",
+                 "touch new", "mkdir new", "vim new", "echo missing", "git switch missing"] {
+        assert!(available_inputs(line, cwd), "{line}");
+    }
+    for line in ["head one missing", "tail -- -missing", "less src", "more broken", "cd one",
+                 "cd missing", "rm missing", "find missing -name one", "grep -f missing one",
+                 "grep --regexp=needle missing", "rg --files missing", "sed -e p missing",
+                 "mv missing new", "cp one missing src", "cp one 'two words' new", "cp -t one src",
+                 "cp -t src missing", "mv missing -t src", "uniq missing new", "tar -tf missing",
+                 "cp -t src one missing", "mv --target-directory=src one missing",
+                 "jq --slurpfile cfg missing '.name' one", "jq --rawfile cfg one '.name' missing",
+                 "cp --parents one new", "unzip -l missing"] {
+        assert!(!available_inputs(line, cwd), "{line}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn missing_input_does_not_block_a_fresh_prediction() {
+    let mut state = test_state("input-lookahead");
     let (conn, _peer) = UnixStream::pair().unwrap();
     let dir = std::env::temp_dir().join(format!("lmsuggest-cat-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let cwd = dir.to_str().unwrap();
     state.message(&conn, &[crate::PROTOCOL, "s", "", "", ""]).unwrap();
     state.message(&conn, &["predict", "s", "1", cwd, ""]).unwrap();
-    state.sessions.get_mut("s").unwrap().lookahead = Some(("cat stale".into(), Source::Lookahead));
+    state.sessions.get_mut("s").unwrap().lookahead = Some(("head -n 5 stale".into(), Source::Lookahead));
     let (worker, jobs) = mpsc::channel();
     state.worker = Some(worker);
-    state.message(&conn, &["predict", "s", "2", cwd, "cat "]).unwrap();
+    state.message(&conn, &["predict", "s", "2", cwd, "head "]).unwrap();
     assert!(matches!(jobs.try_recv(), Ok(Work::Predict(_))));
+    let session = state.sessions.get_mut("s").unwrap();
+    session.append_model("head -n 5 stale".into()).unwrap();
+    session.append_model("head -n 5 /dev/null".into()).unwrap();
+    assert_eq!(session.request.as_ref().unwrap().lines, ["head -n 5 /dev/null"]);
+    state.message(&conn, &["predict", "s", "3", cwd, "cat "]).unwrap();
     let session = state.sessions.get_mut("s").unwrap();
     session.append_model("cat stale".into()).unwrap();
     session.append_model("cat .".into()).unwrap();

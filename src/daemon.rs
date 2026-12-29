@@ -16,6 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 #[cfg(test)]
 mod evaluation;
+mod inputs;
+use inputs::available_inputs;
 mod outcome;
 use outcome::Outcome;
 mod patterns;
@@ -110,26 +112,6 @@ fn permitted(input: &str, c: &Candidate) -> bool {
         },
         _ => true,
     }
-}
-
-// Only live predictions have a filesystem snapshot. Never expand shell syntax
-// or run a command to check a filename from history or the model.
-fn available_inputs(line: &str, cwd: &str) -> bool {
-    let Some(args) = line.strip_prefix("cat ") else { return true };
-    let mut options = true;
-    for arg in shlex::Shlex::new(args) {
-        if options && arg.starts_with('-') {
-            options = arg != "--";
-            continue;
-        }
-        if arg == "-" || arg.starts_with(['~', '=']) || arg.contains(['*', '?', '[', '{', '(', '^']) {
-            continue;
-        }
-        if !Path::new(cwd).join(arg).metadata().is_ok_and(|m| !m.is_dir()) {
-            return false;
-        }
-    }
-    true
 }
 
 struct Observed {
